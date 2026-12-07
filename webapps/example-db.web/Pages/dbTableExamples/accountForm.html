@@ -1,12 +1,14 @@
-[% SET enable_ajax = 1 %]
-[% IF enable_ajax %]<script>$(function() { AjaxFormAppender($("#[% formid %]")); });</script>[% END %]
-<form [% IF formid %]id="[% formid %]"[% END %] action="[% script_name %]?page=[% script_page %]&func=default" method="POST">
-   <input type="hidden" name="page" value="[% script_page %]" />
-   <input type="hidden" name="func" value="form" />
+[% # Formular pro zalozeni uzivatele: odesila se AJAXem (AjaxFormAppender), metodou POST; page a func jsou ve skrytych polich. %]
+[% # Formular s metodou POST nese token proti CSRF (templates/csrf.html) - bez nej engine odpovi 403 (conf http.csrf_check). %]
+<script>$(function() { AjaxFormAppender($("#[% formid | html %]")); });</script>
+<form id="[% formid | html %]" action="[% script_name | html %]" method="POST">
+  <input type="hidden" name="page" value="dbTableExamples" />
+  <input type="hidden" name="func" value="create" />
+  [% INCLUDE templates/csrf.html %]
   <div class="row mb-3">
-    <label for="[% formid %]_fullname" class="col-sm-2 col-form-label">[% rb.form_fullname_page %]</label>
+    <label for="[% formid | html %]_fullname" class="col-sm-2 col-form-label">[% rb.form_fullname_page %]</label>
     <div class="col-sm-10">
-      <input type="text" class="form-control" id="[% formid %]_fullname" name="fullname" placeholder="[% rb.form_fullname_placeholder %]" />
+      <input type="text" class="form-control" id="[% formid | html %]_fullname" name="fullname" maxlength="128" required placeholder="[% rb.form_fullname_placeholder %]" />
     </div>
   </div>
   <div class="row">

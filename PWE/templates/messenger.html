@@ -1,5 +1,6 @@
 [% PROCESS templates/resource_bundle.tmpl %]
-[% # Flash zprava (Bootstrap 5): msg_error / msg_allright = pole klicu, text z rb.msg.<klic> nebo msg.<klic> %]
+[% # Flash zprava (Bootstrap 5): msg_error / msg_allright = pole klicu, text z rb.msg.<klic> nebo msg.<klic>. %]
+[% # Texty zprav a titulky jsou HTML (pise je autor webu) - hodnoty od uzivatele do nich patri jen pres filtr html. %]
 [% IF msg_error %]
 <div id="messenger-body" class="alert alert-danger alert-dismissible fade show" role="alert">
   <strong>[% IF $idp.messanger_error_title %][% $idp.messanger_error_title %][% ELSIF rb.$idp.messanger_error_title %][% rb.$idp.messanger_error_title %][% ELSIF rb.messanger_error_title %][% rb.messanger_error_title %][% ELSE %][% messanger_error_title %][% END %]</strong>
@@ -10,7 +11,7 @@
 	[% ELSIF rb.msg.$v %]
 	    <li>[% rb.msg.$v %]</li>
 	[% ELSE %]
-	    <li>[[% "msg.$v" %]]</li>
+	    <li>[[% "msg.$v" | html %]]</li>
 	[% END %]
     [% END %]
     </ul>
@@ -29,7 +30,7 @@
 	[% ELSIF rb.msg.$v %]
 	    <li>[% rb.msg.$v %]</li>
 	[% ELSE %]
-	    <li>[[% "msg.$v" %]]</li>
+	    <li>[[% "msg.$v" | html %]]</li>
 	[% END %]
     [% END %]
     </ul>

@@ -44,6 +44,8 @@ sub new {
         'pool_is_lock' => 0,             # Pouziva se pro zamek pri predavani connection z poolu
         'acommit'      => 0,
         'dsn_options'  => "",            # Doplnkove volby DSN (conf 'dsn_options'), napr. "sslmode=require"
+        'txn'          => 0,             # Stav transakce: 0 = zadna, 1 = otevrena ctenim, 2 = obsahuje zapis (viz inTransaction)
+        'stmt_cache_max' => 500,         # Nejvyssi pocet pripravenych dotazu v cache handle (conf 'stmt_cache_max', 0 = bez cache)
     };
     bless $self, $class;
     return $self;
@@ -56,8 +58,8 @@ sub new {
     nastavenou/vychozi hodnotu). Relativni 'logfile' se doplni o homepath, absolutni (zacina /)
     zustane beze zmeny. Otevre jedno DBI spojeni dbi:Pg (AutoCommit podle 'autocommit', RaiseError/
     PrintError vypnute, InactiveDestroy, TaintIn/TaintOut), nastavi pg_enable_utf8 = 0 (data
-    z DB se vraceji bez utf8 flagu; bind hodnoty se naopak pred provedenim utf8::decode-uji,
-    viz select/insert/update/delete) a DBI trace(loglevel, logfile). 'schema' se pouziva jen
+    z DB se vraceji bez utf8 flagu jako bajty UTF-8 a stejne tak se posilaji bind hodnoty,
+    viz bindBytes) a DBI trace(loglevel, logfile). 'schema' se pouziva jen
     pri cteni metadat (getMetaData), 'encoding' se zatim na spojeni neaplikuje. Vraci 1 pri
     uspechu, 0 pri chybe; chybu DBI z neuspesneho pokusu ($DBI::err, $DBI::errstr, $DBI::state)
     pak vraci getError() (heslo v ni neni), uspesne pripojeni ulozenou chybu smaze. Bez $config
@@ -78,7 +80,7 @@ sub connect {
     $self->{'host'}     = ($config->{'host'}     ? $config->{'host'}     : $self->{'host'});
     $self->{'port'}     = ($config->{'port'}     ? $config->{'port'}     : $self->{'port'});
     $self->{'login'}    = ($config->{'login'}    ? $config->{'login'}    : $self->{'login'});
-    $self->{'password'} = ($config->{'password'} ? $config->{'password'} : $self->{'password'});
+    $self->{'password'} = (defined($config->{'password'}) ? $config->{'password'} : $self->{'password'});    # i prazdne heslo plati (drive ho nahradilo vychozi)
     $self->{'database'} = ($config->{'database'} ? $config->{'database'} : $self->{'database'});
     $self->{'encoding'} = ($config->{'encoding'} ? $config->{'encoding'} : $self->{'encoding'});
     $self->{'loglevel'} = ($config->{'loglevel'} ? $config->{'loglevel'} : $self->{'loglevel'});
@@ -86,6 +88,7 @@ sub connect {
     $self->{'schema'}  = ($config->{'schema'}     ? $config->{'schema'}                                            : $self->{'schema'});
     $self->{'acommit'} = ($config->{'autocommit'} ? $config->{'autocommit'}                                        : $self->{'acommit'});
     $self->{'dsn_options'} = $config->{'dsn_options'} if (defined($config->{'dsn_options'}));
+    $self->{'stmt_cache_max'} = $config->{'stmt_cache_max'} if (defined($config->{'stmt_cache_max'}) and ($config->{'stmt_cache_max'} =~ /^\d+$/));
 
     # CREATE CONNECTIONS
     my $dbi = DBI->connect(
@@ -112,10 +115,8 @@ sub connect {
         # If this attribute is set to 0, then the internal C<utf8> flag will *never* be.
         # turned on for returned data, regardless of the current client_encoding..
         #
-        # Diky zmene ve verzi 3.x v knihovne DBD:Pg se toho hodne zmenilo, vznikli problemy s ctenim a
-        # zapisem utf8 stringu. Momentalne je objekt CGI nastavena tak, aby davala data z formularu/webu v
-        # decode rezimu, my si ale musime pohlidat interni praci s v perlu a decodovat vse co jde do db.
-        # Stejne tak, kdyz cteme data ze souboru a rveme je do dotabaze.
+        # Engine pracuje s retezci bajtu UTF-8 (CGI bez -utf8, sablony, soubory). S pg_enable_utf8 = 0
+        # je DBD::Pg vraci i prijima beze zmeny; retezce znaku se pred odeslanim koduji (bindBytes).
         $dbi->{'pg_enable_utf8'} = 0;
 
         # INCLUDE DBIOBJECT
@@ -123,6 +124,9 @@ sub connect {
 
         # Nove spojeni zadny zamek urovne session nedrzi (pocitadlo viz sessionLock).
         $self->{'session_locks'} = {};
+
+        # Nove spojeni nema otevrenou transakci.
+        $self->{'txn'} = 0;
 
         # SET LOGING/DEBUGING
         $self->{'DBI'}->trace($self->{'loglevel'}, $self->{'logfile'});
@@ -186,8 +190,14 @@ sub disconnect {
 =head2 B<[Public] select($select,$hodnoty)>
 
     Provede dotaz "SELECT $select" a vrati DBI statement handle, ze ktereho si volajici data
-    vybere. Bind hodnoty pred provedenim utf8::decode-uje (na kopii, pole volajiciho se nemeni).
-    Chybu statementu ulozi pres setError.
+    vybere. Bind hodnoty posila jako bajty UTF-8 (viz bindBytes; na kopii, pole volajiciho se
+    nemeni; undef zustava undef = SQL NULL). Chybu statementu ulozi pres setError.
+
+    Pri vypnutem autocommitu dotaz otevre transakci (viz inTransaction). Kdyz dotaz selze
+    a transakce neobsahuje zapis, hned se ukonci rollbackem - PostgreSQL by jinak vsechny dalsi
+    prikazy na spojeni odmital (SQLSTATE 25P02); chyba dotazu zustava v getError(). Po chybe
+    v transakci se zapisem se nic nevraci samo: rozhoduje volajici (rollback), nejpozdeji
+    Libs::MyDBI::endRequest() na konci requestu.
 
         my $SQL = $self->select("* FROM tabulka WHERE sloupec1 = ?", ["hodnota"]);
         while (my ($a, $b, $c) = $SQL->fetchrow_array()) { ... }
@@ -202,17 +212,32 @@ sub select {
     my $self   = shift;
     my $select = shift;
     my @values = (@{$_[0]});
-    foreach (@values) { utf8::decode($_); }
-    my $query = $self->{'DBI'}->prepare_cached("SELECT $select", undef, 3);
+    $self->bindBytes(\@values);
+    my $query = $self->prepareCached("SELECT $select");
     $query->execute(@values);
     $self->setError($query);
+
+    unless ($self->{'DBI'}->{'AutoCommit'}) {
+        if ($self->error() and ($self->{'txn'} < 2)) {
+
+            # Chybny dotaz transakci zrusil a PostgreSQL by az do rollbacku odmital vsechny dalsi
+            # prikazy (SQLSTATE 25P02). Nepotvrzeny zapis v ni neni, takze ji lze hned ukoncit.
+            # Rollback jde primo pres handle, aby chyba dotazu zustala v getError().
+            $self->{'DBI'}->rollback;
+            $self->{'txn'} = 0;
+        } elsif (!$self->{'txn'}) {
+            $self->{'txn'} = 1;
+        }
+    }
+
     return $query;
 }
 
 =head2 B<[Public] insert($insert,$hodnoty)>
 
-    Provede "INSERT $insert", bind hodnoty pred provedenim utf8::decode-uje, chybu ulozi pres
-    setError. Nic nevraci.
+    Provede "INSERT $insert", bind hodnoty posila jako bajty UTF-8 (viz bindBytes; undef zustava
+    undef = SQL NULL), chybu ulozi pres setError. Vraci pocet vlozenych radku z DBI execute
+    (undef pri chybe).
     $insert  - cast prikazu za slovem INSERT, napr. "INTO tabulka (login, text) VALUES (?, ?)"
     $hodnoty - reference na pole bind hodnot, napr. ["hodnota1","hodnota2"]
 
@@ -222,17 +247,20 @@ sub insert {
     my $self   = shift;
     my $insert = shift;
     my @values = (@{$_[0]});
-    foreach (@values) { utf8::decode($_); }
-    my $query = $self->{'DBI'}->prepare_cached("INSERT $insert", undef, 3);
-    $query->execute(@values);
+    $self->bindBytes(\@values);
+    my $query = $self->prepareCached("INSERT $insert");
+    my $rv    = $query->execute(@values);
     $self->setError($query);
     $query->finish();
+    $self->{'txn'} = 2 unless ($self->{'DBI'}->{'AutoCommit'});
+    return $rv;
 }
 
 =head2 B<[Public] update($update,$hodnoty)>
 
-    Provede "UPDATE $update", bind hodnoty pred provedenim utf8::decode-uje, chybu ulozi pres
-    setError. Vraci pocet ovlivnenych radku z DBI execute ("0E0" pri nule, undef pri chybe).
+    Provede "UPDATE $update", bind hodnoty posila jako bajty UTF-8 (viz bindBytes; undef zustava
+    undef = SQL NULL), chybu ulozi pres setError. Vraci pocet ovlivnenych radku z DBI execute
+    ("0E0" pri nule, undef pri chybe).
     $update  - cast prikazu za slovem UPDATE, napr. "tabulka SET text = ? WHERE id = ? AND login = ?"
     $hodnoty - reference na pole bind hodnot, napr. ["hodnota1","hodnota2","hodnotaN"]
 
@@ -242,18 +270,20 @@ sub update {
     my $self   = shift;
     my $update = shift;
     my @values = (@{$_[0]});
-    foreach (@values) { utf8::decode($_); }
-    my $query = $self->{'DBI'}->prepare_cached("UPDATE $update", undef, 3);
+    $self->bindBytes(\@values);
+    my $query = $self->prepareCached("UPDATE $update");
     my $rv    = $query->execute(@values);
     $self->setError($query);
     $query->finish();
+    $self->{'txn'} = 2 unless ($self->{'DBI'}->{'AutoCommit'});
     return $rv;
 }
 
 =head2 B<[Public] delete($delete,$hodnoty)>
 
-    Provede "DELETE $delete", bind hodnoty pred provedenim utf8::decode-uje, chybu ulozi pres
-    setError. Nic nevraci.
+    Provede "DELETE $delete", bind hodnoty posila jako bajty UTF-8 (viz bindBytes; undef zustava
+    undef = SQL NULL), chybu ulozi pres setError. Vraci pocet smazanych radku z DBI execute
+    ("0E0" pri nule, undef pri chybe).
     $delete  - cast prikazu za slovem DELETE, napr. "FROM tabulka WHERE id = ? AND login = ?"
     $hodnoty - reference na pole bind hodnot, napr. ["hodnota1","hodnotaN"]
 
@@ -263,11 +293,62 @@ sub delete {
     my $self   = shift;
     my $delete = shift;
     my @values = (@{$_[0]});
-    foreach (@values) { utf8::decode($_); }
-    my $query = $self->{'DBI'}->prepare_cached("DELETE $delete", undef, 3);
-    $query->execute(@values);
+    $self->bindBytes(\@values);
+    my $query = $self->prepareCached("DELETE $delete");
+    my $rv    = $query->execute(@values);
     $self->setError($query);
     $query->finish();
+    $self->{'txn'} = 2 unless ($self->{'DBI'}->{'AutoCommit'});
+    return $rv;
+}
+
+=head2 B<[Private] bindBytes(\@values)>
+
+    Pripravi bind hodnoty (na miste, v predanem poli) pro spojeni s pg_enable_utf8 = 0: kazda
+    hodnota jde na server jako retezec bajtu UTF-8. Retezec bajtu (hodnota z requestu, ze
+    souboru, z databaze) se nemeni; retezec znaku (ma utf8 flag - napr. z JSON nebo z dekodovaneho
+    textu) se zakoduje pres utf8::encode. undef a reference zustavaji beze zmeny.
+
+    Drive se hodnoty naopak dekodovaly (utf8::decode). DBD::Pg 3.18 ale pri pg_enable_utf8 = 0
+    posila bind hodnoty jako bajty Perlu (SvPVbyte): dekodovana hodnota se znakem mimo Latin-1
+    (c, e, s, r, z s hackem ...) koncila vyjimkou "Wide character in subroutine entry" a znak
+    z Latin-1 (a, i, e s carkou ...) chybou serveru "invalid byte sequence for encoding UTF8" -
+    text s diakritikou tak na PostgreSQL nesel ulozit ani hledat.
+
+=cut
+
+sub bindBytes {
+    my ($self, $values) = @_;
+
+    foreach my $value (@{$values}) {
+        utf8::encode($value) if (defined($value) and !ref($value) and utf8::is_utf8($value));
+    }
+
+    return $values;
+}
+
+=head2 B<[Private] prepareCached($sql)>
+
+    Vraci pripraveny dotaz z cache DBI handle (prepare_cached). Cache DBI sama nic nezahazuje
+    a klicem je text dotazu - dotazy s hodnotami primo v textu (LIMIT/OFFSET, ORDER BY) by ji
+    v dlouho bezicim procesu plnily bez omezeni. Kdyz ma cache 'stmt_cache_max' polozek
+    (conf dbi.<dbid>.stmt_cache_max, vychozi 500), cela se vyprazdni; dotazy, ktere volajici
+    jeste drzi, zustavaji platne. S hodnotou 0 se dotazy necachuji vubec (prepare).
+
+=cut
+
+sub prepareCached {
+    my ($self, $sql) = @_;
+
+    my $dbh = $self->{'DBI'};
+    my $max = $self->{'stmt_cache_max'};
+
+    return $dbh->prepare($sql) if (defined($max) and ($max eq "0") and $dbh->can('prepare'));
+
+    my $cache = $dbh->{'CachedKids'};
+    %{$cache} = () if ($max and (ref($cache) eq "HASH") and (scalar(keys %{$cache}) >= $max));
+
+    return $dbh->prepare_cached($sql, undef, 3);
 }
 
 =head2 B<[Public] autoCommit($value)>
@@ -297,6 +378,7 @@ sub commit {
     my $self   = shift;
     my $result = $self->{'DBI'}->commit;
     $self->setError();
+    $self->{'txn'} = 0;
     return $result;
 }
 
@@ -311,7 +393,47 @@ sub rollback {
     my $self   = shift;
     my $result = $self->{'DBI'}->rollback;
     $self->setError();
+    $self->{'txn'} = 0;
     return $result;
+}
+
+=head2 B<[Public] inTransaction()>
+
+    Vraci stav transakce na spojeni: 0 = zadna (nebo zapnuty autocommit), 1 = otevrena ctenim
+    (select), 2 = obsahuje zapis (insert/update/delete/command), ktery jeste nebyl potvrzen ani
+    vracen. Stav nuluje commit(), rollback(), endRequest() a connect().
+
+=cut
+
+sub inTransaction {
+    my $self = shift;
+    return 0 unless (ref($self->{'DBI'}) and (ref($self->{'DBI'}) ne "HASH"));
+    return 0 if ($self->{'DBI'}->{'AutoCommit'});
+    return ($self->{'txn'} || 0);
+}
+
+=head2 B<[Public] endRequest()>
+
+    Uvede spojeni do vychoziho stavu na hranici requestu (vola Libs::MyDBI::endRequest a DAO
+    pri vraceni spojeni do poolu): pri vypnutem autocommitu ukonci rozpracovanou transakci
+    rollbackem a smaze ulozenou chybu posledni operace. Rollback se vola vzdy - DBD::Pg ho bez
+    otevrene transakce na server neposila, takze ukonci i transakci otevrenou mimo metody
+    ovladace (napr. dotazem na zamek migrace) nebo zrusenou chybou. Vraci stav transakce pred
+    ukoncenim (viz inTransaction; 2 = zahozen nepotvrzeny zapis).
+
+=cut
+
+sub endRequest {
+    my $self = shift;
+
+    return 0 unless (ref($self->{'DBI'}) and (ref($self->{'DBI'}) ne "HASH"));
+
+    my $txn = $self->inTransaction();
+    $self->{'DBI'}->rollback unless ($self->{'DBI'}->{'AutoCommit'});
+    $self->{'txn'} = 0;
+    $self->{'err'} = $self->{'errstr'} = $self->{'state'} = undef;
+
+    return $txn;
 }
 
 =head2 B<[Public] command($command)>
@@ -327,6 +449,7 @@ sub command {
     my ($self, $command) = @_;
     my $result = $self->{'DBI'}->do($command);
     $self->setError();
+    $self->{'txn'} = 2 unless ($self->{'DBI'}->{'AutoCommit'});
     return $result;
 }
 
@@ -537,6 +660,8 @@ sub getMetaData {
 
             $meta->{$t->{'table_name'}}->{'TABLE_COLUMNS'}->{$h->{'column_name'}}->{'COLUMN_TYPE'} = $h->{'data_type'};
             $meta->{$t->{'table_name'}}->{'TABLE_COLUMNS'}->{$h->{'column_name'}}->{'COLUMN_SIZE'} = (defined($h->{'character_maximum_length'}) ? $h->{'character_maximum_length'} : $h->{'numeric_precision'});
+            $meta->{$t->{'table_name'}}->{'TABLE_COLUMNS'}->{$h->{'column_name'}}->{'COLUMN_PRIMARY'} = 0 unless (defined($meta->{$t->{'table_name'}}->{'TABLE_COLUMNS'}->{$h->{'column_name'}}->{'COLUMN_PRIMARY'}));
+            $meta->{$t->{'table_name'}}->{'TABLE_COLUMNS'}->{$h->{'column_name'}}->{'COLUMN_UNIQUE'}  = 0 unless (defined($meta->{$t->{'table_name'}}->{'TABLE_COLUMNS'}->{$h->{'column_name'}}->{'COLUMN_UNIQUE'}));
 
             my $SQL2 = $self->{'DBI'}->prepare("SELECT * FROM information_schema.constraint_column_usage WHERE table_schema = '$schema' and table_catalog = '$dbname' AND table_name = '$t->{'table_name'}' AND column_name = '$h->{'column_name'}'");
             $SQL2->execute();
@@ -547,14 +672,22 @@ sub getMetaData {
                 my $constraint_type = $SQL3->fetchrow_array();
                 $SQL3->finish();
 
-                $meta->{$t->{'table_name'}}->{'TABLE_COLUMNS'}->{$h->{'column_name'}}->{'COLUMN_PRIMARY'} = (($constraint_type eq 'PRIMARY KEY') ? 1 : 0);
-                $meta->{$t->{'table_name'}}->{'TABLE_COLUMNS'}->{$h->{'column_name'}}->{'COLUMN_UNIQUE'}  = (($constraint_type eq 'UNIQUE')      ? 1 : 0);
+                # Priznaky se jen nastavuji, nikdy nenuluji: pohled constraint_column_usage vraci sloupec
+                # i pro cizi klice, ktere na nej ODKAZUJI (omezeni jine tabulky - typ se pak nenajde),
+                # a pro omezeni CHECK; takovy radek nesmi primarni/unikatni klic sloupce zrusit.
+                $constraint_type = "" unless (defined($constraint_type));
+                $meta->{$t->{'table_name'}}->{'TABLE_COLUMNS'}->{$h->{'column_name'}}->{'COLUMN_PRIMARY'} = 1 if ($constraint_type eq 'PRIMARY KEY');
+                $meta->{$t->{'table_name'}}->{'TABLE_COLUMNS'}->{$h->{'column_name'}}->{'COLUMN_UNIQUE'}  = 1 if ($constraint_type eq 'UNIQUE');
             }
             $SQL2->finish();
         }
         $SQL1->finish();
     }
     $SQL->finish();
+
+    # Cteni metadat otevrelo pri vypnutem autocommitu transakci (ukonci ji endRequest/commit/rollback).
+    $self->{'txn'} = 1 unless ($self->{'txn'} or $self->{'DBI'}->{'AutoCommit'});
+
     return $meta;
 }
 

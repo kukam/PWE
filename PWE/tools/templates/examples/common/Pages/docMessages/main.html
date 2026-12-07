@@ -1,0 +1,41 @@
+[% PROCESS templates/resource_bundle.tmpl %]
+[% WRAPPER Services/DocSource/page.html %]
+
+[% WRAPPER Services/DocSource/example.html title=rb.keys_title text=rb.keys_text code=[doc.source.attributes, doc.source.ok, doc.source.back, doc.source.fail, doc.source.messenger, doc.source.texts, doc.source.buttons] %]
+[% # doc:begin buttons %]
+<form action="[% script_name | html %]" method="POST" class="mb-0">
+  [% INCLUDE templates/csrf.html %]
+  <input type="hidden" name="page" value="docMessages" />
+  <button type="submit" name="func" value="ok" class="btn btn-success">[% rb.keys_ok %]</button>
+  <button type="submit" name="func" value="fail" class="btn btn-danger">[% rb.keys_fail %]</button>
+</form>
+[% # doc:end buttons %]
+[% END %]
+
+[% WRAPPER Services/DocSource/example.html title=rb.note_title text=rb.note_text code=[doc.source.note, doc.source.noteTemplate] %]
+<form action="[% script_name | html %]" method="POST" class="row g-2 mb-0">
+  [% INCLUDE templates/csrf.html %]
+  <input type="hidden" name="page" value="docMessages" />
+  <input type="hidden" name="func" value="note" />
+  <div class="col"><input type="text" class="form-control" name="note" maxlength="80" aria-label="[% rb.note_label %]" /></div>
+  <div class="col-auto"><button type="submit" class="btn btn-primary">[% rb.note_submit %]</button></div>
+</form>
+[% END %]
+
+[% WRAPPER Services/DocSource/example.html title=rb.quiet_title text=rb.quiet_text code=[doc.source.quiet, doc.source.quietForm] %]
+[% # doc:begin quietForm %]
+<form id="doc-quiet-form" action="[% script_name | html %]" method="POST" class="mb-0">
+  [% INCLUDE templates/csrf.html %]
+  <input type="hidden" name="page" value="docMessages" />
+  <input type="hidden" name="func" value="quiet" />
+  <button type="submit" class="btn btn-primary">[% rb.quiet_submit %]</button>
+</form>
+<script>
+$(function () {
+    AjaxFormAppender($("#doc-quiet-form"));
+});
+</script>
+[% # doc:end quietForm %]
+[% END %]
+
+[% END %]

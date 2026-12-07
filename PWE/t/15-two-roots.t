@@ -39,7 +39,6 @@ is_deeply([keys %{($C->getModuleRoots('services'))[1]->{'allowed'}}], [], 'core_
 
 # --- loadery: co se nacetlo ---------------------------------------------------------------------
 is_deeply([sort @{$P->getLoadPagesList()}], ['css', 'errorPage', 'systemPage', 'tPage2'], 'stranky: vlastni + povolene z enginu');
-ok(!$P->isExistPage('pweCreator'), 'pweCreator neni v core_pages -> nenacten');
 ok(!$P->isExistPage('formExamples'), 'ukazkove stranky enginu se nenacitaji');
 ok($ST->isExistSite('Default'), 'vzhled Default z enginu');
 ok(!$ST->isExistSite('Responsive'), 'Responsive neni v core_sites');
@@ -49,7 +48,7 @@ is_deeply($EN->getLoadEntitiesList(), [], 'zadne entity');
 # --- vlastni stranka webu pouziva sablony a vzhled z enginu -----------------------------------------
 PWE::TestEnv::request($E, page => 'tPage2', func => 'default');
 my ($out) = PWE::TestEnv::capture(sub { $P->callPageFunc('tPage2', 'default') });
-like($out, qr/^Content-Type: text\/html/m, 'tPage2: HTML hlavicka (templates/HttpHeaderStandart.tmpl z enginu)');
+like($out, qr/^Content-Type: text\/html/m, 'tPage2: HTML hlavicka (Libs::Web::printHttpHeader z enginu)');
 like($out, qr/<!DOCTYPE html>/, 'tPage2: layout z templates/ enginu');
 like($out, qr/Ahoj z app2 \(tpage2\)/, 'tPage2: main.html a rb.tmpl z webu');
 PWE::TestEnv::finish($E);

@@ -1,0 +1,11 @@
+[% # Usek zdrojoveho kodu: src = { file, code } z Services::DocSource::getSource. Kod se tiskne pres filtr html. %]
+[% # doc:begin sourceTemplate %]
+[% IF src %]
+<figure class="mb-3">
+  <figcaption class="small text-body-secondary font-monospace">[% src.file | html %]</figcaption>
+  <pre class="bg-body-tertiary border rounded p-2 mb-0 small"><code>[% src.code | html %]</code></pre>
+</figure>
+[% ELSE %]
+<div class="alert alert-warning" role="alert">[% rb.doc_missing %]</div>
+[% END %]
+[% # doc:end sourceTemplate %]

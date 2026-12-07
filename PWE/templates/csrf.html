@@ -1,0 +1,2 @@
+[%# Skryte pole s CSRF tokenem session; vklada se pres INCLUDE templates/csrf.html dovnitr formulare s method="POST" %]
+<input type="hidden" name="csrf_token" value="[% csrf_token | html %]" />

@@ -1,0 +1,26 @@
+[% PROCESS templates/resource_bundle.tmpl %]
+[% WRAPPER Services/DocSource/page.html %]
+
+[% WRAPPER Services/DocSource/example.html title=rb.site_title text=rb.site_text code=[doc.source.siteInjector, doc.source.show] %]
+<p class="mb-0">[% rb.site_result %]</p>
+[% END %]
+
+[% WRAPPER Services/DocSource/example.html title=rb.meta_title_box text=rb.meta_text code=[doc.source.show, doc.source.metaTemplate, doc.source.layout_header] %]
+[% # doc:begin metaTemplate %]
+<dl class="mb-0">
+  <dt>title</dt><dd>[% meta.title | html %]</dd>
+  <dt>description</dt><dd>[% meta.description | html %]</dd>
+  <dt>robots</dt><dd class="mb-0">[% meta.robots | html %]</dd>
+</dl>
+[% # doc:end metaTemplate %]
+[% END %]
+
+[% WRAPPER Services/DocSource/example.html title=rb.layout_title text=rb.layout_text code=[doc.source.layout_body] %]
+<p class="mb-0">[% rb.layout_result %]</p>
+[% END %]
+
+[% WRAPPER Services/DocSource/example.html title=rb.bare_title text=rb.bare_text code=[doc.source.bare, doc.source.layout_bare] %]
+<p class="mb-0"><a class="btn btn-primary" href="[% pwe.url(page='docSite', func='bare') | html %]">[% rb.bare_link %]</a></p>
+[% END %]
+
+[% END %]

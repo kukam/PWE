@@ -668,7 +668,7 @@ sub is_float {
 	my $v = Math::BigFloat->new($value);
 
 	if ($unsigned) {
-		return unless $v->is_pos();
+		return if $v->is_neg();    # PWE: nula je platna hodnota UNSIGNED sloupce (is_pos ji odmitalo)
 	}
 
 	my ($man, $exp) = $v->length();
@@ -777,7 +777,7 @@ sub is_double {
 	my $v = Math::BigFloat->new($value);
 
 	if ($unsigned) {
-		return unless $v->is_pos();
+		return if $v->is_neg();    # PWE: nula je platna hodnota UNSIGNED sloupce (is_pos ji odmitalo)
 	}
 
 	my ($man, $exp) = $v->length();
@@ -877,7 +877,7 @@ sub is_decimal {
 	my $v = Math::BigFloat->new($value);
 
 	if ($unsigned) {
-		return unless $v->is_pos();
+		return if $v->is_neg();    # PWE: nula je platna hodnota UNSIGNED sloupce (is_pos ji odmitalo)
 	}
 
 	my ($man, $exp) = $v->length();
@@ -2306,7 +2306,11 @@ sub _validate_date {
 	# check our y/m/d ranges
 	return unless ($y >= 1000 && $y <= 9999);
 	return unless ($m >= 1    && $m <= 12);
-	return unless ($d >= 1    && $m <= 31);
+	return unless ($d >= 1    && $d <= 31);    # PWE: horni mez dne se omylem porovnavala s mesicem
+
+	# PWE: pocet dni v mesici vcetne prestupneho roku (2024-02-31 ani 2023-02-29 neni datum)
+	my @days = (31, ((($y % 4 == 0 and $y % 100 != 0) or $y % 400 == 0) ? 29 : 28), 31, 30, 31, 30, 31, 31, 30, 31, 30, 31);
+	return unless ($d <= $days[$m - 1]);
 
 	return 1;
 }

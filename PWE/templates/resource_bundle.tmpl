@@ -1,3 +1,18 @@
-[% FOREACH rb_file IN rb_list %][% PROCESS $rb_file %][% END %]
-
-[% # POZOR VSECHNY INCLUDOVANE rb.tmpl, rb_*.tmpl musi koncit prazdnym radkem %]
+[%-
+    # Resource bundle aktivni stranky (rb_list sestavuje Libs::Web::genTmpl). V jednom renderu se bundly vyhodnoti
+    # jen jednou, i kdyz tuto sablonu PROCESSuje vic vlozenych sablon (priznak rb.pwe_loaded). Vystup bundlu se
+    # zahazuje, takze PROCESS nevypisuje zadne bile znaky. Nove vyhodnoceni (napr. kdyz texty zavisi na promennych
+    # vlozene sablony) vynuti volani s rb_reload=1.
+    # Bundly jen se statickymi texty doplni pwe.rb_load z cache procesu (Libs::Web::resourceBundleLoad, vraci 1);
+    # seznam, ve kterem nektery soubor pouziva promenne nebo jine direktivy, se vyhodnocuje zde jako drive.
+    IF rb_reload OR NOT rb.pwe_loaded;
+        rb_reload = 0;
+        IF NOT pwe.rb_load(rb, rb_list);
+            FOREACH rb_file IN rb_list;
+                PROCESS $rb_file FILTER null;
+            END;
+        END;
+        rb.pwe_loaded = 1;
+    END;
+    # POZOR VSECHNY INCLUDOVANE rb.tmpl, rb_*.tmpl musi koncit prazdnym radkem
+-%]

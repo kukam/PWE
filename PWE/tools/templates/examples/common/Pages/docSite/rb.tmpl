@@ -1,0 +1,25 @@
+[% # RESOURCE BUNDLE (CZE) - dokumentace: vzhled %]
+
+[% SET rb.h1 = "Vzhled" %]
+[% SET rb.intro = "Vzhled (Site) je modul v <code>Sites/&lt;Název&gt;/</code>: obal nad vykreslovacím API enginu se dvěma šablonami &ndash; hlavičkou dokumentu a tělem stránky s menu. Stránka si ho nechá injektovat a tiskne přes něj." %]
+[% SET rb.meta_title = "Vzhled webu" %]
+[% SET rb.meta_description = "Ukázková stránka dokumentace PWE: modul vzhledu, layout a metadata dokumentu." %]
+
+[% SET rb.site_title = "Injektor Site_Default a vykreslení" %]
+[% SET rb.site_text = "Metoda <code>Site_Default</code> říká enginu, že stránka chce vzhled <code>Default</code>; engine jí ho při startu předá a stránka si ho uloží do <code>\$WEB</code>. <code>printHtmlHeader</code> pak tiskne <code>Sites/Default/layout_header.html</code> a <code>printHtmlLayout</code> šablonu <code>layout_body.html</code>, která vloží šablonu stránky z proměnné <code>html_main</code>. Vzhled musí web mít (vlastní modul, nebo název v <code>pwe.core_sites</code>), jinak engine stránku odregistruje." %]
+[% SET rb.site_result = "Výsledkem je celá tato stránka: hlavička dokumentu, menu, místo pro zprávy, obsah a patička." %]
+
+[% SET rb.meta_title_box = "Metadata dokumentu: setMeta" %]
+[% SET rb.meta_text = "<code>setMeta</code> nastaví titulek, popis, klíčová slova, kanonickou adresu, <code>robots</code> a značky OpenGraph pro aktuální request. Hlavička vzhledu je vypíše (<code>templates/meta.html</code> z enginu, vše přes <code>| html</code>). Titulek této stránky najdeš v záhlaví okna prohlížeče." %]
+
+[% SET rb.layout_title = "Layout těla stránky" %]
+[% SET rb.layout_text = "<code>Sites/Default/layout_body.html</code> je obyčejná šablona: menu, element <code>#messenger</code> pro zprávy, obsah stránky (<code>INCLUDE \$html_main</code>) a patička. Tady se mění vzhled celého webu; styly jsou ve <code>static/css/site.css</code>. Aktivní položku menu určuje proměnná <code>idp</code>, kterou stránka nastavuje metodou <code>setIDP</code>." %]
+[% SET rb.layout_result = "Menu nahoře a patička dole jsou z této šablony." %]
+
+[% SET rb.bare_title = "Jiný layout pro jednu akci" %]
+[% SET rb.bare_text = "Proměnná <code>layout_body</code> předaná metodě <code>printHtmlLayout</code> nahradí výchozí layout vzhledu &ndash; například pro tiskovou verzi nebo stránku bez menu. Celý jiný vzhled (jiná hlavička, jiné styly) je samostatný modul v <code>Sites/</code>, typicky odvozený od výchozího; příklad je vzhled <code>Responsive</code> z enginu." %]
+[% SET rb.bare_link = "Zobrazit tuto stránku bez menu" %]
+[% SET rb.bare_back = "&larr; Zpět do výchozího layoutu" %]
+
+[% # POZOR: soubor rb*.tmpl musi koncit prazdnym radkem (bug parseru) %]
+

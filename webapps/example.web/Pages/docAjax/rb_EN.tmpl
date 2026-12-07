@@ -1,0 +1,29 @@
+[% # RESOURCE BUNDLE (EN) - documentation: AJAX %]
+
+[% SET rb.h1 = "AJAX" %]
+[% SET rb.intro = "The engine library <code>assets/javascript/pwe.js</code> can do three things: a link that rewrites parts of the page from a JSON response, a link that puts an HTML fragment into an element, and a form sent without a page load. It adds the <code>ajax_request=1</code> parameter and the <code>X-CSRF-Token</code> header with the token from the document head to every request." %]
+
+[% SET rb.clock_title = "A link with a JSON response: printAjaxLayout" %]
+[% SET rb.clock_text = "The <code>templates/href.tmpl</code> template with <code>ajaxjson=&quot;1&quot;</code> turns a link into an AJAX call (<code>replaceHTML</code>). The action answers with a header of the <code>ajax</code> type and the <code>printAjaxLayout</code> method: for every id in <code>ajax_id</code> it renders a template and <code>pwe.js</code> replaces the content of the element with it. The first rendering of the page uses the same template." %]
+[% SET rb.clock_button = "Get the server time" %]
+[% SET rb.clock_requests = "requests served by this engine process:" %]
+
+[% SET rb.fragment_title = "A link with an HTML response" %]
+[% SET rb.fragment_text = "With <code>ajaxhtml=&quot;1&quot;</code> the link calls <code>replaceHTMLSimple</code>: the action prints plain HTML (a rendered template) and <code>pwe.js</code> puts it into the element given by the <code>dst</code> parameter. The <code>dst</code> parameter is a JavaScript expression &ndash; it is written by the template author and must never be a user value." %]
+[% SET rb.fragment_button = "Load the fragment" %]
+[% SET rb.fragment_empty = "The response goes here." %]
+
+[% SET rb.echo_title = "A form sent with AJAX" %]
+[% SET rb.echo_text = "<code>AjaxFormAppender</code> switches a form to AJAX submission. The form stays an ordinary form with the POST method, the CSRF token and the hidden <code>page</code> and <code>func</code> fields, so it works without JavaScript too. A validation error is returned by the <code>error</code> method with code 400 and <code>pwe.js</code> shows the message from the response at the top of the page. Try sending an empty field or <code>&lt;b&gt;text&lt;/b&gt;</code>." %]
+[% SET rb.echo_label = "Text" %]
+[% SET rb.echo_submit = "Send with AJAX" %]
+[% SET rb.echo_result = "The server received:" %]
+[% SET rb.echo_bytes = "bytes" %]
+[% SET rb.echo_empty = "Nothing sent yet." %]
+
+[% SET rb.msg.ok_echo = "The form was processed." %]
+[% SET rb.msg.error_exist__text = "Fill in the text." %]
+[% SET rb.msg.error_text = "The text may have 1 to 80 bytes and must not contain control characters." %]
+
+[% # POZOR: soubor rb*.tmpl musi koncit prazdnym radkem (bug parseru) %]
+

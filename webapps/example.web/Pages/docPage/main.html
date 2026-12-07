@@ -1,0 +1,57 @@
+[% PROCESS templates/resource_bundle.tmpl %]
+[% WRAPPER Services/DocSource/page.html %]
+
+[% WRAPPER Services/DocSource/example.html title=rb.actions_title text=rb.actions_text code=[doc.source.actions, doc.source.default, doc.source.show] %]
+[% # doc:begin links %]
+<ul class="mb-0">
+  <li><a href="[% pwe.url(page='docPage', func='default') | html %]"><code>func=default</code></a></li>
+  <li><a href="[% pwe.url(page='docPage', func='hello', name='PWE') | html %]"><code>func=hello</code></a></li>
+  <li><a href="[% pwe.url(page='docPage', func='show') | html %]"><code>func=show</code></a> &rarr; 404 ([% rb.actions_unregistered %])</li>
+</ul>
+[% # doc:end links %]
+[% END %]
+
+[% WRAPPER Services/DocSource/example.html title=rb.params_title text=rb.params_text code=[doc.source.rules, doc.source.hello, doc.source.helloTemplate, doc.source.error] %]
+[% # doc:begin helloTemplate %]
+<form action="[% script_name | html %]" method="GET" class="row g-2 mb-3">
+  <input type="hidden" name="page" value="docPage" />
+  <input type="hidden" name="func" value="hello" />
+  <div class="col">
+    <input type="text" class="form-control" name="name" maxlength="60" value="[% hello_name | html %]" aria-label="[% rb.hello_label %]" />
+  </div>
+  <div class="col-auto"><button type="submit" class="btn btn-primary">[% rb.hello_submit %]</button></div>
+</form>
+[% IF hello_name.defined %]
+<p class="mb-0">[% rb.hello_greeting %] <strong>[% hello_name | html %]</strong>!</p>
+[% ELSE %]
+<p class="mb-0 text-body-secondary">[% rb.hello_empty %]</p>
+[% END %]
+[% # doc:end helloTemplate %]
+[% END %]
+
+[% WRAPPER Services/DocSource/example.html title=rb.codes_title text=rb.codes_text code=[doc.source.item, doc.source.itemTemplate, doc.source.plain] %]
+[% # doc:begin itemTemplate %]
+<ul>
+  [% FOREACH id IN [1, 2, 3, 9] %]
+  <li><a href="[% pwe.url(page='docPage', func='item', id=id) | html %]"><code>func=item&amp;id=[% id | html %]</code></a>[% IF id == 9 %] &rarr; 404[% END %]</li>
+  [% END %]
+  <li><a href="[% pwe.url(page='docPage', func='plain') | html %]"><code>func=plain</code></a> &rarr; text/plain</li>
+</ul>
+[% IF item %]
+<p class="mb-0">[% rb.item_found %] <strong>[% item.id | html %]</strong>: [% item.name | html %]</p>
+[% END %]
+[% # doc:end itemTemplate %]
+[% END %]
+
+[% WRAPPER Services/DocSource/example.html title=rb.access_title text=rb.access_text code=[doc.source.actions, doc.source.secret, doc.source.secretTemplate] %]
+[% # doc:begin secretTemplate %]
+<p><a href="[% pwe.url(page='docPage', func='secret') | html %]"><code>func=secret</code></a> &rarr; [% rb.access_link %]</p>
+[% IF secret %]
+<div class="alert alert-success mb-0" role="alert">[% rb.access_granted %]</div>
+[% ELSE %]
+<p class="mb-0">[% rb.access_groups %]&nbsp;[% FOREACH g IN group.keys.sort %]<span class="badge text-bg-secondary">[% g | html %]</span> [% END %]</p>
+[% END %]
+[% # doc:end secretTemplate %]
+[% END %]
+
+[% END %]

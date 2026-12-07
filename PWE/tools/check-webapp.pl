@@ -28,11 +28,20 @@ PWE/tools/check-webapp.pl - kontrola webappu: struktura, konvence nazvu, rb soub
                   u webu s konfiguraci databaze. Rada: vygenerovat web znovu do docasneho adresare a prevzit
                   z nej Dockerfile.
       konfigurace nacitatelny web.conf, http.languages, pwe.default_page existuje, save_opt_to=db
-                  jen s databazi a sluzbou Session
+                  jen s databazi a sluzbou Session; varovani (WARN) na nastaveni, ktera nepatri do
+                  provozu: zapnuty pwe.development (vyvojovy rezim), ukazkova stranka formExamples
+                  v pwe.core_pages, pwe.cgi_maxfilesize nad 20 MB, Dockerfile bez zapeceneho
+                  PWE_CONF_pwe_development=0, vypnuta nebo chybejici ochrana proti CSRF
+                  (http.csrf_check), cookie session bez HttpOnly (http.cookie_httponly => 0)
       moduly      <Dir>/<X>/<X>.pm existuje, package = <Dir>::<X>::<X>, blok KOMODO, u stranek
                   registrace func, injektory Site_*/Service_* ukazuji na existujici moduly,
                   zadne "use Libs::..." ve vlastnich modulech
       rb soubory  rb.tmpl pro vychozi jazyk a rb_<LANG>.tmpl pro ostatni, konci prazdnym radkem
+      sablony     vlastni sablony webu (*.html, *.tmpl v adresarich modulu a v templates/): formular
+                  s method="post" bez tokenu proti CSRF ([% INCLUDE templates/csrf.html %] nebo pole
+                  csrf_token) je varovani - s http.csrf_check => 1 engine jeho odeslani odmitne (403).
+                  Nehlasi se formular s metodou z promenne a s akci na cizi adresu (http://, https://).
+                  Hlavicka vzhledu (soubor se znackou <head>) bez templates/meta.html je jen informace
       perl -c     vsechny vlastni (ne symlinkovane) moduly  [vynecha --static]
       smoke       default stranka (200, HTML), neznama stranka (404), kazda vlastni stranka
                   s akci default nesmi vracet 500  [vynecha --static; u webu s databazi se
@@ -51,7 +60,8 @@ use FindBin;
 use lib "$FindBin::Bin/lib";
 use Getopt::Long qw(GetOptions);
 use File::Basename qw(basename);
-use PWE::ToolEnv qw(core_root resolve_webapp webapp_name ensure_modules read_conf conf_languages run_cgi parse_response dockerfile_base engine_image_entries engine_image_excludes);
+use File::Find ();
+use PWE::ToolEnv qw(core_root resolve_webapp webapp_name ensure_modules read_conf conf_languages run_cgi parse_response shell_quote dockerfile_base engine_image_entries engine_image_excludes module_dirs core_allowed);
 
 my %opt;
 GetOptions(\%opt, 'static', 'request=s', 'verbose|v', 'help|h') or usage(1);
@@ -103,7 +113,7 @@ my @langs = conf_languages($conf);
 if (ref($conf->{'http'}->{'languages'}) eq 'ARRAY' and @{$conf->{'http'}->{'languages'}}) { ok_("http.languages = @langs", 1); }
 else { warn_("http.languages neni nastaveno (pouzije se CZE)"); }
 
-my %dir = map { $_ => dir_name($conf->{'pwe'}->{"${_}_dir"} || ucfirst($_) . "s/") } qw(pages sites services entities);
+my %dir = module_dirs($conf);    # vychozi adresare stejne jako v enginu: Pages, Sites, Services, Entities
 my $default_page = $conf->{'pwe'}->{'default_page'} || 'default';
 if (-f "$APP/$dir{'pages'}/$default_page/$default_page.pm") { ok_("pwe.default_page '$default_page' existuje", 1); }
 else { fail_("pwe.default_page '$default_page' nema modul $dir{'pages'}/$default_page/$default_page.pm"); }
@@ -120,21 +130,44 @@ if (my $req = $conf->{'pwe'}->{'require_core'}) {
 } else {
     warn_("pwe.require_core neni nastaveno - web nerika, jakou verzi enginu potrebuje");
 }
-my %core_allowed;
-foreach my $type (qw(pages sites services entities)) {
-    my $list = $conf->{'pwe'}->{"core_$type"};
-    my %def  = (pages => ['css', 'errorPage', 'systemPage', 'pweCreator'], sites => ['Default'], services => [], entities => []);
-    $list = $def{$type} unless (defined($list));
-    if (ref($list) eq 'ARRAY') { $core_allowed{$type} = {map { $_ => 1 } @{$list}}; }
-    elsif ($list eq '*') { $core_allowed{$type} = undef; }
-    else { $core_allowed{$type} = {map { $_ => 1 } grep { length } split(/\s*,\s*/, $list)}; }
-}
+my %core_allowed = map { $_ => core_allowed($conf, $_) } qw(pages sites services entities);    # undef = vse ("*")
 my $has_db = (-e "$APP/conf/database.conf" or (ref($conf->{'dbi'}) eq 'HASH' and %{$conf->{'dbi'}})) ? 1 : 0;
 my $save   = $conf->{'pwe'}->{'save_opt_to'} || 'file';
 if ($save eq 'db') {
     fail_("pwe.save_opt_to = db, ale webapp nema conf/database.conf ani sekci dbi") unless ($has_db);
 }
 warn_("http.cookie_name neni nastaveno") unless ($conf->{'http'}->{'cookie_name'});
+
+# vyvojovy rezim a dalsi nastaveni, ktera do provozu nepatri (jen varovani - pri vyvoji jsou v poradku)
+my $dev = $conf->{'pwe'}->{'development'};
+if (defined($dev) and !ref($dev) and $dev =~ /\A\s*(?:1|true|yes|on)\s*\z/i) {
+    warn_("pwe.development je zapnuty v conf/web.conf: vyvojovy rezim (vypis dat sablon; vygenerovana sluzba UserAccount dava skupinu admin KAZDEMU navstevnikovi) - "
+        . "v provozu musi byt 0. Pro vyvoj ho zapinej radeji jen lokalne: PWE_CONF_pwe_development=1 v conf/local.env");
+} else {
+    ok_("pwe.development vypnuty (provozni rezim)", 1);
+}
+if (!defined($core_allowed{'pages'}) or $core_allowed{'pages'}->{'formExamples'}) {
+    warn_("pwe.core_pages povoluje ukazkovou stranku enginu formExamples - ukazka formulare s nahravanim souboru (nahravat smi prihlaseny uzivatel, ve vyvojovem rezimu kdokoli); je to ukazka pro vyvoj, pred provozem ji (i ajaxExamples a responsive) odeber");
+}
+# ochrana proti CSRF: engine ji ma kvuli starsim webum vychozi vypnutou, generator ji zapina
+my $csrf = $conf->{'http'}->{'csrf_check'};
+my $csrf_on = (defined($csrf) and !ref($csrf) and $csrf) ? 1 : 0;
+if ($csrf_on) {
+    ok_("http.csrf_check zapnuty (requesty jinou metodou nez GET/HEAD/OPTIONS musi nest token csrf_token)", 1);
+} else {
+    warn_("http.csrf_check " . (exists($conf->{'http'}->{'csrf_check'}) ? "je vypnuty" : "v conf/web.conf chybi (vychozi hodnota enginu je 0)")
+        . ": formulare a akce, ktere meni data, nejsou chraneny proti CSRF. Nastav http.csrf_check => 1 a do kazdeho formulare s method=\"POST\" "
+        . "vloz [% INCLUDE templates/csrf.html %] (AJAX z pwe.js posila token sam, bere ho z [% INCLUDE templates/meta.html %] v hlavicce vzhledu); "
+        . "akci volanou cizim systemem (webhook) vyjmi: \$self->{'csrf'}->{<akce>} = 0");
+}
+my $httponly = $conf->{'http'}->{'cookie_httponly'};
+if (defined($httponly) and !ref($httponly) and !$httponly) {
+    warn_("http.cookie_httponly je vypnuty: cookie session muze cist JavaScript stranky (pri XSS ji utocnik odnese) - nastav 1");
+}
+my $maxsize = $conf->{'pwe'}->{'cgi_maxfilesize'};
+if (defined($maxsize) and $maxsize =~ /^\d+$/ and $maxsize > 20 * 1048576) {
+    warn_("pwe.cgi_maxfilesize = " . int($maxsize / 1048576) . " MB: tak velke telo requestu prijme engine na kazde strance jeste pred kontrolou prav - nastav nejmensi limit, ktery web potrebuje (bez uploadu staci 1 MB)");
+}
 ok_("pwe.save_opt_to = $save" . ($has_db ? " (databaze)" : " (bez databaze)"), 1);
 
 # ---------------------------------------------------------------------------------------------
@@ -152,7 +185,16 @@ foreach my $type (qw(pages sites services entities)) {
         }
         closedir($ch);
     }
-    foreach my $x (grep { !-f "$cdir/$_/$_.pm" } keys %{$core_allowed{$type} || {}}) {
+    foreach my $x (sort grep { !-f "$cdir/$_/$_.pm" } keys %{$core_allowed{$type} || {}}) {
+        if ($type eq 'pages' and $x eq 'pweCreator') {
+            # stranka pweCreator (generator kodu v prohlizeci) byla z enginu odstranena; engine polozku ignoruje
+            warn_("pwe.core_pages uvadi 'pweCreator' - tato stranka byla z enginu odstranena. Polozku z conf/web.conf smaz; kostry modulu zaklada make module (PWE/tools/new-module.pl)");
+            next;
+        }
+        if ($type eq 'entities' and $x eq 'DBTable') {
+            warn_("pwe.core_entities uvadi 'DBTable' - tato entita byla z enginu odstranena (sluzba DBTable si nic neuklada, stav tabulky nese adresa). Polozku z conf/web.conf smaz; tabulku dbtable z databaze odstran krokem migrace DROP TABLE IF EXISTS dbtable");
+            next;
+        }
         fail_("pwe.core_$type uvadi '$x', ale engine takovy modul nema ($dir{$type}/$x/$x.pm)");
     }
 }
@@ -212,7 +254,12 @@ unless (-f "$APP/$dir{'sites'}/Default/Default.pm" or $all{'sites'}->{'Default'}
 if ($has_db and ($conf->{'pwe'}->{'save_opt_to'} || '') eq 'db' and !$all{'services'}->{'Session'}) { warn_("web s databazi nema sluzbu Session (pridej 'Session' do pwe.core_services a do pwe.core_entities)"); }
 
 # ---------------------------------------------------------------------------------------------
-# 4. perl -c + SMOKE (vyzaduje zavislosti enginu)
+# 4. SABLONY: formulare s metodou POST bez tokenu proti CSRF, hlavicka vzhledu bez templates/meta.html
+# ---------------------------------------------------------------------------------------------
+check_templates();
+
+# ---------------------------------------------------------------------------------------------
+# 5. perl -c + SMOKE (vyzaduje zavislosti enginu)
 # ---------------------------------------------------------------------------------------------
 if ($opt{'static'}) {
     info_("--static: perl -c a smoke requesty preskoceny");
@@ -222,7 +269,7 @@ if ($opt{'static'}) {
 ensure_modules('Template', 'CGI::Fast', 'Class::Inspector', 'JSON');
 
 foreach my $mod (sort keys %real) {
-    my $out = `$^X -I'$APP' -I'$ROOT' -c '$real{$mod}' 2>&1`;
+    my $out = qx{@{[join(' ', shell_quote($^X), '-I' . shell_quote($APP), '-I' . shell_quote($ROOT), '-c', shell_quote($real{$mod}))]} 2>&1};
     if ($out =~ /syntax OK/) { ok_("perl -c $mod" . (($out =~ /\S.*\n.*syntax OK/s) ? " (s varovanim)" : "")); }
     else { fail_("perl -c $mod:\n" . indent($out)); }
 }
@@ -352,8 +399,8 @@ sub dockerfile_engine_copies {
 
 # Dockerfile webu (jen varovani, web ho mit nemusi). Sablona generatoru: jediny FROM = zavislostni image
 # BEZ enginu (pwe-base pro web bez databaze, pwe-<profil> pro web s databazi; tagy jen <verze> a latest),
-# engine se kopiruje z kontextu sestaveni (COPY PWE/<polozka> pro kazdou polozku korene enginu krome t a
-# docker), entrypoint se dedi ze zakladniho image. Varuje se na:
+# engine se kopiruje z kontextu sestaveni (COPY PWE/<polozka> pro kazdou polozku korene enginu krome t,
+# docker a tools), entrypoint se dedi ze zakladniho image. Varuje se na:
 #   - zbytky prvniho usporadani image: image pwe (jen engine) jako dalsi FROM, ARG PWE_ENGINE_TAG,
 #     COPY --from=engine,
 #   - zbytky usporadani, kde engine obsahoval zakladni image pwe-<profil>: mazani vzoroveho webu (RUN rm -rf
@@ -448,6 +495,14 @@ sub check_dockerfile {
             . " - image webu pobezi bez databaze. Web s databazi: PWE/tools/new-webapp.pl $NAME --db <mariadb|mysql|postgres> --dir <docasny adresar> a prevezmi z nej Dockerfile (vlastni upravy prenes rucne)");
     }
 
+    # image webu ma byt vzdy v provoznim rezimu: sablona zapeka PWE_CONF_pwe_development=0 (starsi sablony ne -
+    # image pak bezi v rezimu z conf/web.conf, ktery byval 1 = skupina admin pro kazdeho navstevnika)
+    if ($ins =~ /\bPWE_CONF_pwe_home=/ and $ins !~ /\bPWE_CONF_pwe_development=["']?0\b/) {
+        warn_("vyvojovy rezim v image: Dockerfile nenastavuje ENV PWE_CONF_pwe_development=0 - image webu pobezi v rezimu z conf/web.conf "
+            . "(pwe.development; vyvojovy rezim dava u vygenerovane sluzby UserAccount skupinu admin kazdemu navstevnikovi). "
+            . "Dopln do instrukce ENV radek PWE_CONF_pwe_development=0, nebo prevezmi novy Dockerfile: $regen");
+    }
+
     my $want = template_from($profile);
     if (!@from) {
         warn_("Dockerfile nema instrukci FROM - image webu ma vychazet ze zavislostniho image (pwe-base pro web bez databaze, pwe-<profil> pro web s databazi). Sablona: $regen");
@@ -465,7 +520,66 @@ sub check_dockerfile {
     return;
 }
 
-sub dir_name { my ($d) = @_; $d =~ s{/+$}{}; $d =~ s{^/+}{}; return $d; }
+# Vlastni sablony webu (*.html, *.tmpl): adresare modulu (Pages, Sites, Services, Entities) a vlastni templates/.
+# Symlinky (sdilene moduly enginu v puvodnim rezimu) se neprochazeji. Vraci serazene cesty relativni k webu.
+sub own_templates {
+    my @found;
+    my %seen;
+    foreach my $d ((map { $dir{$_} } qw(pages sites services entities)), 'templates') {
+        (my $rel = $d) =~ s{/+$}{};
+        next if ($seen{$rel}++ or !-d "$APP/$rel" or -l "$APP/$rel");
+        File::Find::find({no_chdir => 1, wanted => sub {
+            if (-l $_) { $File::Find::prune = 1 if (-d $_); return; }
+            push(@found, substr($_, length($APP) + 1)) if (-f $_ and $_ =~ /\.(?:html|tmpl)\z/ and $_ !~ m{/rb(?:_\w+)?\.tmpl\z});
+        }}, "$APP/$rel");
+    }
+    return sort @found;
+}
+
+# Formulare <form ... method="post"> v textu sablony, ktere nenesou token proti CSRF. Formular = od znacky
+# <form> po </form> (nebo konec souboru); token = vlozeni templates/csrf.html nebo pole / promenna csrf_token.
+# Nehlasi se: metoda z promenne (method="[% ... %]" - nelze urcit) a akce na cizi adresu (http://, https://, //).
+# Direktivy Template Toolkit uvnitr znacky (podminene atributy) nevadi.
+# Vraci cisla radku.
+sub forms_without_csrf {
+    my ($text) = @_;
+    my @lines;
+    while ($text =~ /<form\b((?:\[%.*?%\]|[^>])*)>/gis) {
+        my ($attr, $start, $end) = ($1, $-[0], $+[0]);
+        next unless ($attr =~ /\bmethod\s*=\s*(["']?)\s*post\s*\1(?:\s|\z|\/)/i);
+        next if ($attr =~ m{\baction\s*=\s*["']?\s*(?:https?:)?//}i);
+        my $close = index(lc($text), '</form', $end);
+        my $body  = ($close >= 0) ? substr($text, $end, $close - $end) : substr($text, $end);
+        next if ($body =~ m{templates/csrf\.html|csrf_token});
+        push(@lines, 1 + (substr($text, 0, $start) =~ tr/\n//));
+    }
+    return @lines;
+}
+
+# Kontrola vlastnich sablon webu (staticka): formulare bez tokenu proti CSRF (varovani) a hlavicka vzhledu
+# bez templates/meta.html (jen informace - pwe.js si token pro AJAX umi vzit i z pole csrf_token na strance).
+sub check_templates {
+    my @templates = own_templates();
+    my (@forms, @heads);
+    foreach my $rel (@templates) {
+        my $text = slurp("$APP/$rel");
+        push(@forms, map { "$rel:$_" } forms_without_csrf($text));
+        (my $plain = $text) =~ s/\[%\s*#.*?%\]//gs;    # komentare sablon
+        push(@heads, $rel) if ($plain =~ /<head\b/i and $plain !~ m{templates/meta\.html|name\s*=\s*["']csrf-token["']});
+    }
+    if (@forms) {
+        my @show = @forms[0 .. ($#forms > 9 ? 9 : $#forms)];
+        warn_("formular s method=\"post\" bez tokenu proti CSRF: " . join(', ', @show) . (@forms > @show ? ' a dalsich ' . (@forms - @show) : '')
+            . " - vloz do formulare [% INCLUDE templates/csrf.html %]; s http.csrf_check => 1 engine odeslani bez tokenu odmitne (403)");
+    } else {
+        ok_("sablony: " . scalar(@templates) . " souboru, zadny formular s method=\"post\" bez tokenu proti CSRF", 1);
+    }
+    foreach my $rel (@heads) {
+        info_("$rel: hlavicka dokumentu nevklada [% INCLUDE templates/meta.html %] (popis, canonical a token csrf-token, ktery pwe.js posila s AJAX requesty) - neni to chyba");
+    }
+    return;
+}
+
 sub core_version { open(my $fh, '<', "$ROOT/VERSION") or return undef; my $l = <$fh>; close($fh); return undef unless (defined($l)); $l =~ s/^\s+|\s+$//g; return (length($l) ? $l : undef); }
 sub cmp_version { my ($have, $want) = @_; my @h = split(/\./, $have); my @w = split(/\./, $want); foreach my $i (0 .. $#w) { my $a = ($h[$i] || 0); my $b = ($w[$i] || 0); return ($a <=> $b) if ($a != $b); } return 0; }
 sub slurp { my ($f) = @_; open(my $fh, '<', $f) or return ''; local $/; my $s = <$fh>; close($fh); return (defined($s) ? $s : ''); }

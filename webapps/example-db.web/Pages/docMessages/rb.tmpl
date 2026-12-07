@@ -1,0 +1,31 @@
+[% # RESOURCE BUNDLE (CZE) - dokumentace: zpravy uzivateli %]
+
+[% SET rb.h1 = "Zprávy uživateli" %]
+[% SET rb.intro = "Zpráva (messenger) je kus HTML uložený k session uživatele. Zobrazí se při nejbližším vykreslení stránky v elementu <code>#messenger</code> layoutu a pak se smaže &ndash; přežije tedy přesměrování po odeslání formuláře." %]
+
+[% SET rb.keys_title = "setMessenger s klíči textů" %]
+[% SET rb.keys_text = "<code>setMessenger(šablona, proměnné)</code> vyrenderuje šablonu a výsledek uloží. Šablona stránky <code>msg.html</code> jen vkládá <code>templates/messenger.html</code> z enginu: ta pro pole klíčů <code>msg_allright</code> a <code>msg_error</code> vypíše texty <code>rb.msg.&lt;klíč&gt;</code>. Titulky zpráv (<code>rb.messanger_allright_title</code>, <code>rb.messanger_error_title</code>) jsou v textech vzhledu <code>Sites/Default/rb.tmpl</code>. Uložení zprávy je zápis do session, akce proto přijímají jen POST." %]
+[% SET rb.keys_ok = "Zpráva o úspěchu" %]
+[% SET rb.keys_fail = "Chybová zpráva" %]
+
+[% SET rb.note_title = "Zpráva s hodnotou od uživatele" %]
+[% SET rb.note_text = "Zpráva je HTML. Hodnota z requestu nebo z databáze do ní patří jen jako proměnná šablony vytištěná přes <code>| html</code> &ndash; nikdy spojená do prvního argumentu <code>setMessenger</code>, protože ten se zpracuje jako šablona. Zkus odeslat <code>&lt;script&gt;alert(1)&lt;/script&gt;</code>." %]
+[% SET rb.note_label = "Poznámka" %]
+[% SET rb.note_submit = "Uložit poznámku" %]
+[% SET rb.note_saved = "Poznámka přijata:" %]
+
+[% SET rb.quiet_title = "Zpráva v AJAX odpovědi" %]
+[% SET rb.quiet_text = "<code>printAjaxLayout</code> přidá uloženou zprávu do odpovědi sám a <code>pwe.js</code> ji vloží do <code>#messenger</code> a odroluje na ni. Proměnná <code>disable_scrolltomessenger</code> odrolování vypne &ndash; hodí se u akce dole na dlouhé stránce." %]
+[% SET rb.quiet_submit = "Zpráva bez odrolování" %]
+
+[% # doc:begin texts %]
+[% SET rb.msg.ok_saved = "Uloženo (ukázka nic neuložila)." %]
+[% SET rb.msg.ok_quiet = "Hotovo &ndash; stránka zůstala tam, kde byla." %]
+[% SET rb.msg.error_first = "První chyba: každý klíč má vlastní text." %]
+[% SET rb.msg.error_second = "Druhá chyba: zpráva jich může nést víc." %]
+[% # doc:end texts %]
+[% SET rb.msg.error_exist__note = "Vyplň poznámku." %]
+[% SET rb.msg.error_note = "Poznámka smí mít 1 až 80 bajtů a nesmí obsahovat řídicí znaky." %]
+
+[% # POZOR: soubor rb*.tmpl musi koncit prazdnym radkem (bug parseru) %]
+

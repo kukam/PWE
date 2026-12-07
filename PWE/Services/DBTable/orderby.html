@@ -1,11 +1,15 @@
+[% # Odkaz v zahlavi sloupce, ktery prepina razeni: table = vysledek Services::DBTable::genTable (table.script a table.appendurl jsou upravene pro odkaz) %]
+[% # Nic se neuklada: odkaz nese cely stav tabulky. orderstate = "tableid=<id>" a pocet radku, pokud se lisi od vychoziho;
+   # razeni zacina od prvni strany, proto bez gopage. Rucne sestaveny hash table bez orderstate: jen tableid. %]
+[% SET tstate = table.orderstate || "tableid=$table.id" %]
 [% IF script && table.appendurl %]
-    [% SET script = "$script&tableid=$table.id&$table.appendurl&ordercolumn=$ordercolumn&orderby=" %]
+    [% SET script = "$script&$tstate&$table.appendurl&ordercolumn=$ordercolumn&orderby=" %]
 [% ELSIF table.appendurl %]
-  [% SET script = "$table.script&tableid=$table.id&$table.appendurl&ordercolumn=$ordercolumn&orderby=" %]
+  [% SET script = "$table.script&$tstate&$table.appendurl&ordercolumn=$ordercolumn&orderby=" %]
 [% ELSIF script %]
-  [% SET script = "$script&tableid=$table.id&ordercolumn=$ordercolumn&orderby=" %]
+  [% SET script = "$script&$tstate&ordercolumn=$ordercolumn&orderby=" %]
 [% ELSE %]
-  [% SET script = "$table.script&tableid=$table.id&ordercolumn=$ordercolumn&orderby=" %]
+  [% SET script = "$table.script&$tstate&ordercolumn=$ordercolumn&orderby=" %]
 [% END %]
 
 
@@ -13,14 +17,26 @@
     [% SET orderby = table.orderby %]
 [% END %]
 
-[% UNLESS enable_ajax %]
-  [% SET enable_ajax = 0 %]
+[% # enable_ajax/ajaxjson = odkaz pres replaceHTML (JSON), ajaxhtml = replaceHTMLSimple; jinak bezny odkaz %]
+[% IF enable_ajax %]
+    [% SET ajaxjson = 1 %]
+    [% SET ajaxhtml = 0 %]
+[% ELSIF ajaxjson %]
+    [% SET ajaxjson = 1 %]
+    [% SET ajaxhtml = 0 %]
+[% ELSIF ajaxhtml %]
+    [% SET ajaxjson = 0 %]
+    [% SET ajaxhtml = 1 %]
+[% ELSE %]
+    [% SET ajaxjson = 0 %]
+    [% SET ajaxhtml = 0 %]
+    [% SET enable_ajax = 0 %]
 [% END %]
 
 [% IF orderby == "ASC" %]
 [% SET o = "DESC" %]
-<a [% INCLUDE templates/href.tmpl href="$script$o" ajaxjson="$enable_ajax" %]>[% thname %][% IF table.ordercolumn == ordercolumn %] <i class="fa-solid fa-sort-up"></i>[% END %]</a>
+<a [% INCLUDE templates/href.tmpl href="$script$o" ajaxjson="$ajaxjson" ajaxhtml="$ajaxhtml" %]>[% thname %][% IF table.ordercolumn == ordercolumn %] <i class="fa-solid fa-sort-up"></i>[% END %]</a>
 [% ELSE %]
 [% SET o = "ASC" %]
-<a [% INCLUDE templates/href.tmpl href="$script$o" ajaxjson="$enable_ajax" %]>[% thname %][% IF table.ordercolumn == ordercolumn %] <i class="fa-solid fa-sort-down"></i>[% END %]</a>
+<a [% INCLUDE templates/href.tmpl href="$script$o" ajaxjson="$ajaxjson" ajaxhtml="$ajaxhtml" %]>[% thname %][% IF table.ordercolumn == ordercolumn %] <i class="fa-solid fa-sort-down"></i>[% END %]</a>
 [% END %]

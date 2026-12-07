@@ -31,6 +31,12 @@
 # (/usr/local/bin/entrypoint.sh = PWE/docker/entrypoint.sh): v pracovnim adresari webu (working_dir) podle
 # PWE_PROFILE nasmeruje conf/database.conf -> <profil>.conf, zalozi ramdisk/templates, sessions, uploadfile
 # a log a spusti command sluzby. Sluzby proto entrypoint nenastavuji.
+#
+# BEZPECNOST: stack je urcen pro vyvoj na vlastnim stroji. Zverejnene porty (web 7778, databaze 7775-7777,
+# postovni rozhrani 8025) proto posloucha jen na 127.0.0.1 - databaze i posta maji znama vychozi hesla
+# (docker-compose/docker-compose_*.env). Jina adresa: PWE_BIND_ADDR (napr. PWE_BIND_ADDR=0.0.0.0 pro
+# zkouseni z telefonu v mistni siti - jen vedome a na duveryhodne siti). Port FastCGI enginu (7779) se
+# nezverejnuje nikdy.
 name: pwe
 
 services:
@@ -51,7 +57,7 @@ services:
     env_file:
       - ./docker-compose/docker-compose_postgres.env
     ports:
-      - "${DATABASE_PUB_PORT:-7775}:5432"
+      - "${PWE_BIND_ADDR:-127.0.0.1}:${DATABASE_PUB_PORT:-7775}:5432"
 
   mariadb:
     image: mariadb:latest
@@ -64,7 +70,7 @@ services:
     env_file:
       - ./docker-compose/docker-compose_mariadb.env
     ports:
-      - "${DATABASE_PUB_PORT:-7776}:3306"
+      - "${PWE_BIND_ADDR:-127.0.0.1}:${DATABASE_PUB_PORT:-7776}:3306"
 
   mysql:
     image: mysql:latest
@@ -77,7 +83,7 @@ services:
     env_file:
       - ./docker-compose/docker-compose_mysql.env
     ports:
-      - "${DATABASE_PUB_PORT:-7777}:3306"
+      - "${PWE_BIND_ADDR:-127.0.0.1}:${DATABASE_PUB_PORT:-7777}:3306"
 
   fcgi:
     # zavislostni image profilu (Perl + knihovny enginu + DB ovladac; profil static = pwe-base, viz PWE_FCGI_IMAGE
@@ -130,12 +136,16 @@ services:
         gid: "root"
         mode: 640
     environment:
-      MY_IP: ${MY_IP:-10.10.10.10}
       COMPOSE_PROFILES: ${COMPOSE_PROFILES:-mariadb}
       PWE_WEBAPP: ${PWE_WEBAPP:-example-db.web}
-    command: /bin/bash -c 'eval "cat <<< \"$(</etc/nginx/default.conf.template)\"" > /etc/nginx/conf.d/default.conf && sleep 2 && nginx -g "daemon off;"'
+      # nejvetsi telo requestu, ktere nginx pusti k enginu (vlastni limit webu: pwe.cgi_maxfilesize)
+      PWE_MAX_BODY: ${PWE_MAX_BODY:-10m}
+    # Sablonu konfigurace rozbali bash (promenne ${PWE_WEBAPP}, ${PWE_MAX_BODY}, ${PWE_START_TIME}); v sablone
+    # proto musi byt promenne nginx i dvojite uvozovky escapovane zpetnym lomitkem. PWE_START_TIME = cas startu
+    # nginx, engine ho dostava jako APACHE_START_TIME (promenna sablon start_time pro obejiti cache statiky).
+    command: /bin/bash -c 'export PWE_START_TIME="$(date +%s)" && eval "cat <<< \"$(</etc/nginx/default.conf.template)\"" > /etc/nginx/conf.d/default.conf && sleep 2 && nginx -g "daemon off;"'
     ports:
-      - "${WEBSERVER_PUB_PORT:-7778}:80"
+      - "${PWE_BIND_ADDR:-127.0.0.1}:${WEBSERVER_PUB_PORT:-7778}:80"
     volumes:
       - ./PWE/assets:/PWE/PWE/assets:ro        # statika enginu (PWE/assets) primo z nginx
       - ./webapps:/PWE/webapps:ro              # static/ a assets/ webu primo z nginx
@@ -153,7 +163,7 @@ services:
       - mariadb
       - postgres
     ports:
-      - "${MAILPIT_PUB_PORT:-8025}:8025"
+      - "${PWE_BIND_ADDR:-127.0.0.1}:${MAILPIT_PUB_PORT:-8025}:8025"
 
   debugger:
     # ladici kontejner (VS Code se do nej pripojuje): vsechny DB ovladace + Perl::LanguageServer a nastroje

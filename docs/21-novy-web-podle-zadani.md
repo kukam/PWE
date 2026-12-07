@@ -50,21 +50,33 @@ Název webu: krátký, bez diakritiky, s příponou `.web` (`rezervace.web`).
 make new WEB=rezervace.web ARGS='--title "Rezervace sálu" --lang CZE,EN --db mariadb'
 ```
 
-Vznikne úvodní stránka, vzhled, služba účtu, konfigurace, migrace (`dbtable`, `session`),
+Vznikne úvodní stránka, vzhled, služba účtu, konfigurace, migrace (krok 1 = tabulka `session`),
 `Dockerfile` (image webu: závislostní image `pwe-<profil>`, bez databáze `pwe-base`, + engine
 z repozitáře + web), `README.md`
 ([03 — Struktura webu](03-struktura-webu.md)). Bez `--db` web bez databáze.
-`--examples` zapne ukázkové stránky enginu (do produkce ne).
+`--examples` zapne ukázkové stránky enginu (do produkce ne) a kvůli ukázce uploadu i nahrávání souborů;
+zkopíruje také stránky dokumentace pro vývojáře (`Pages/docs`, `Pages/doc*`, `Services/DocSource`, u webu
+s databází `Services/DocNotes`, `Entities/DocNote` a kroky migrace s tabulkami `doc_peaks` a `doc_notes` —
+[16 — Nástroje](16-nastroje.md#stránky-dokumentace---examples)). Web podle zadání zakládej **bez** `--examples`; hotové
+ukázky si čti ve vzorových webech `webapps/example.web` a `webapps/example-db.web`.
+
+Web vzniká s **bezpečnými výchozími hodnotami**: vývojový režim vypnutý (`pwe.development => 0`,
+v `Dockerfile` navíc zapečené `PWE_CONF_pwe_development=0`), nahrávání souborů vypnuté, tělo requestu
+nejvýš 1 MB, `.gitignore` pro vlastní repozitář webu. Nic z toho před nasazením „nepřepínej zpět“ —
+naopak: co web potřebuje navíc (upload, větší limit), zapni vědomě v `conf/web.conf`.
 
 ## 3. Konfigurace
 
 V `conf/web.conf` zkontroluj `http.name/title/keywords/description`, `http.cookie_name` (unikátní),
-`http.languages`, `web.email_admin`, `pwe.smtp_servers`, `pwe.development` (1 ve vývoji, **0
-v produkci**). Vlastní klíče aplikace patří do sekce `web`. Hesla ne do souborů — `PWE_CONF_*`.
+`http.languages`, `web.email_admin`, `pwe.smtp_servers`. `pwe.development` nech na **0**; pro vývoj
+ho zapni jen lokálně řádkem `PWE_CONF_pwe_development=1` v `conf/local.env` (soubor není v gitu ani
+v image). Web s uploadem: `pwe.cgi_disableupload => 0` a `pwe.cgi_maxfilesize` podle potřeby.
+Vlastní klíče aplikace patří do sekce `web`. Hesla ne do souborů — `PWE_CONF_*`.
 
 ## 4. Databáze
 
-Každá tabulka = nová položka v `conf/<driver>.dbversion` (pro každý podporovaný driver), entita
+Každá tabulka = nová položka v `conf/<driver>.dbversion` (pro každý podporovaný driver; krok 1 je
+tabulka `session` z generátoru, vlastní kroky začínají číslem 2), entita
 `make module TYPE=entity WEB=<web> NAME=<Entita> ARGS='--table <tabulka>'`, logika ve službě
 `make module TYPE=service WEB=<web> NAME=<Sluzba>`. Sloupce `created`/`updated` v tutoriálovém
 tvaru plní entita sama. Vlastní validace sloupce = přepsaný setter v entitě
@@ -86,6 +98,12 @@ make module TYPE=page WEB=rezervace.web NAME=rezervace ARGS='--site Default --se
 Pak v modulu: akce a práva v `func`, validace deklarativně (`defined`, `validate`, `rules`,
 `error`), render přes `$WEB`, AJAX podle potřeby; HTML do `main.html` (+ fragmenty), texty do
 `rb*.tmpl` pro všechny jazyky ([04](04-stranky.md), [05](05-validace.md), [10](10-ajax.md)).
+
+Seznam přes `genTable`: služba `DBTable` si nic neukládá — stranu a řazení nese adresa. Tabulce dej
+`name` (z něj je `tableid`; pravidlo `qr/\A<název>\z/`), volbu `ordercolumns`, `page` a `func`
+výslovně (odkazy pak vedou na akci seznamu, i když tabulku vykresluje akce formuláře) a filtr stránky
+předej ve volbě `appendurl`
+([09](09-databaze-a-entity.md#stránkované-tabulky-servicesdbtable)).
 
 ## 7. Přihlášení
 
@@ -130,23 +148,48 @@ produkční `development => 0`, skutečné účty).
 
 ## Kontrolní seznam generovaného kódu
 
-- Adresář = název `.pm` = poslední část balíčku; `rb.tmpl` + `rb_<LANG>.tmpl` pro každý jazyk,
-  končí prázdným řádkem; klíče, které šablony používají, existují.
+- Adresář = název `.pm` = poslední část balíčku a název je identifikátor Perlu (bez pomlčky
+  a tečky); `rb.tmpl` + `rb_<LANG>.tmpl` pro každý jazyk, končí prázdným řádkem; klíče, které šablony
+  používají, existují.
+- Modul psaný ručně (bez `make module`) vychází z úplné kostry v dokumentaci —
+  [stránka](04-stranky.md#kostra), [vzhled](07-vzhled-site.md#modul-vzhledu),
+  [služba](08-sluzby.md#kontrakt), [entita](09-databaze-a-entity.md#definice): přesné pořadí
+  argumentů konstruktoru, proměnná každé injektované služby v seznamu `my (…)`, blok `KOMODO`, POD.
+- Akce končí `return;` (číselná návratová hodnota 400–599 by připojila chybovou stránku; chybový kód
+  se vrací před prvním výstupem); atributy
+  mají tvar `$self->{'error'}->{<akce>}`, `$self->{'func'}->{<akce>} = []`.
+- Web má vzhled `Default` a stránky `errorPage` a `systemPage` (vlastní, nebo v `pwe.core_*`).
+- Akce, která mění data, přijímá jen POST (`$self->{'method'}->{<akce>} = ['POST'];` — jiná metoda
+  = 405) a změna se odesílá formulářem, ne odkazem; formulář vkládá `[% INCLUDE templates/csrf.html %]`
+  (`make check` na formulář bez tokenu upozorní). Po zápisu `$DBI->commit` a přesměrování
+  `$WEB->redirect($WEB->url(…))`.
 - Žádné `use Libs::…` mimo blok `KOMODO`; závislosti přes konstruktor a `Site_X`/`Service_X`;
   každý injektovaný modul existuje (web nebo `core_*`).
-- Validace deklarativně + metoda `error`; parametry přes `$USER->getParam("x", 0, $default)`.
+- Validace deklarativně + metoda `error` u **každé** akce s validací (web z generátoru má
+  `pwe.strict_validation => 1`: bez ní chyba validace končí 400); validuje se každá hodnota, kterou
+  akce čte; parametry přes `$USER->getParam("x", 0, $default)`.
 - POST formuláře mají `page`/`func` ve skrytých polích; AJAX formuláře `id` a `AjaxFormAppender`.
-- Výstup uživatelských dat přes `| html`.
+- Výstup uživatelských dat přes `| html` (v adrese `| uri`, v JavaScriptu `| js`/`| json`); hlavička
+  vzhledu vkládá `templates/meta.html`.
+- Přihlášení: po úspěchu `regenerate()` / `regenerateSid()`, odhlášení `destroySession()` formulářem
+  POST; hesla a tokeny se porovnávají `secure_compare`.
 - Bootstrap 5 markup (`data-bs-*`, `btn-close`, `row/col`, `text-bg-*`), Font Awesome 6 ikony,
   `$(function(){…})`; žádné třídy Bootstrapu 3.
 - Komentáře a POD v `.pm` česky bez diakritiky; texty pro uživatele jen v `rb*.tmpl`.
-- Před předáním `pwe.development => 0` pro produkci, unikátní `http.cookie_name`, `web.email_admin`.
+- Před předáním: `pwe.development` je 0 (`make check` vypíše `OK   pwe.development vypnuty`),
+  žádné ukázkové stránky v `pwe.core_pages` ani stránky dokumentace z `--examples` (`Pages/docs`,
+  `Pages/doc*`, `Services/Doc*`, `Entities/DocNote`, položka menu a `rb.menu_docs`), unikátní
+  `http.cookie_name`, `web.email_admin`;
+  repozitář webu má `.gitignore` (generátor ho vytváří) dřív, než proběhne první `git add`.
+- Image z `Dockerfile` webu běží vždy v provozním režimu (`ENV PWE_CONF_pwe_development=0`); starší
+  `Dockerfile` bez tohoto řádku `make check` ohlásí.
 
 ## Definition of Done
 
 1. `make check WEB=<web>` končí `VYSLEDEK: bez chyb` (varování vyřešena nebo vysvětlena).
 2. Každá stránka odpoví 200 na `?page=<x>&func=default`, neznámá stránka 404, chráněné akce 401
-   pro nepřihlášené.
+   pro nepřihlášené (403 pro přihlášeného bez potřebné skupiny), akce měnící data 405 na GET a 403
+   na POST bez tokenu.
 3. V logu nejsou `[E]` z běžného procházení (kromě validačních chyb vstupu).
 4. Formuláře: validační chyba zobrazí text z `rb` (ne `[msg.…]`), úspěch flash zprávu.
 5. Všechny jazyky mají kompletní texty.
@@ -156,4 +199,4 @@ produkční `development => 0`, skutečné účty).
 ## Nástroje
 
 Přehled `make` cílů a skriptů enginu `PWE/tools/*` s volbami: [16 — Nástroje a ladění](16-nastroje.md).
-Vestavěná stránka `?page=pweCreator` dělá totéž co `make module` z prohlížeče (skupina `admin`).
+Kostry modulů zakládá `make module`; engine žádný generátor kódu v prohlížeči nemá.

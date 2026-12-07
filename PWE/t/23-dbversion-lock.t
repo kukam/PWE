@@ -1566,7 +1566,14 @@ scenario 'SQL komentar s mistem volani (loglevel 3) migraci nerozbije' => sub {
         $plan = sub { return ($_[0] >= 3) ? 1 : 0; };
         my ($M, $err) = $new->(MockLog->new);
         is($err, undef, 'konstruktor bez chyby');
-        is_deeply(\@attempts, [0, 0, 0, 1], 'dva neuspesne pokusy o pool 0, pak pool 0 a pool 1');
+        is_deeply(\@attempts, [0, 0, 0], 'dva neuspesne pokusy o pool 0, pak pool 0; dalsi spojeni se otevira az pri pouziti');
+        is($M->DBC->{'db1'}->{'0'}->getPoolLock(), 1, 'pool 0 zamcen');
+        is_deeply($db->{'rows'}, [[3, 0]], 'migrace probehla z konstruktoru');
+
+        ($db, @attempts) = (FakeDB->new);
+        ($M, $err) = $new->(MockLog->new, db_pool_lazy => 0);
+        is($err, undef, 'db_pool_lazy => 0: konstruktor bez chyby');
+        is_deeply(\@attempts, [0, 0, 0, 1], 'db_pool_lazy => 0: dva neuspesne pokusy o pool 0, pak pool 0 a pool 1');
         is($M->DBC->{'db1'}->{'0'}->getPoolLock(), 1, 'pool 0 zamcen');
         is_deeply($db->{'rows'}, [[3, 0]], 'migrace probehla z konstruktoru');
         is($db->{'holder'}, undef, 'zamek spojeni uvolnen');

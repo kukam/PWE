@@ -15,22 +15,28 @@
     [% SET nlimit = table.nlimit %]
 [% END %]
 
+[% # Nic se neuklada: odkaz nese cely stav tabulky. pagestate = "tableid=<id>" a razeni a pocet radku, pokud se lisi
+   # od vychozich hodnot stranky. Rucne sestaveny hash table bez pagestate: jen tableid. %]
+[% SET tstate = table.pagestate || "tableid=$table.id" %]
 [% IF script && table.appendurl %]
-    [% SET script = "$script&tableid=$table.id&$table.appendurl&gopage=" %]
+    [% SET script = "$script&$tstate&$table.appendurl&gopage=" %]
 [% ELSIF table.appendurl %]
-  [% SET script = "$table.script&tableid=$table.id&$table.appendurl&gopage=" %]
+  [% SET script = "$table.script&$tstate&$table.appendurl&gopage=" %]
 [% ELSIF script %]
-  [% SET script = "$script&tableid=$table.id&gopage=" %]
+  [% SET script = "$script&$tstate&gopage=" %]
 [% ELSE %]
-  [% SET script = "$table.script&tableid=$table.id&gopage=" %]
+  [% SET script = "$table.script&$tstate&gopage=" %]
 [% END %]
 
+[% # enable_ajax/ajaxjson = odkaz pres replaceHTML (JSON), ajaxhtml = replaceHTMLSimple; jinak bezny odkaz %]
 [% IF enable_ajax %]
     [% SET ajaxjson = 1 %]
     [% SET ajaxhtml = 0 %]
 [% ELSIF ajaxjson %]
     [% SET ajaxjson = 1 %]
+    [% SET ajaxhtml = 0 %]
 [% ELSIF ajaxhtml %]
+    [% SET ajaxjson = 0 %]
     [% SET ajaxhtml = 1 %]
 [% ELSE %]
     [% SET ajaxjson = 0 %]
@@ -38,7 +44,8 @@
     [% SET enable_ajax = 0 %]
 [% END %]
 
-[% IF endpage != 1 %]
+[% # prazdny vysledek (endpage 0) ani jedina strana strankovani nepotrebuji - drive se pro endpage 0 tiskl odkaz na stranu 0 %]
+[% IF endpage > 1 %]
     <nav aria-label="[% rb.dbtable_pagination || 'pagination' %]">
     <ul class="pagination">
 

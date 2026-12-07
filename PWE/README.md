@@ -27,8 +27,9 @@ Cesty v následujících tabulkách jsou relativní k tomuto adresáři (`tools/
 | Co | Kde |
 |----|-----|
 | veřejné API pro stránky (kontrakt) | [`../docs/04-stranky.md`](../docs/04-stranky.md), [`../docs/14-api-reference.md`](../docs/14-api-reference.md), POD v `Libs/*.pm` |
-| sdílené stránky | `Pages/css`, `errorPage`, `systemPage`, `pweCreator` (infrastruktura); `ajaxExamples`, `formExamples`, `responsive` (ukázky) |
-| sdílené služby / entity | `Services/Session`, `DBTable`, `Email`, `UserAccount` (ukázka); `Entities/Session`, `DBTable`, `MailQueue` |
+| sdílené stránky | `Pages/css`, `errorPage`, `systemPage` (infrastruktura); `ajaxExamples`, `formExamples`, `responsive` (ukázky pro vývoj) |
+| kostry modulů | `tools/templates/{page,service,site,entity}.tmpl` — šablony nástroje `tools/new-module.pl` (`make module`); do image webu se nekopírují |
+| sdílené služby / entity | `Services/Session`, `DBTable` (nic si neukládá, entitu nemá), `Email`, `UserAccount` (ukázka); `Entities/Session`, `MailQueue` |
 | nástroje | `tools/` (`new-webapp.pl`, `new-module.pl`, `check-webapp.pl`, `pwe-cgi.sh`, `run-webapp.sh`, `run-tests.sh`, `perl-compile.sh`, `smtp-test.pl`, `build-images.sh`, `smoke-images.sh`, `k8s.sh`, `lib/images.sh`) — spouštějí se z kořene repozitáře přes `make` (`make help`) nebo přímo jako `PWE/tools/<skript>` |
 | testy | `t/` (`make test`; `make compile` = `perl -c` všeho), fixture weby `t/fixtures/app` (jeden kořen: web uvnitř enginu se symlinky) a `t/fixtures/app2` (dva kořeny: web mimo engine), pomocné moduly `t/lib/PWE/` (`TestEnv`, `TestServer` — skutečný FastCGI server pro testy) |
 | běh procesu | `pwe.fcgi`: socket z `FCGI_SOCKET_PATH` (`:7779`, `127.0.0.1:7779`, unix socket s právy `FCGI_SOCKET_PERM`, výchozí 0770), pořádané ukončení na `SIGTERM` (rozpracovaný request doběhne, kód 0), migrace schématu při startu se zámkem vázaným na databázové spojení — [`../docs/17-nasazeni.md`](../docs/17-nasazeni.md#běh-procesu-enginu), POD v `pwe.fcgi` a `Libs/MyDBI.pm` |

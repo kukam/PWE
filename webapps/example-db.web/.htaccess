@@ -1,18 +1,21 @@
-# HOWTO : http://www.askapache.com/htaccess/speed-up-sites-with-htaccess-caching.html
+# Apache: ochrana pro pripad, ze je adresar webu dostupny primo (DocumentRoot / Alias). Verejne jsou JEN
+# assets/, static/, uploadfile/, favicon.ico, robots.txt a .well-known/ (ACME) - vse ostatni (conf/, Pages/,
+# log/, sessions/, .git, vars, Dockerfile, ...) Apache odmitne (403) a patri enginu (FastCGI). Je to seznam povolenych cest,
+# ne zakazanych pripon: novy soubor ve webu je neverejny, dokud ho sem nekdo neprida.
+# Vyzaduje mod_rewrite a AllowOverride FileInfo; bez mod_rewrite Apache odpovi 500 (nic nevyda).
+RewriteEngine On
+# soubory a adresare zacinajici teckou (.git, .htaccess, .env) - krome .well-known (ACME)
+RewriteRule (^|/)\.(?!well-known/) - [F,L]
+# cokoli mimo povolene cesty (prazdna cesta = koren webu, pwe.fcgi = puvodni rezim se symlinkem na engine)
+RewriteRule !^(?:(?:assets|static|uploadfile|\.well-known)/|favicon\.ico$|robots\.txt$|pwe\.fcgi$|$) - [F,L]
 
-<FilesMatch "\.(jpg|jpeg|png|gif|swf)$">
-    # 1 WEEK
-    Header set Cache-Control "max-age=604800, public"
-</FilesMatch>
-
-<FilesMatch "\.js$">
-    # 2 DAYS
-    Header set Cache-Control "max-age=172800, proxy-revalidate"
-</FilesMatch>
-
-<Files ~ "\.(pm|pl|log|tmpl|tmplc|bin|html|conf)$">
-    Order Deny,Allow
-    Deny from all
-</Files>
-
-#RewriteEngine on
+<IfModule mod_headers.c>
+    # prohlizec nesmi hadat typ souboru podle obsahu (nahrane soubory)
+    Header always set X-Content-Type-Options "nosniff"
+    <FilesMatch "\.(jpg|jpeg|png|gif|webp|woff2)$">
+        Header set Cache-Control "max-age=604800, public"
+    </FilesMatch>
+    <FilesMatch "\.(js|css)$">
+        Header set Cache-Control "max-age=172800, proxy-revalidate"
+    </FilesMatch>
+</IfModule>

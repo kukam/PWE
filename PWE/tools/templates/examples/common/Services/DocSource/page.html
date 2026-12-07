@@ -1,0 +1,5 @@
+[% # Ramec stranky dokumentace (pouziti: WRAPPER Services/DocSource/page.html): menu temat, nadpis rb.h1 a uvod rb.intro stranky. %]
+[% INCLUDE Services/DocSource/nav.html %]
+<h1 class="border-bottom pb-2 mb-3">[% rb.h1 %]</h1>
+[% IF rb.intro %]<p class="lead">[% rb.intro %]</p>[% END %]
+[% content %]

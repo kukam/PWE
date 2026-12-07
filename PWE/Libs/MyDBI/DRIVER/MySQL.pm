@@ -45,6 +45,8 @@ sub new {
         'pool_is_lock' => 0,             # Pouziva se pro zamek pri predavani connection z poolu
         'acommit'      => 0,
         'dsn_options'  => "",            # Doplnkove volby DSN (conf 'dsn_options'), napr. "mysql_ssl=1"
+        'txn'          => 0,             # Stav transakce na DBI_W: 0 = zadna, 2 = nepotvrzeny zapis (viz inTransaction)
+        'stmt_cache_max' => 500,         # Nejvyssi pocet pripravenych dotazu v cache handle (conf 'stmt_cache_max', 0 = bez cache)
     };
     bless $self, $class;
     return $self;
@@ -80,13 +82,14 @@ sub connect {
     $self->{'host'}     = ($config->{'host'}     ? $config->{'host'}     : $self->{'host'});
     $self->{'port'}     = ($config->{'port'}     ? $config->{'port'}     : $self->{'port'});
     $self->{'login'}    = ($config->{'login'}    ? $config->{'login'}    : $self->{'login'});
-    $self->{'password'} = ($config->{'password'} ? $config->{'password'} : $self->{'password'});
+    $self->{'password'} = (defined($config->{'password'}) ? $config->{'password'} : $self->{'password'});    # i prazdne heslo plati (drive ho nahradilo vychozi)
     $self->{'database'} = ($config->{'database'} ? $config->{'database'} : $self->{'database'});
     $self->{'encoding'} = ($config->{'encoding'} ? $config->{'encoding'} : $self->{'encoding'});
     $self->{'loglevel'} = ($config->{'loglevel'} ? $config->{'loglevel'} : $self->{'loglevel'});
     $self->{'logfile'} = ($config->{'logfile'} ? (($config->{'logfile'} =~ /^\//) ? $config->{'logfile'} : $homepath . $config->{'logfile'}) : $self->{'logfile'});
     $self->{'acommit'} = ($config->{'autocommit'} ? $config->{'autocommit'} : $self->{'acommit'});
     $self->{'dsn_options'} = $config->{'dsn_options'} if (defined($config->{'dsn_options'}));
+    $self->{'stmt_cache_max'} = $config->{'stmt_cache_max'} if (defined($config->{'stmt_cache_max'}) and ($config->{'stmt_cache_max'} =~ /^\d+$/));
 
     # CREATE CONNECTIONS
     my $dbi_r = $self->dbiConnect(1);
@@ -100,6 +103,9 @@ sub connect {
 
         # Nove spojeni zadny zamek spojeni nedrzi (viz sessionLock).
         delete($self->{'session_lock_reconnect'});
+
+        # Nove spojeni nema rozpracovanou transakci.
+        $self->{'txn'} = 0;
 
         # SET ENCODING
         $self->{'DBI_R'}->do("SET NAMES $self->{'encoding'}");
@@ -234,7 +240,7 @@ sub select {
     my $self   = shift;
     my $select = shift;
     my @values = (@{$_[0]});
-    my $query  = $self->{'DBI_R'}->prepare_cached("SELECT $select", undef, 3);
+    my $query  = $self->prepareCached($self->{'DBI_R'}, "SELECT $select");
     $query->execute(@values);
     $self->setError($query);
     return $query;
@@ -242,7 +248,8 @@ sub select {
 
 =head2 B<[Public] insert($insert,$hodnoty)>
 
-    Provede "INSERT $insert" nad zapisovym spojenim DBI_W, chybu ulozi pres setError. Nic nevraci.
+    Provede "INSERT $insert" nad zapisovym spojenim DBI_W, chybu ulozi pres setError. Vraci pocet
+    vlozenych radku z DBI execute (undef pri chybe).
     $insert  - cast prikazu za slovem INSERT, napr. "INTO `tabulka` (`user`, `text`) VALUES (?, ?)"
     $hodnoty - reference na pole bind hodnot, napr. ["hodnota1","hodnota2"]
 
@@ -252,10 +259,12 @@ sub insert {
     my $self   = shift;
     my $insert = shift;
     my @values = (@{$_[0]});
-    my $query  = $self->{'DBI_W'}->prepare_cached("INSERT $insert", undef, 3);
-    $query->execute(@values);
+    my $query  = $self->prepareCached($self->{'DBI_W'}, "INSERT $insert");
+    my $rv     = $query->execute(@values);
     $self->setError($query);
     $query->finish();
+    $self->{'txn'} = 2 unless ($self->{'DBI_W'}->{'AutoCommit'});
+    return $rv;
 }
 
 =head2 B<[Public] update($update,$hodnoty)>
@@ -271,16 +280,18 @@ sub update {
     my $self   = shift;
     my $update = shift;
     my @values = (@{$_[0]});
-    my $query  = $self->{'DBI_W'}->prepare_cached("UPDATE $update", undef, 3);
+    my $query  = $self->prepareCached($self->{'DBI_W'}, "UPDATE $update");
     my $rv     = $query->execute(@values);
     $self->setError($query);
     $query->finish();
+    $self->{'txn'} = 2 unless ($self->{'DBI_W'}->{'AutoCommit'});
     return $rv;
 }
 
 =head2 B<[Public] delete($delete,$hodnoty)>
 
-    Provede "DELETE $delete" nad zapisovym spojenim DBI_W, chybu ulozi pres setError. Nic nevraci.
+    Provede "DELETE $delete" nad zapisovym spojenim DBI_W, chybu ulozi pres setError. Vraci pocet
+    smazanych radku z DBI execute ("0E0" pri nule, undef pri chybe).
     $delete  - cast prikazu za slovem DELETE, napr. "FROM tabulka WHERE id = ? AND user = ?"
     $hodnoty - reference na pole bind hodnot, napr. ["hodnota1","hodnotaN"]
 
@@ -290,10 +301,35 @@ sub delete {
     my $self   = shift;
     my $delete = shift;
     my @values = (@{$_[0]});
-    my $query  = $self->{'DBI_W'}->prepare_cached("DELETE $delete", undef, 3);
-    $query->execute(@values);
+    my $query  = $self->prepareCached($self->{'DBI_W'}, "DELETE $delete");
+    my $rv     = $query->execute(@values);
     $self->setError($query);
     $query->finish();
+    $self->{'txn'} = 2 unless ($self->{'DBI_W'}->{'AutoCommit'});
+    return $rv;
+}
+
+=head2 B<[Private] prepareCached($dbh,$sql)>
+
+    Vraci pripraveny dotaz z cache DBI handle $dbh (prepare_cached). Cache DBI sama nic nezahazuje
+    a klicem je text dotazu - dotazy s hodnotami primo v textu (LIMIT/OFFSET, ORDER BY) by ji
+    v dlouho bezicim procesu plnily bez omezeni. Kdyz ma cache 'stmt_cache_max' polozek
+    (conf dbi.<dbid>.stmt_cache_max, vychozi 500), cela se vyprazdni; dotazy, ktere volajici
+    jeste drzi, zustavaji platne. S hodnotou 0 se dotazy necachuji vubec (prepare).
+
+=cut
+
+sub prepareCached {
+    my ($self, $dbh, $sql) = @_;
+
+    my $max = $self->{'stmt_cache_max'};
+
+    return $dbh->prepare($sql) if (defined($max) and ($max eq "0") and $dbh->can('prepare'));
+
+    my $cache = $dbh->{'CachedKids'};
+    %{$cache} = () if ($max and (ref($cache) eq "HASH") and (scalar(keys %{$cache}) >= $max));
+
+    return $dbh->prepare_cached($sql, undef, 3);
 }
 
 =head2 B<[Public] autoCommit($value)>
@@ -324,6 +360,7 @@ sub commit {
     my $self   = shift;
     my $result = $self->{'DBI_W'}->commit;
     $self->setError();
+    $self->{'txn'} = 0;
     return $result;
 }
 
@@ -338,7 +375,46 @@ sub rollback {
     my $self   = shift;
     my $result = $self->{'DBI_W'}->rollback;
     $self->setError();
+    $self->{'txn'} = 0;
     return $result;
+}
+
+=head2 B<[Public] inTransaction()>
+
+    Vraci stav transakce na zapisovem spojeni DBI_W: 0 = zadna (nebo zapnuty autocommit),
+    2 = obsahuje zapis (insert/update/delete/command), ktery jeste nebyl potvrzen ani vracen.
+    Cteni (select) jde pres spojeni DBI_R s autocommitem a transakci neotevira. Stav nuluje
+    commit(), rollback(), endRequest() a connect().
+
+=cut
+
+sub inTransaction {
+    my $self = shift;
+    return 0 unless (ref($self->{'DBI_W'}) and (ref($self->{'DBI_W'}) ne "HASH"));
+    return 0 if ($self->{'DBI_W'}->{'AutoCommit'});
+    return ($self->{'txn'} || 0);
+}
+
+=head2 B<[Public] endRequest()>
+
+    Uvede spojeni do vychoziho stavu na hranici requestu (vola Libs::MyDBI::endRequest a DAO
+    pri vraceni spojeni do poolu): nepotvrzeny zapis na DBI_W vrati rollbackem a smaze ulozenou
+    chybu posledni operace. Bez nepotvrzeneho zapisu se na server nic neposila. Vraci stav
+    transakce pred ukoncenim (viz inTransaction; 2 = zahozen nepotvrzeny zapis).
+
+=cut
+
+sub endRequest {
+    my $self = shift;
+
+    return 0 unless (ref($self->{'DBI_W'}) and (ref($self->{'DBI_W'}) ne "HASH"));
+
+    my $txn = $self->inTransaction();
+    $self->{'DBI_W'}->rollback if ($txn);
+    $self->{'txn'} = 0;
+    $self->{'err'} = $self->{'errstr'} = $self->{'state'} = undef;
+
+    return $txn;
 }
 
 =head2 B<[Public] command($command)>
@@ -354,6 +430,7 @@ sub command {
     my ($self, $command) = @_;
     my $result = $self->{'DBI_W'}->do($command);
     $self->setError();
+    $self->{'txn'} = 2 unless ($self->{'DBI_W'}->{'AutoCommit'});
     return $result;
 }
 
@@ -507,8 +584,9 @@ sub getMetaData {
     my $SQL = $self->{'DBI_R'}->table_info();
     while (my $trow = $SQL->fetchrow_hashref) {
 
-        my $SQL1 = $self->{'DBI_R'}->prepare("SHOW TABLE STATUS LIKE '$trow->{'TABLE_NAME'}'");
-        $SQL1->execute();
+        # Presna shoda nazvu: v LIKE je podtrzitko zastupny znak, tabulka user_log by odpovidala i userXlog.
+        my $SQL1 = $self->{'DBI_R'}->prepare("SHOW TABLE STATUS WHERE Name = ?");
+        $SQL1->execute($trow->{'TABLE_NAME'});
         while (my $h = $SQL1->fetchrow_hashref) {
 
             # SET TABLE INFO
@@ -519,7 +597,10 @@ sub getMetaData {
             $meta->{$trow->{'TABLE_NAME'}}->{'TABLE_COLUMNS'} = {};
 
             # SET COLUMN DESCRIBE
-            my $SQL2 = $self->{'DBI_R'}->prepare("DESCRIBE $trow->{'TABLE_NAME'}");
+            # Nazev v uvozovkach identifikatoru: tabulku pojmenovanou vyhrazenym slovem (order, groups)
+            # by DESCRIBE bez nich tise nenacetl a DAO by nemel primarni klic.
+            (my $quoted = $trow->{'TABLE_NAME'}) =~ s/`/``/g;
+            my $SQL2 = $self->{'DBI_R'}->prepare("DESCRIBE `$quoted`");
             $SQL2->execute();
             while (my $h = $SQL2->fetchrow_hashref) {
                 $meta->{$trow->{'TABLE_NAME'}}->{'TABLE_COLUMNS'}->{$h->{'Field'}}->{'COLUMN_NAME'}     = $h->{'Field'};
@@ -591,8 +672,9 @@ sub error {
 
     Ulozi do objektu stav chyby (err, errstr, state) pro getError()/error(). Se statement handlem
     $sth prevezme hodnoty z nej (select/insert/update/delete); bez argumentu (commit/rollback/
-    command) z databazoveho handle - prednost ma zapisove DBI_W, jinak DBI_R. Pokud zadny handle
-    chybu nehlasi, predchozi chyba se smaze.
+    command) ze zapisoveho handle DBI_W - na nem tyto operace bezi. Cteci handle DBI_R se
+    nebere: drzi chybu sveho posledniho neuspesneho dotazu az do dalsiho volani a uspesny
+    commit by ji ohlasil znovu. Pokud DBI_W chybu nehlasi, predchozi chyba se smaze.
 
 =cut
 
@@ -605,9 +687,9 @@ sub setError {
         $self->{'state'}  = $query->state;
     } else {
 
-        # Bez statementu prebirame stav z handle (zapisovy ma prednost). Pokud zadny
-        # handle chybu nehlasi, predchozi chyba se smaze - jinak by "visela" az do dalsiho selectu.
-        my $dbh = ($self->{'DBI_W'}->err ? $self->{'DBI_W'} : $self->{'DBI_R'});
+        # Bez statementu prebirame stav ze zapisoveho handle (commit/rollback/command bezi na nem).
+        # Pokud chybu nehlasi, predchozi chyba se smaze - jinak by "visela" az do dalsiho selectu.
+        my $dbh = $self->{'DBI_W'};
         $self->{'err'}    = $dbh->err;
         $self->{'errstr'} = $dbh->errstr;
         $self->{'state'}  = $dbh->state;

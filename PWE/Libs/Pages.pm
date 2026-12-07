@@ -8,8 +8,21 @@ Libs::Pages - loader stranek, routing (callPageFunc), kontrola prav a deklarativ
 
     Stranka = Pages/<X>/<X>.pm, package Pages::<X>::<X>. Loader ji nacte, injektuje Site_*/Service_*
     zavislosti, zaregistruje resource bundly a pri requestu zavola funkci registrovanou v $self->{'func'}.
-    Pred funkci probehne validace podle atributu replace/defined/validate/rules/exist/unique.
-    Pad metody stranky se izoluje (eval), stranka se znovu nacte a klient dostane 500.
+    Pred funkci probehne kontrola metody requestu (atribut method), prav (access, func), tokenu
+    proti CSRF (atribut csrf, conf http.csrf_check) a validace podle atributu
+    replace/defined/validate/rules/exist/unique.
+    Pad metody stranky i vyjimka pri kontrole prav a validaci se izoluje (eval), stranka se znovu
+    nacte a klient dostane 500 - proces enginu bezi dal.
+
+=head1 ATRIBUTY STRANKY PRO DISPATCH
+
+    $self->{'func'}->{'save'}     = [];              # akce volatelna z requestu (pole skupin = prava)
+    $self->{'method'}->{'save'}   = ['POST'];        # povolene metody HTTP; jina = 405 + hlavicka Allow
+                                                     # (HEAD se bere jako GET; bez atributu vsechny zname)
+    $self->{'csrf'}->{'save'}     = 1;               # token csrf_token vyzadovan pri kazde metode;
+                                                     # 0 = kontrolu pro akci vypnout (webhook)
+    $self->{'internal'}->{'tick'} = 1;               # akci smi volat jen engine (z requestu 404)
+    $self->{'error'}->{'save'}    = "error";         # metoda volana pri chybe validace
 
 =cut
 
@@ -40,8 +53,10 @@ sub new {
     $ENTITIES = $entities;
 
     my $self = {
-        'pages'   => {},
-        'methods' => {},
+        'pages'     => {},
+        'methods'   => {},
+        'reloading' => {},       # stranky, jejichz znovunacteni prave bezi (pojistka proti rekurzi)
+        'reject'    => undef,    # duvod, proc posledni callPageFunc akci nezavolal
     };
 
     bless $self, $class;
@@ -74,15 +89,17 @@ sub loadPages {
         $self->registerSite($page);
         $LOG->delay("page_site_register_$page", "Registring dependency site for page : $page");
 
-        # LOAD SERVICE
+        # LOAD SERVICE (stranka odregistrovana v predchozim kroku se dal neregistruje)
         $LOG->delay("page_service_register_$page");
         $self->registerService($page);
         $LOG->delay("page_service_register_$page", "Registring dependency service for page : $page");
 
         # REGISTER RESOURCEBUNDLE
         $LOG->delay("page_resourcebundle_register_$page");
-        $self->registerResourceBundle($page);
+        $self->registerResourceBundle($page) if ($self->isExistPage($page));
         $LOG->delay("page_resourcebundle_register_$page", "Registring dependency resourcebundle for page : $page");
+
+        $self->checkPageAtributes($page) if ($self->isExistPage($page));
     }
 }
 
@@ -135,6 +152,10 @@ sub findPages {
     singletony. Z Class::Inspector ulozi seznam verejnych metod do $self->{'methods'}->{$page}.
     Pri jakekoliv chybe stranku odregistruje a vrati 0, jinak 1.
 
+    Nazev stranky musi byt platny nazev balicku (pismena, cislice, podtrzitko) - jiny adresar se
+    nenacte. Modul se nacita pres require souboru a konstruktor se vola jako metoda tridy, nazev
+    adresare se tedy nikdy nevyhodnocuje jako kod.
+
     POZNAMKA: opakovane require uz nacteneho modulu kod znovu nekompiluje (%INC), "reload"
     po padu tedy znamena jen novou instanci objektu.
 
@@ -143,9 +164,14 @@ sub findPages {
 sub loadPage {
     my ($self, $page) = @_;
 
-    eval "local \$SIG{__DIE__} = 'DEFAULT'; require Pages::${page}::${page};";
+    unless (defined($page) and !ref($page) and $page =~ /\A[A-Za-z_][A-Za-z0-9_]*\z/) {
+        $LOG->error("Loading page: invalid page name (must be a package name) [ SKIPPED ]");
+        return 0;
+    }
 
-    if ($@) {
+    my $class = "Pages::${page}::${page}";
+
+    unless (eval { local $SIG{__DIE__} = 'DEFAULT'; require "Pages/$page/$page.pm"; 1 }) {
         chomp($@);
         $LOG->error("$@");
         $LOG->error("Loading page: failed to load $page");
@@ -160,26 +186,20 @@ sub loadPage {
         'autostart'     => 0,
     };
 
-    # BEZ TOHOTO SE NEDAJI PREDAT GLOBALNI PROMENE
-    my $log      = $LOG;
-    my $dbi      = $DBI;
-    my $web      = $WEB;
-    my $user     = $USER;
-    my $conf     = $CONF;
-    my $validate = $VALIDATE;
-    my $entities = $ENTITIES;
+    my $object = eval { local $SIG{__DIE__} = 'DEFAULT'; $class->new($object_structure, $CONF, $LOG, $VALIDATE, $DBI, $ENTITIES, $USER, $WEB); };
+    my $error  = $@;
+    $self->{'pages'}->{$page} = $object if (!$error and ref($object));
 
-    eval "local \$SIG{__DIE__} = 'DEFAULT'; \$self->{'pages'}->{\$page} = new Pages::${page}::${page}(\$object_structure,\$conf,\$log,\$validate,\$dbi,\$entities,\$user,\$web);";
-    if ($@ or !$self->isExistPage($page)) {
-        chomp($@);
-        $LOG->error("$@");
+    if ($error or !$self->isExistPage($page)) {
+        chomp($error);
+        $LOG->error("$error");
         $LOG->error("Loading page: failed construction of $page [ FAILED ]");
         $self->unloadPage($page);
         return 0;
     }
 
     # SET METHOD LIST
-    foreach my $method (@{Class::Inspector->methods("Pages::$page\:\:$page", 'full', 'public')}) {
+    foreach my $method (@{Class::Inspector->methods($class, 'full', 'public') || []}) {
         $method =~ s/.*\:\://;
         $self->{'methods'}->{$page}->{$method} = 1;
     }
@@ -187,6 +207,29 @@ sub loadPage {
     $LOG->debug("Loading page: $page [ OK ]");
 
     return 1;
+}
+
+=head2 B<[Private] checkPageAtributes($page)>
+
+    Kontrola atributu stranky po nacteni (jen varovani do logu, stranka se nacte vzdy): akce,
+    ktera ma deklarativni validaci (replace/defined/validate/rules/exist/unique), ale nema
+    atribut 'error', se pri chybe validace presto zavola (s polem chyb jako argumentem) -
+    na takovou akci upozorni. Chovani lze zprisnit pres conf pwe.strict_validation.
+
+=cut
+
+sub checkPageAtributes {
+    my ($self, $page) = @_;
+
+    my $OBJ = $self->getPageObject($page) or return;
+    return unless (ref($OBJ->{'func'}) eq 'HASH');
+
+    foreach my $func (sort keys %{$OBJ->{'func'}}) {
+        next if (ref($OBJ->{'error'}) eq 'HASH' and exists($OBJ->{'error'}->{$func}));
+        my @kinds = grep { ref($OBJ->{$_}) eq 'HASH' and exists($OBJ->{$_}->{$func}) } qw(replace defined validate rules exist unique);
+        next unless (@kinds);
+        $LOG->warning("Page $page: akce '$func' ma validaci (" . join(',', @kinds) . ") bez atributu 'error' - pri chybe validace se akce presto zavola");
+    }
 }
 
 =head2 B<[Private] registerSite($page)>
@@ -199,14 +242,16 @@ sub loadPage {
 sub registerSite {
     my ($self, $page) = @_;
 
+    return 0 unless ($self->isExistPage($page));
+
     # REGISTR SITES OBJECTS
-    foreach my $method (keys %{$self->{'methods'}->{$page}}) {
+    foreach my $method (sort keys %{$self->{'methods'}->{$page}}) {
         if ($method =~ /^Site_(\S+)$/) {
             if ($SITES->isExistSite($1)) {
                 my $SITE = $SITES->getSiteObject($1);
                 $self->callPageMethod($page, "Site_$1", $SITE);
             } else {
-                $LOG->error("Registred site object $1 not exist!");
+                $LOG->error("Page $page: registred site object $1 not exist!");
                 $self->unloadPage($page);
                 return 0;
             }
@@ -224,14 +269,16 @@ sub registerSite {
 sub registerService {
     my ($self, $page) = @_;
 
+    return 0 unless ($self->isExistPage($page));
+
     # REGISTR SERVICES OBJECTS
-    foreach my $method (keys %{$self->{'methods'}->{$page}}) {
+    foreach my $method (sort keys %{$self->{'methods'}->{$page}}) {
         if ($method =~ /^Service_(\S+)$/) {
             if ($SERVICES->isExistService($1)) {
                 my $SERVICE = $SERVICES->getServiceObject($1);
                 $self->callPageMethod($page, "Service_$1", $SERVICE);
             } else {
-                $LOG->error("Registred service object $1 not exist!");
+                $LOG->error("Page $page: registred service object $1 not exist!");
                 $self->unloadPage($page);
                 return 0;
             }
@@ -323,7 +370,8 @@ sub autostart {
     Bezpecne zavola metodu $method na objektu stranky s jednim argumentem $value (eval).
     Pri die: zaloguje, stranku odregistruje, posle e-mail report (sendErrorReport), stranku znovu
     nacte (reloadPage) a vrati 500. Navratova hodnota 1 (typicky z print) se mapuje na 200,
-    ostatni hodnoty se vraci beze zmeny.
+    ostatni hodnoty se vraci beze zmeny. Engine (pwe.fcgi) ji vola primo pro stranku errorPage -
+    chybova stranka neprochazi kontrolou metody, prav ani CSRF.
 
 =cut
 
@@ -350,42 +398,72 @@ sub callPageMethod {
         return 500;
     }
 
-    if ($result =~ /^\d+$/) {
+    if (defined($result) and !ref($result) and $result =~ /\A\d+\z/) {
         return 200 if ($result == 1);
     }
 
     return $result;
 }
 
-=head2 B<[Public] callPageFunc($page,$func)>
+=head2 B<[Public] callPageFunc($page,$func,$internal)>
 
     Hlavni vstupni bod routingu: zavola funkci $func stranky $page (pouziva pwe.fcgi).
 
-    Poradi: existence stranky a registrovane funkce (func) -> kontrola prav (accessFunc)
-    -> deklarativni validace vstupu (checkInputData) -> pri chybe validace se misto
-    $func zavola metoda z $self->{'error'}->{$func} s polem chyb, jinak $func.
+    Poradi: existence stranky a registrovane funkce (func) -> akce jen pro engine (internal)
+    -> metoda requestu (atribut method) -> kontrola prav (accessFunc) -> token proti CSRF
+    -> deklarativni validace vstupu (checkInputData) -> pri chybe validace se misto $func
+    zavola metoda z $self->{'error'}->{$func} s polem chyb, jinak $func.
+
+    $internal = 1 pouziva engine pro vlastni volani (systemPage, errorPage): preskoci kontrolu
+    metody a CSRF a smi volat i akci oznacenou atributem internal; prava a validace plati dal.
 
     Navratove hodnoty (pwe.fcgi je mapuje na errorPage):
       undef/'' nebo 200 = v poradku (metoda stranky typicky konci print() -> 1 -> 200)
-      404 = stranka/funkce neexistuje nebo neni registrovana ve 'func'
-      401 = neopravneny pristup (uzivatel neni v povolene skupine)
-      500 = metoda stranky spadla (die) nebo chybi metoda z atributu 'error'
-      400 = spatny parametr (vraci ji typicky sama error metoda stranky)
-    Jakekoliv jine cislo vracene metodou stranky se propaguje beze zmeny.
+      404 = stranka/funkce neexistuje, neni registrovana ve 'func' nebo je jen pro engine
+      405 = metoda requestu neni pro akci povolena (atribut method; getAllowedMethods = Allow)
+      401 = neopravneny pristup hosta (uzivatel bez uid, jen ve skupine guest)
+      403 = prihlaseny uzivatel neni v povolene skupine; chybi nebo nesouhlasi token CSRF
+      500 = metoda stranky spadla (die), vyjimka pri kontrole prav nebo validaci (padajici
+            validator, preklep v nazvu validatoru, spatny tvar atributu), chybi metoda z 'error'
+      400 = spatny parametr (vraci ji typicky sama error metoda stranky; pri
+            pwe.strict_validation = 1 take chyba validace akce bez atributu 'error')
+    Jakekoliv jine cislo vracene metodou stranky se propaguje beze zmeny. Duvod, proc se akce
+    nezavolala, vraci getRejectReason(). Metoda nikdy nekonci vyjimkou.
 
 =cut
 
 sub callPageFunc {
-    my ($self, $page, $func) = @_;
+    my ($self, $page, $func, $internal) = @_;
+
+    $self->{'reject'} = undef;
 
     return 404 if (!$self->isExistPage($page));
     return 404 if (!$self->isExistPageFunc($page, $func));
-    return 401 if (!$self->accessFunc($page, $func));
 
-    # CALL METHOD
     $LOG->debug("System call page:$page method:$func");
 
-    my $error = $self->checkInputData($page, $func);
+    my ($code, $error);
+    my $ok = eval {
+        local $SIG{__DIE__} = 'DEFAULT';
+        $code  = $self->checkRequest($page, $func, $internal);
+        $error = $self->checkInputData($page, $func) unless ($code);
+        1;
+    };
+
+    unless ($ok) {
+        my $crash = $@;
+        chomp($crash);
+        $self->{'reject'} = 'crash';
+        $LOG->error($crash);
+        $LOG->error("PAGE : $page FUNC: $func access/validation [ CRASHED ]");
+
+        # validate() jednotlivych vrstev uz report poslaly ("Internal error, unknown method ...")
+        eval { local $SIG{__DIE__} = 'DEFAULT'; $LOG->sendErrorReport("PAGE", $page, $func, $crash) unless ($crash =~ /^Internal error, unknown method/); };
+        $self->reloadPage($page) unless ($self->isExistPage($page));
+        return 500;
+    }
+
+    return $code if ($code);
 
     if ($error and $self->isExistPageAtribute($page, "error", $func)) {
         my $method = $self->getPageAtribute($page, "error", $func, undef);
@@ -395,22 +473,266 @@ sub callPageFunc {
             $LOG->error("Method name: $method, page:$page not exists!");
             return 500;
         }
+    } elsif ($error and $CONF->getValue("pwe", "strict_validation", 0)) {
+        $self->{'reject'} = 'validation';
+        $LOG->error("Page $page: akce '$func' nema atribut 'error' a validace selhala (pwe.strict_validation) -> 400");
+        return 400;
     } else {
         return $self->callPageMethod($page, $func, $error);
     }
 
 }
 
+=head2 B<[Private] checkRequest($page,$func,$internal)>
+
+    Kontroly pred validaci vstupu: akce jen pro engine (404), metoda requestu (405), prava
+    (401 host / 403 prihlaseny) a token proti CSRF (403). Vraci 0 = v poradku, jinak kod
+    odpovedi; duvod uklada pro getRejectReason(). Vola se v eval (callPageFunc) - vyjimka
+    (spatny tvar atributu) znamena 500, nikdy "povoleno".
+
+=cut
+
+sub checkRequest {
+    my ($self, $page, $func, $internal) = @_;
+
+    my $method = uc($USER->getEnv("REQUEST_METHOD", "GET") || "GET");
+
+    unless ($internal) {
+        if ($self->isInternalFunc($page, $func)) {
+            $self->{'reject'} = 'internal';
+            return 404;
+        }
+        unless ($self->checkMethod($page, $func, $method)) {
+            $self->{'reject'} = 'method';
+            $LOG->info("Method not allowed page:$page, func:$func, method:" . $LOG->mask('method', $method));
+            return 405;
+        }
+    }
+
+    unless ($self->accessFunc($page, $func)) {
+        $self->{'reject'} = 'access';
+        return ($self->isLoggedIn() ? 403 : 401);
+    }
+
+    if (!$internal and $self->isCsrfRequired($page, $func, $method)) {
+        unless ($USER->checkCsrfToken($self->getRequestCsrfToken())) {
+            $self->{'reject'} = 'csrf';
+            $LOG->warning("CSRF token missing or invalid page:$page, func:$func, method:$method");
+            return 403;
+        }
+    }
+
+    return 0;
+}
+
+=head2 B<[Public] getRejectReason()>
+
+    Vraci duvod, proc posledni callPageFunc akci nezavolal: 'method' (405), 'access' (401/403),
+    'csrf' (403), 'internal' (404), 'validation' (400 pri pwe.strict_validation), 'crash'
+    (500 - vyjimka pri kontrole prav nebo validaci), nebo undef. pwe.fcgi podle nej doplnuje
+    hlavicku Allow a text chybove stranky (rb.msg.error_csrf).
+
+=cut
+
+sub getRejectReason {
+    my $self = shift;
+    return $self->{'reject'};
+}
+
+=head2 B<[Private] getKnownMethods()>
+
+    Vraci seznam metod HTTP, ktere engine vubec prijima (conf http.allowed_methods, vychozi
+    GET HEAD POST PUT PATCH DELETE OPTIONS); jinou metodu odmita pwe.fcgi kodem 405 driv, nez
+    zalozi session. Hodnota z promenne prostredi (retezec) se deli carkami a mezerami.
+
+=cut
+
+sub getKnownMethods {
+    my $self = shift;
+    my $list = $CONF->getValue("http", "allowed_methods", undef);
+    $list = [split(/[\s,]+/, $list)] if (defined($list) and !ref($list));
+    $list = [qw(GET HEAD POST PUT PATCH DELETE OPTIONS)] unless (ref($list) eq 'ARRAY' and @{$list});
+    return [map { uc($_) } grep { defined($_) and length($_) } @{$list}];
+}
+
+=head2 B<[Public] isKnownMethod($method)>
+
+    Vraci 1/0 podle toho, zda engine metodu HTTP prijima (getKnownMethods).
+
+=cut
+
+sub isKnownMethod {
+    my ($self, $method) = @_;
+    return 0 unless (defined($method) and !ref($method));
+    foreach (@{$self->getKnownMethods()}) { return 1 if ($_ eq uc($method)); }
+    return 0;
+}
+
+=head2 B<[Public] getAllowedMethods($page,$func)>
+
+    Vraci referenci na pole metod HTTP povolenych pro akci (hodnota hlavicky Allow): podle
+    atributu $self->{'method'}->{$func} stranky (pole nebo retezec, velikost pismen nerozhoduje;
+    GET povoluje i HEAD, OPTIONS odpovida engine vzdy), bez atributu a pro neznamou stranku
+    vsechny metody, ktere engine prijima.
+
+    $self->{'method'}->{'save'} = ['POST'];      # GET /?page=x&func=save -> 405, Allow: POST, OPTIONS
+
+=cut
+
+sub getAllowedMethods {
+    my ($self, $page, $func) = @_;
+
+    my $attr = (($self->isExistPage($page) and defined($func)) ? $self->getPageAtribute($page, "method", $func, undef) : undef);
+    return $self->getKnownMethods() unless (defined($attr));
+
+    my (@list, %seen);
+    foreach my $m (ref($attr) eq 'ARRAY' ? @{$attr} : ($attr)) {
+        next unless (defined($m) and !ref($m) and $m =~ /\A[A-Za-z]+\z/);
+        $m = uc($m);
+        next if ($seen{$m}++);
+        push(@list, $m);
+        push(@list, 'HEAD') if ($m eq 'GET' and !$seen{'HEAD'}++);
+    }
+    push(@list, 'OPTIONS') unless ($seen{'OPTIONS'});
+
+    return \@list;
+}
+
+=head2 B<[Public] isMethodDeclared($page,$func,$method)>
+
+    Vraci 1, kdyz stranka metodu $method pro akci vyslovne uvadi v atributu method. pwe.fcgi
+    podle toho pozna akci, ktera si request OPTIONS (CORS preflight) obslouzi sama.
+
+=cut
+
+sub isMethodDeclared {
+    my ($self, $page, $func, $method) = @_;
+    return 0 unless ($self->isExistPage($page) and defined($func) and defined($method));
+    my $attr = eval { local $SIG{__DIE__} = 'DEFAULT'; $self->getPageAtribute($page, "method", $func, undef) };
+    return 0 unless (defined($attr));
+    foreach my $m (ref($attr) eq 'ARRAY' ? @{$attr} : ($attr)) {
+        return 1 if (defined($m) and !ref($m) and uc($m) eq uc($method));
+    }
+    return 0;
+}
+
+=head2 B<[Private] checkMethod($page,$func,$method)>
+
+    Vraci 1, kdyz je metoda requestu pro akci povolena (getAllowedMethods). HEAD se posuzuje
+    jako GET: bez tela odpovedi smi jen na akce dostupne pres GET.
+
+=cut
+
+sub checkMethod {
+    my ($self, $page, $func, $method) = @_;
+    return 1 unless ($self->isExistPageAtribute($page, "method", $func));
+    $method = 'GET' if ($method eq 'HEAD');
+    return 1 if ($method eq 'OPTIONS' and $self->isMethodDeclared($page, $func, 'OPTIONS'));
+    foreach (@{$self->getAllowedMethods($page, $func)}) {
+        next if ($_ eq 'OPTIONS');
+        return 1 if ($_ eq $method);
+    }
+    return 0;
+}
+
+=head2 B<[Private] isInternalFunc($page,$func)>
+
+    Vraci 1, kdyz akci smi volat jen engine: $self->{'internal'}->{$func} = 1, nebo
+    $self->{'internal'} = 1 pro vsechny akce stranky.
+
+=cut
+
+sub isInternalFunc {
+    my ($self, $page, $func) = @_;
+    my $OBJ = $self->getPageObject($page) or return 0;
+    return 0 unless (exists($OBJ->{'internal'}));
+    return ($OBJ->{'internal'}->{$func} ? 1 : 0) if (ref($OBJ->{'internal'}) eq 'HASH');
+    return ($OBJ->{'internal'} ? 1 : 0);
+}
+
+=head2 B<[Private] isLoggedIn()>
+
+    Vraci 1, kdyz je uzivatel requestu prihlaseny: ma nastavene uid ($USER->setUid), nebo je
+    v jine skupine nez 'guest'. Rozlisuje 401 (host - ma se prihlasit) od 403 (prihlaseny bez prav).
+
+=cut
+
+sub isLoggedIn {
+    my $self = shift;
+    my $uid  = $USER->getUid();
+    return 1 if (defined($uid) and !ref($uid) and length($uid) and $uid ne '0');
+    my $groups = $USER->getValue("group", undef, {});
+    foreach my $group (keys %{$groups || {}}) { return 1 if ($group ne 'guest'); }
+    return 0;
+}
+
+=head2 B<[Private] isCsrfRequired($page,$func,$method)>
+
+    Vraci 1, kdyz request musi nest platny token proti CSRF:
+      - akce ma $self->{'csrf'}->{$func} = 1 -> vzdy (pri kazde metode, i GET),
+      - akce ma $self->{'csrf'}->{$func} = 0 -> nikdy (webhook, callback platebni brany),
+      - jinak pri conf http.csrf_check = 1 pro vsechny metody krome GET a HEAD.
+    Vychozi hodnota http.csrf_check v enginu je 0 (stavajici weby se nemeni).
+
+=cut
+
+sub isCsrfRequired {
+    my ($self, $page, $func, $method) = @_;
+
+    if ($self->isExistPageAtribute($page, "csrf", $func)) {
+        return ($self->getPageAtribute($page, "csrf", $func, 0) ? 1 : 0);
+    }
+
+    return 0 unless ($CONF->getValue("http", "csrf_check", 0));
+    return (($method eq 'GET' or $method eq 'HEAD' or $method eq 'OPTIONS') ? 0 : 1);
+}
+
+=head2 B<[Private] getRequestCsrfToken()>
+
+    Vraci token proti CSRF z requestu: parametr csrf_token (formular), hlavicka X-CSRF-Token
+    (AJAX), u POST jeste csrf_token z query stringu (formular s akci v URL). undef = neni.
+
+=cut
+
+sub getRequestCsrfToken {
+    my $self = shift;
+
+    my $token = $USER->getParam("csrf_token", 0, undef);
+    return "$token" if (defined($token) and !ref($token) and length($token));
+
+    $token = $USER->getEnv("HTTP_X_CSRF_TOKEN", undef);
+    return "$token" if (defined($token) and !ref($token) and length($token));
+
+    my $CGI = $USER->getCGI();
+    if (ref($CGI) and UNIVERSAL::can($CGI, 'url_param')) {
+        $token = eval { local $SIG{__DIE__} = 'DEFAULT'; scalar($CGI->url_param('csrf_token')) };
+        return "$token" if (defined($token) and !ref($token) and length($token));
+    }
+
+    return undef;
+}
+
 =head2 B<[Private] reloadPage($page)>
 
-    Znovunacteni stranky po padu: loadPage + registerSite + registerService + registerResourceBundle.
-    Bez opetovne registrace by stranka po padu prisla o injektovane objekty a o i18n texty.
-    Vraci 1/0 podle toho, zda je stranka po reloadu nactena.
+    Znovunacteni stranky po padu: loadPage + registerSite + registerService + registerResourceBundle
+    + autostart. Bez opetovne registrace by stranka po padu prisla o injektovane objekty, o i18n
+    texty a o stav pripraveny v autostart(). Vraci 1/0 podle toho, zda je stranka po reloadu nactena.
+
+    Pojistka proti rekurzi: spadne-li behem znovunacteni injektor Site_*/Service_* (callPageMethod
+    by stranku nacital znovu a znovu), dalsi znovunacteni se uz nespusti a stranka zustane
+    odregistrovana. Pad autostart() pri znovunacteni se jen zaloguje, stranka zustava nactena.
 
 =cut
 
 sub reloadPage {
     my ($self, $page) = @_;
+
+    if ($self->{'reloading'}->{$page}) {
+        $LOG->error("Reloading page: $page crashed during its own reload - page stays unloaded");
+        return 0;
+    }
+
+    local $self->{'reloading'}->{$page} = 1;
 
     return 0 unless ($self->loadPage($page));
 
@@ -420,12 +742,22 @@ sub reloadPage {
     $self->registerService($page);
     $self->registerResourceBundle($page) if ($self->isExistPage($page));
 
+    if ($self->isExistPageMethod($page, "autostart")) {
+        eval { local $SIG{__DIE__} = 'DEFAULT'; $self->{'pages'}->{$page}->autostart(); 1 } or do {
+            my $error = $@;
+            chomp($error);
+            $LOG->error("Reloading page: $page autostart failed: $error");
+        };
+    }
+
     return $self->isExistPage($page);
 }
 
 =head2 B<[Private] unloadPage($page)>
 
     Odregistruje stranku: smaze objekt, seznam metod a jeji resource bundle cesty ve $WEB.
+    Zkompilovany kod modulu v pameti zustava (perl ho neumi uvolnit), reload vytvari jen
+    novou instanci.
 
 =cut
 
@@ -433,7 +765,6 @@ sub unloadPage {
     my ($self, $page) = @_;
 
     $LOG->delay("unload_page");
-    eval "no Pages::${page}::${page};";
 
     delete $self->{'pages'}->{$page};
     delete $self->{'methods'}->{$page};
@@ -455,7 +786,8 @@ sub unloadPage {
 
     Pokud jsou oba seznamy prazdne, ma pristup kazdy (i 'guest'). Pokud je seznam u funkce
     neprazdny, rozhoduje jen on; jinak rozhoduje globalni seznam. Vraci 1 (povoleno) nebo 0
-    (callPageFunc pak vraci 401).
+    (callPageFunc pak vraci 401 hostovi a 403 prihlasenemu). Seznam, ktery neni pole, konci
+    vyjimkou - callPageFunc ji odchyti a vrati 500 (nikdy "povoleno").
 
 =cut
 
@@ -490,6 +822,13 @@ sub accessFunc {
     defined (povinne parametry), validate (kontrola entitou), rules (pravidla), exist (existence
     v DB), unique (unikatnost v DB). Kazda dalsi faze bezi jen pokud predchozi neprinesla chybu.
     Vraci undef (vse OK) nebo referenci na pole klicu chyb (napr. ['error_exist__email']).
+
+    Vicehodnotovy parametr: validuje se KAZDA neprazdna hodnota zvlast. Prazdna hodnota se
+    preskakuje jednotlive - prazdna prvni hodnota tedy nevypina kontrolu ostatnich ("x=&x=..."
+    drive obeslo rules, validate, exist, unique i pojmenovany replace). Parametr bez jedine
+    neprazdne hodnoty se bere jako nevyplneny; povinnost (defined) dal posuzuje prvni hodnotu.
+
+    Vola se v eval (callPageFunc): vyjimka validatoru nebo spatny tvar atributu = 500.
 
 =cut
 
@@ -543,7 +882,8 @@ sub checkInputData {
     proti JavaScript injection (escape_jsinjection).
 
     $replace je hash { nazev_parametru => [ metody ] } pro funkci $func; klic '*ALL*' znamena
-    vsechny parametry requestu. Parametry, ktere v requestu nejsou vyplnene, se preskakuji.
+    vsechny parametry requestu. Pojmenovany parametr bez jedine neprazdne hodnoty se preskakuje,
+    jinak se upravi vsechny jeho hodnoty (i ty za prazdnou prvni hodnotou).
     Metoda se zadava jako:
       'escape_jsinjection'           - metoda objektu Libs::Validate
       'Entities::Cpost::split_psc'   - metoda entity (chyba entity -> 'error_validate__<parametr>')
@@ -558,7 +898,8 @@ sub checkInputData {
         },
     };
 
-    Pokud volana metoda spadne, prida se chyba 'InternalError_<metoda>' a zpracovani konci.
+    Pokud volana metoda spadne nebo jeji entita, sluzba ci stranka neexistuje, prida se chyba
+    'InternalError_<metoda>' a zpracovani konci.
     Vraci $error (undef nebo referenci na pole klicu chyb).
 
 =cut
@@ -568,77 +909,120 @@ sub replaceInputParameters {
 
     return undef unless ($self->isExistPageAtribute($page, "replace", $func));
 
-    # Reset iteratoru each() - predchozi pruchod mohl skoncit predcasne (last LAST)
-    # a hash je sdileny mezi requesty (atribut stranky).
-    keys %{$replace};
+    # Razene klice: '*ALL*' je v ASCII pred pismeny, spolecna uprava tedy bezi pred pojmenovanymi.
+    foreach my $parkey (sort keys %{$replace || {}}) {
 
-  LAST: while (my ($parkey, $arguments) = each(%{$replace})) {
-
+        my $arguments  = $replace->{$parkey};
         my $parameters = [];
 
         # Vytvorime seznam parametru ktere umistime do pole
         if ($parkey eq "*ALL*") {
             $parameters = $USER->getParamsList();
         } else {
-            next unless ($USER->isdefinedParam($parkey));
+            next unless ($self->hasParamValue($parkey));
             push(@{$parameters}, $parkey);
         }
 
         # projdeme vsechny parametry ve vytvoreneme poli a vsechny jejich hodnoty protahneme
         # replacovacima metodama, vysledek nasetujeme do uzivatelskych parametru ($USER->setParameter)
-        foreach my $meth (@{$arguments}) {
+        foreach my $meth (@{$arguments || []}) {
+
+            my ($object, $method, $kind, $label) = $self->resolveReplaceMethod($meth);
+
+            unless (ref($object)) {
+                $LOG->error("Replace: page:$page, func:$func, method '$meth' - target object not exists!");
+                push(@{$error}, "InternalError_$label");
+                return $error;
+            }
+
             foreach my $parameter_name (@{$parameters}) {
-                my $array_position = 0;
-                foreach my $parameter_value (@{$USER->getParam($parameter_name, "all", [])}) {
-                    if ($meth =~ /Entities\:\:\S+\:\:\S+/) {
-                        my ($root, $entitie, $method) = split(/\:\:/, $meth);
-                        my $ENTITIE = $ENTITIES->getEntityObject($entitie);
-                        my ($result, $new_parameter_value) = $self->replaceInputParametersHelper($page, $ENTITIE, $method, $parameter_value);
-                        if (@{$ENTITIE->getErrorList()} > 0) {
-                            foreach my $errtxt (@{$ENTITIE->getErrorList()}) { $LOG->error($errtxt); }
+                my $values = $USER->getParam($parameter_name, "all", []);
+
+                # Pozice v poli hodnot se pocita indexem - upravena hodnota se zapisuje na stejne misto.
+                for (my $array_position = 0; $array_position < @{$values}; $array_position++) {
+                    my $parameter_value = $values->[$array_position];
+
+                    # Sdilena instance entity si nesmi nest stav z predchozi hodnoty ani requestu.
+                    $object->clearAllMethod() if ($kind eq 'entity');
+
+                    my ($result, $new_parameter_value) = $self->replaceInputParametersHelper($page, $object, $method, $parameter_value);
+
+                    if ($kind eq 'entity') {
+                        my @errors = eval { local $SIG{__DIE__} = 'DEFAULT'; @{$object->getErrorList()} };
+                        eval { local $SIG{__DIE__} = 'DEFAULT'; $object->clearAllMethod(); };
+                        if (@errors) {
+                            foreach my $errtxt (@errors) { $LOG->error($errtxt); }
                             push(@{$error}, "error_validate__$parameter_name");
-                            last LAST;
-                        } elsif (defined($result)) {
-                            $USER->setParameter($parameter_name, $new_parameter_value, $array_position);
-                        } else {
-                            push(@{$error}, "InternalError_$meth");
-                            last LAST;
-                        }
-                    } elsif ($meth =~ /Services\:\:\S+\:\:\S+/) {
-                        my ($root, $service, $method) = split(/\:\:/, $meth);
-                        my $SERVICE = $SERVICES->getServiceObject($service);
-                        my ($result, $new_parameter_value) = $self->replaceInputParametersHelper($page, $SERVICE, $method, $parameter_value);
-                        if (defined($result)) {
-                            $USER->setParameter($parameter_name, $new_parameter_value, $array_position);
-                        } else {
-                            push(@{$error}, "InternalError_$meth");
-                            last LAST;
-                        }
-                    } elsif ($meth =~ /Pages\:\:\S+\:\:\S+/) {
-                        my ($root, $pagename, $method) = split(/\:\:/, $meth);
-                        my $PAGE = $self->getPageObject($pagename);
-                        my ($result, $new_parameter_value) = $self->replaceInputParametersHelper($page, $PAGE, $method, $parameter_value);
-                        if (defined($result)) {
-                            $USER->setParameter($parameter_name, $new_parameter_value, $array_position);
-                        } else {
-                            push(@{$error}, "InternalError_$meth");
-                            last LAST;
-                        }
-                    } else {
-                        my ($result, $new_parameter_value) = $self->replaceInputParametersHelper($page, $VALIDATE, $meth, $parameter_value);
-                        if (defined($result)) {
-                            $USER->setParameter($parameter_name, $new_parameter_value, $array_position);
-                        } else {
-                            push(@{$error}, "InternalError_VALIDATE::$meth");
-                            last LAST;
+                            return $error;
                         }
                     }
-                    $array_position++;
+
+                    if (defined($result)) {
+                        $USER->setParameter($parameter_name, $new_parameter_value, $array_position);
+                    } else {
+                        push(@{$error}, "InternalError_$label");
+                        return $error;
+                    }
                 }
             }
         }
     }
     return $error;
+}
+
+=head2 B<[Private] resolveReplaceMethod($meth)>
+
+    Rozlozi zapis metody z atributu 'replace' na ($objekt, $metoda, $druh, $oznaceni):
+    'Entities::X::m' (druh 'entity'), 'Services::X::m' ('service'), 'Pages::X::m' ('page'),
+    jinak metoda Libs::Validate ('validate', oznaceni 'VALIDATE::m'). Neexistujici entita,
+    sluzba nebo stranka = $objekt undef (volajici prida chybu InternalError_<oznaceni>).
+
+=cut
+
+sub resolveReplaceMethod {
+    my ($self, $meth) = @_;
+
+    if ($meth =~ /Entities\:\:\S+\:\:\S+/) {
+        my ($root, $entitie, $method) = split(/\:\:/, $meth);
+        return (($ENTITIES->isExistEntity($entitie) ? $ENTITIES->getEntityObject($entitie) : undef), $method, 'entity', $meth);
+    } elsif ($meth =~ /Services\:\:\S+\:\:\S+/) {
+        my ($root, $service, $method) = split(/\:\:/, $meth);
+        return (($SERVICES->isExistService($service) ? $SERVICES->getServiceObject($service) : undef), $method, 'service', $meth);
+    } elsif ($meth =~ /Pages\:\:\S+\:\:\S+/) {
+        my ($root, $pagename, $method) = split(/\:\:/, $meth);
+        return (($self->isExistPage($pagename) ? $self->getPageObject($pagename) : undef), $method, 'page', $meth);
+    }
+
+    return ($VALIDATE, $meth, 'validate', "VALIDATE::$meth");
+}
+
+=head2 B<[Private] hasParamValue($parameter)>
+
+    Vraci 1, kdyz ma parametr requestu aspon jednu neprazdnou hodnotu (na kterekoli pozici).
+    Validacni vrstvy podle ni rozhoduji, zda se parametr vubec kontroluje - na rozdil od
+    $USER->isdefinedParam, ktera se diva jen na prvni hodnotu.
+
+=cut
+
+sub hasParamValue {
+    my ($self, $parameter) = @_;
+    foreach my $value (@{$USER->getParam($parameter, "all", []) || []}) {
+        return 1 unless (isEmptyValue($value));
+    }
+    return 0;
+}
+
+=head2 B<[Private] isEmptyValue($value)>
+
+    Funkce (ne metoda): 1 pro undef a prazdny retezec, jinak 0 (objekt uploadu neni prazdny).
+
+=cut
+
+sub isEmptyValue {
+    my ($value) = @_;
+    return 1 unless (defined($value));
+    return 0 if (ref($value));
+    return (($value eq '') ? 1 : 0);
 }
 
 =head2 B<[Private] replaceInputParametersHelper($page,$object,$method,$value)>
@@ -713,8 +1097,8 @@ sub checkDefined {
 
     return $error unless ($self->isExistPageAtribute($page, "defined", $func));
 
-    my $prefix = $opt->{'prefix'};
-    my @params = @{$opt->{'parameters'}};
+    my $prefix = (defined($opt->{'prefix'}) ? $opt->{'prefix'} : '');
+    my @params = @{$opt->{'parameters'} || []};
 
   NEXT: foreach my $param (@params) {
         if ($param =~ /^\S+\|\|\S+/) {
@@ -725,7 +1109,7 @@ sub checkDefined {
             }
             foreach (@{$e}) {
                 push(@{$error}, $_);
-                $LOG->error("Not-defined input parameter(1) page:$page, func:$func, parameter:$_");
+                $self->logInputError("Not-defined input parameter(1) page:$page, func:$func, parameter:$_");
                 next NEXT;
             }
         } elsif ($param =~ /^if\[(\S+)\=\"(\S+)\"](\S+)/) {
@@ -734,12 +1118,13 @@ sub checkDefined {
                 next NEXT if ($value ne $2);
                 if (!$USER->isdefinedParam($prefix . $3)) {
                     push(@{$error}, "error_exist__$prefix$3");
-                    $LOG->error("Not-defined input parameter(2) page:$page, func:$func, parameter:$prefix$3");
+                    $self->logInputError("Not-defined input parameter(2) page:$page, func:$func, parameter:$prefix$3");
+                    next NEXT;    # jedna chyba na parametr, i kdyz ma podminka vic hodnot
                 }
             }
         } elsif (!$USER->isdefinedParam($prefix . $param)) {
             push(@{$error}, "error_exist__$prefix$param");
-            $LOG->error("Not-defined input parameter(3) page:$page, func:$func, parameter:$prefix$param");
+            $self->logInputError("Not-defined input parameter(3) page:$page, func:$func, parameter:$prefix$param");
         }
     }
 
@@ -794,9 +1179,13 @@ sub checkDefined {
         ],
     };
 
-    Nevyplnene parametry se preskakuji. Pokud hodnota neprojde validaci metodou sloupce, prida se
+    Nevyplnene parametry a prazdne hodnoty se preskakuji (kazda neprazdna hodnota se kontroluje
+    zvlast). Pokud hodnota neprojde validaci metodou sloupce, prida se
     'Internal_error-int_validate:<tabulka>:<sloupec>' (resenim je pridat na stranku i atribut
-    'validate'). Chybejici entita nebo metoda sloupce se hlasi jako 'Internal_error-...'.
+    'validate'). Chybejici entita nebo metoda sloupce se hlasi jako 'Internal_error-...', pad
+    metody sloupce nebo dotazu jako 'Internal_error-entity_crashed:<entita>:<sloupec>'.
+    Sdilena instance entity se pred kazdou hodnotou i po ni vycisti (clearAllMethod), takze
+    neplatna hodnota jednoho requestu neovlivni dalsi.
     Vraci $error (undef nebo referenci na pole klicu chyb).
 
 =cut
@@ -806,10 +1195,15 @@ sub checkExist {
 
     return $error unless ($self->isExistPageAtribute($page, "exist", $func));
 
-    my $prefix = $opt->{'prefix'};
-    my @params = @{$opt->{'parameters'}};
-    my $entity = $opt->{'entity'} || return ["Internal_Error_atribute_entity_not_defined"];
+    my $prefix = (defined($opt->{'prefix'}) ? $opt->{'prefix'} : '');
+    my @params = @{$opt->{'parameters'} || []};
+    my $entity = $opt->{'entity'};
     my $exist  = $opt->{'exist'};
+
+    unless ($entity) {
+        push(@{$error}, "Internal_Error_atribute_entity_not_defined");
+        return $error;
+    }
 
     my ($entity_root, $entity_name) = split(/\:\:/, $entity);
 
@@ -825,51 +1219,78 @@ sub checkExist {
     foreach (@params) {
 
         my ($pname, $cname) = $self->getPnameCname($_);
-        next unless ($USER->isdefinedParam($prefix . $pname));
+        next unless ($self->hasParamValue($prefix . $pname));
 
-        foreach my $value (@{$USER->getParam($prefix . $pname, "all", [])}) {
+        unless ($ENTITY->existsPublicMethodName($cname)) {
+            $LOG->error("Entities:$entity_name method:$cname not exists!");
+            push(@{$error}, "Internal_error-entity`s_name_not_exist:$entity_name:$cname");
+            return $error;
+        }
 
-            # Nad timto objektm nechceme provadet kontrolu na unikatnost
-            $ENTITY->setUniqueCheckValue(0);
+        foreach my $input (@{$USER->getParam($prefix . $pname, "all", [])}) {
 
-            unless ($ENTITY->existsPublicMethodName($cname)) {
-                $LOG->error("Entities:$entity_name method:$cname not exists!");
-                push(@{$error}, "Internal_error-entity`s_name_not_exist:$entity_name:$cname");
-                return $error;
+            next if (isEmptyValue($input));
+
+            my $logvalue = $LOG->mask($prefix . $pname, $input);
+            my ($invalid, $result);
+
+            # Sdilena instance entity (jedna na proces): pred kazdou hodnotou i po ni se vycisti, jinak by
+            # chyba jedne neplatne hodnoty vyradila kontrolu pro vsechny dalsi requesty. O neplatnosti
+            # rozhoduje seznam chyb entity, ne error() - ta hlasi i chybu jineho dotazu na spojeni.
+            my $ok = eval {
+                local $SIG{__DIE__} = 'DEFAULT';
+                $ENTITY->clearAllMethod();
+
+                # Nad timto objektm nechceme provadet kontrolu na unikatnost
+                $ENTITY->setUniqueCheckValue(0);
+
+                # Validace + Oprava (uprava) hodnoty
+                my $value = $ENTITY->$cname($input);
+
+                $invalid = ((@{$ENTITY->getErrorList()} > 0) ? 1 : 0);
+
+                unless ($invalid) {
+
+                    # Dotaz jde pres DAO entity (jeji vlastni spojeni/dbid), ne natvrdo pres "db1".
+                    my $SQL = $ENTITY->select("1 FROM $table_name WHERE $cname = ?", [$value]);
+                    $result = $SQL->fetchrow_array();
+                    $SQL->finish;
+                }
+                1;
+            };
+            my $crash = $@;
+
+            # clearAllMethod vraci i kontrolu unikatnosti do vychoziho stavu (zapnuto)
+            eval { local $SIG{__DIE__} = 'DEFAULT'; $ENTITY->clearAllMethod(); $ENTITY->setUniqueCheckValue(1); };
+
+            unless ($ok) {
+                chomp($crash);
+                $LOG->error($crash);
+                $LOG->error("ENTITY : $entity_name method:$cname exist check [ CRASHED ] page:$page, func:$func, parameter:$prefix$pname");
+                push(@{$error}, "Internal_error-entity_crashed:$entity_name:$cname");
+                next;
             }
 
-            # Validace + Oprava (uprava) hodnoty
-            $value = $ENTITY->$cname($value);
-
-            if ($ENTITY->error()) {
+            if ($invalid) {
 
                 # Tato chyba vznika v pripade, ze neprovedeme klasickou validaci a rovnou kontrolujeme na existenci.
                 # Staci na strance pridat klasickou validaci hodnot, a tato chyba se nebude vyskytovat.
                 my $error_result = "Internal_error-int_validate:$table_name:$cname";
-                $LOG->error("Invalid input parameter: page:$page, func:$func, parameter:$prefix$pname, value:'$value' validate_result:'$error_result'");
+                $self->logInputError("Invalid input parameter: page:$page, func:$func, parameter:$prefix$pname, value:'$logvalue' validate_result:'$error_result'");
                 push(@{$error}, $error_result);
-            } else {
-                # Dotaz jde pres DAO entity (jeji vlastni spojeni/dbid), ne natvrdo pres "db1".
-                my $SQL = $ENTITY->select("1 FROM $table_name WHERE $cname = ?", [$value]);
-                my $result = $SQL->fetchrow_array();
-                $SQL->finish;
-                if ($result and $exist) {
-                    my $error_result = "error_exist__" . $prefix . $pname;
-                    push(@{$error}, $error_result);
-                    $LOG->error("Invalid input parameter: page:$page, func:$func, parameter:$prefix$pname, value:'$value' validate_result:'$error_result'");
-                } elsif (!$result and !$exist) {
-                    my $error_result = "error_not_exist__" . $prefix . $pname;
-                    push(@{$error}, $error_result);
-                    $LOG->error("Invalid input parameter: page:$page, func:$func, parameter:$prefix.$pname, value:'$value' validate_result:'$error_result'");
-                }
+            } elsif ($result and $exist) {
+                my $error_result = "error_exist__" . $prefix . $pname;
+                push(@{$error}, $error_result);
+                $self->logInputError("Invalid input parameter: page:$page, func:$func, parameter:$prefix$pname, value:'$logvalue' validate_result:'$error_result'");
+            } elsif (!$result and !$exist) {
+                my $error_result = "error_not_exist__" . $prefix . $pname;
+                push(@{$error}, $error_result);
+                $self->logInputError("Invalid input parameter: page:$page, func:$func, parameter:$prefix$pname, value:'$logvalue' validate_result:'$error_result'");
             }
-
-            $ENTITY->setUniqueCheckValue(1);
-
         }
     }
 
-    foreach my $key (keys %{$opt}) {
+    foreach my $key (sort keys %{$opt}) {
         next if (ref($opt->{$key}) ne "HASH");
         next if (!$USER->isdefinedParam($prefix . $key));
         $error = checkExist($self, $page, $func, $opt->{$key}, $error);
@@ -922,25 +1343,31 @@ sub checkParameters {
 
     return $error unless ($self->isExistPageAtribute($page, "validate", $func));
 
-    my $prefix = $opt->{'prefix'};
-    my @params = @{$opt->{'parameters'}};
-    my $entity = $opt->{'entity'} || return ["Internal_Error_atribute_entity_not_defined"];
+    my $prefix = (defined($opt->{'prefix'}) ? $opt->{'prefix'} : '');
+    my @params = @{$opt->{'parameters'} || []};
+    my $entity = $opt->{'entity'};
+
+    unless ($entity) {
+        push(@{$error}, "Internal_Error_atribute_entity_not_defined");
+        return $error;
+    }
 
     foreach (@params) {
 
         my ($pname, $cname) = $self->getPnameCname($_);
-        next unless ($USER->isdefinedParam($prefix . $pname));
+        next unless ($self->hasParamValue($prefix . $pname));
 
         foreach my $value (@{$USER->getParam($prefix . $pname, "all", [])}) {
+            next if (isEmptyValue($value));
             my $result = $ENTITIES->validate([$entity . "::" . $cname, $pname, $value]);
             if ($result) {
                 push(@{$error}, $result);
-                $LOG->error("Invalid input parameter: page:$page, func:$func, parameter:$prefix$pname, value:'$value' validate_result:'$result'");
+                $self->logInputError("Invalid input parameter: page:$page, func:$func, parameter:$prefix$pname, value:'" . $LOG->mask($prefix . $pname, $value) . "' validate_result:'$result'");
             }
         }
     }
 
-    foreach my $key (keys %{$opt}) {
+    foreach my $key (sort keys %{$opt}) {
         next if (ref($opt->{$key}) ne "HASH");
         next if (!$USER->isdefinedParam($prefix . $key));
         $error = checkParameters($self, $page, $func, $opt->{$key}, $error);
@@ -1000,31 +1427,46 @@ sub checkUnique {
 
     return $error unless ($self->isExistPageAtribute($page, "unique", $func));
 
-    my $prefix  = $opt->{'prefix'};
-    my @params  = @{$opt->{'parameters'}};
-    my $entity  = $opt->{'entity'} || return ["Internal_Error_atribute_entity_not_defined"];
-    my $primary = $opt->{'primary'} || return ["Internal_Error_atribute_primary_not_defined"];
+    my $prefix  = (defined($opt->{'prefix'}) ? $opt->{'prefix'} : '');
+    my @params  = @{$opt->{'parameters'} || []};
+    my $entity  = $opt->{'entity'};
+    my $primary = $opt->{'primary'};
 
-    # Hodnota undef je predkladana jako defaultni schvalne, bez ni by neslo validovat nad insertovanymi daty.
-    foreach my $primaryID (@{$USER->getParam($prefix . $primary, "all", [0])}) {
+    unless ($entity) {
+        push(@{$error}, "Internal_Error_atribute_entity_not_defined");
+        return $error;
+    }
+    unless ($primary) {
+        push(@{$error}, "Internal_Error_atribute_primary_not_defined");
+        return $error;
+    }
+
+    # Hodnota 0 je predkladana jako defaultni schvalne, bez ni by neslo validovat nad insertovanymi daty.
+    foreach my $primaryValue (@{$USER->getParam($prefix . $primary, "all", [0])}) {
+
+        # prazdny primarni klic = novy radek (0); objekt (upload) se bere jako retezec
+        my $primaryID = (isEmptyValue($primaryValue) ? 0 : "$primaryValue");
+
         foreach (@params) {
 
             my ($pname, $cname) = $self->getPnameCname($_);
-            next unless ($USER->isdefinedParam($prefix . $pname));
+            next unless ($self->hasParamValue($prefix . $pname));
 
             foreach my $value (@{$USER->getParam($prefix . $pname, "all", [])}) {
+
+                next if (isEmptyValue($value));
 
                 my $result = $ENTITIES->validate([$entity . "::" . $cname . "::" . $primaryID, $pname, $value]);
 
                 if ($result) {
                     push(@{$error}, $result);
-                    $LOG->error("Invalid input parameter: page:$page, func:$func, parameter:$prefix$pname, value:'$value' validate_result:'$result'");
+                    $self->logInputError("Invalid input parameter: page:$page, func:$func, parameter:$prefix$pname, value:'" . $LOG->mask($prefix . $pname, $value) . "' validate_result:'$result'");
                 }
             }
         }
     }
 
-    foreach my $key (keys %{$opt}) {
+    foreach my $key (sort keys %{$opt}) {
         next if (ref($opt->{$key}) ne "HASH");
         next if (!$USER->isdefinedParam($prefix . $key));
         $error = checkUnique($self, $page, $func, $opt->{$key}, $error);
@@ -1052,9 +1494,11 @@ sub checkUnique {
       3. pozice:    zastupne misto - engine sem pred volanim dosadi aktualni hodnotu parametru
       dalsi pozice: dalsi argumenty predane validacni metode
 
-    Kontroluji se jen vyplnene parametry ($USER->isdefinedParam), kazda hodnota parametru zvlast.
-    Pri prvnim neuspesnem pravidle se zapamatuje jeho klic chyby a prejde se na dalsi parametr.
-    Vraci $error doplnene o klice chyb.
+    Kontroluje se kazda neprazdna hodnota parametru zvlast (i za prazdnou prvni hodnotou);
+    parametr bez neprazdne hodnoty se preskakuje. Hodnota poslana jako upload se vestavenym
+    validatorum predava jako retezec (nazev souboru). Pri prvnim neuspesnem pravidle se
+    zapamatuje jeho klic chyby a prejde se na dalsi parametr. Do logu se hodnota pise pres
+    $LOG->mask (hesla a tokeny jako ***, jeden radek). Vraci $error doplnene o klice chyb.
 
 =cut
 
@@ -1065,41 +1509,45 @@ sub checkRules {
 
     my $result = {};
 
-    # Reset iteratoru each() (hash je sdileny mezi requesty - atribut stranky).
-    keys %{$rules};
-
-  NEXT: while (my ($parameter_name, $arguments) = each(%{$rules})) {
-        next unless ($USER->isdefinedParam($parameter_name));
-        foreach my $arg (@{$arguments}) {
+  NEXT: foreach my $parameter_name (sort keys %{$rules || {}}) {
+        my $arguments = $rules->{$parameter_name};
+        next unless ($self->hasParamValue($parameter_name));
+        foreach my $arg (@{$arguments || []}) {
             my $meth      = @{$arg}[0];
             my $error_txt = @{$arg}[1];
             foreach my $parameter_value (@{$USER->getParam($parameter_name, "all", [])}) {
+
+                # prazdna hodnota se nevaliduje (jednotlive - ne cely parametr podle prvni hodnoty)
+                next if (isEmptyValue($parameter_value));
+
                 my $res = 0;
 
-                # nahradime 2 pozici hodnotou parametru '$parameter_name'
-                splice(@{$arg}, 2, 1, $parameter_value);
+                # nahradime 2 pozici hodnotou parametru '$parameter_name' - v kopii pravidla, at hodnota
+                # z requestu nezustava v atributu stranky sdilenem mezi requesty
+                my $call = [@{$arg}];
+                splice(@{$call}, 2, 1, $parameter_value);
                 if ($meth =~ /Entities\:\:\S+\:\:\S+/) {
-                    $res = $ENTITIES->validate($arg);
+                    $res = $ENTITIES->validate($call);
                 } elsif ($meth =~ /Services\:\:\S+\:\:\S+/) {
-                    $res = $SERVICES->validate($arg);
+                    $res = $SERVICES->validate($call);
                 } elsif ($meth =~ /Pages\:\:\S+\:\:\S+/) {
-                    $res = $self->validate($arg);
+                    $res = $self->validate($call);
                 } else {
-                    $res = $VALIDATE->validate($arg);
+                    $res = $VALIDATE->validate($call);
                 }
 
                 if (defined($res)) {
                     $result->{$error_txt} = 1;
-                    $LOG->error("Invalid rule: $meth $parameter_name:$parameter_value");
+                    $self->logInputError("Invalid rule: $meth $parameter_name:" . $LOG->mask($parameter_name, $parameter_value));
                     next NEXT;
                 } else {
-                    $LOG->debug("Check rules: $parameter_name, parameter_value: $parameter_value, method:$meth, args:[ " . join(",", @{$arg}) . " ]");
+                    $LOG->debug("Check rules: $parameter_name, parameter_value: " . $LOG->mask($parameter_name, $parameter_value) . ", method:$meth");
                 }
             }
         }
     }
 
-    foreach (keys %{$result}) { push(@{$error}, $_); }
+    foreach (sort keys %{$result}) { push(@{$error}, $_); }
     return $error;
 }
 
@@ -1107,7 +1555,8 @@ sub checkRules {
 
     Zavola validacni metodu jine (nebo stejne) stranky z pravidla 'rules'. Metoda stranky musi
     vratit definovanou hodnotu = OK; undef = chyba -> vraci se $error_key. Pri padu metody
-    stranku odregistruje a die (chyba se propaguje do pwe.fcgi).
+    stranku odregistruje, posle report, stranku znovu nacte a die - callPageFunc vyjimku
+    odchyti a request skonci kodem 500 (proces bezi dal).
 
 =cut
 
@@ -1136,11 +1585,33 @@ sub validate {
         $LOG->error("PAGE : $page [ CRASHED ]");
         $self->unloadPage($page);
         $LOG->sendErrorReport("PAGE", $page, $method, $error);
-        die "Internal error, unknown method page:$page, method:$method";
+        $self->reloadPage($page);
+        die "Internal error, unknown method page:$page, method:$method\n";
     }
 
     return $error unless (defined($result));
     return undef;
+}
+
+=head2 B<[Private] logInputError($text)>
+
+    Zaloguje chybu vstupu navstevnika zjistenou validaci (chybejici parametr, neplatna hodnota,
+    nesplnene pravidlo). Neni to chyba aplikace, proto se nezapisuje urovni error: uroven urcuje
+    conf log.validation_level - 'warning' (vychozi, [W]), 'error' (chovani pred verzi 3.0.0),
+    'info' nebo 'debug'; jina hodnota znamena 'warning'. Zaznam nese paket a radek mista, kde
+    validace chybu zjistila (ne teto metody).
+
+=cut
+
+sub logInputError {
+    my ($self, $text) = @_;
+    my $level = $CONF->getValue("log", "validation_level", "warning");
+    $level = "warning" unless (defined($level) and !ref($level) and $level =~ /\A(?:error|warning|info|debug)\z/);
+
+    # goto: metoda logu vidi jako volajiciho misto validace, ne tuto pomocnou metodu
+    my $method = $LOG->can($level);
+    @_ = ($LOG, $text);
+    goto &{$method};
 }
 
 =head2 B<[Public] getLoadPagesList()>
@@ -1167,7 +1638,8 @@ sub getPageObject {
     if ($self->isExistPage($page)) {
         return $self->{'pages'}->{$page};
     } else {
-        $LOG->error("Unknown page $page !");
+        $LOG->error("Unknown page " . (defined($page) ? $LOG->mask('page', $page) : '(undef)') . " !");
+        return undef;
     }
 }
 
@@ -1240,6 +1712,7 @@ sub isExistPageAtribute {
     my $OBJ = $self->getPageObject($page);
     return 0 if (!exists($OBJ->{$key}));
     return 1 if (!defined($value));
+    return 0 if (ref($OBJ->{$key}) ne 'HASH');
     return 0 if (!exists($OBJ->{$key}->{$value}));
     return 1;
 }
@@ -1255,8 +1728,8 @@ sub isExistPageFunc {
     my ($self, $page, $func) = @_;
     return 0 if (!$self->isExistPage($page));
     return 0 if (!$self->isExistPageMethod($page, $func));
-    return 0 if (!defined($self->{'pages'}->{$page}->{'func'}));
-    return 0 if (!exists($self->{'pages'}->{$page}->{'func'}->{$func}));
+    return 0 if (ref($self->{'pages'}->{$page}->{'func'}) ne 'HASH');
+    return 0 if (!defined($func) or !exists($self->{'pages'}->{$page}->{'func'}->{$func}));
     return 1;
 }
 
@@ -1272,7 +1745,7 @@ sub KOMODO {
     return;
     require Libs::Config;
     require Libs::Log;
-    require Libs::DBI;
+    require Libs::MyDBI;
     require Libs::User;
     require Libs::Web;
     require Libs::Services;
@@ -1281,7 +1754,7 @@ sub KOMODO {
     require Libs::Sites;
     $LOG      = new Libs::Log;
     $CONF     = new Libs::Config;
-    $DBI      = new Libs::DBI;
+    $DBI      = new Libs::MyDBI;
     $USER     = new Libs::User;
     $WEB      = new Libs::Web;
     $SERVICES = new Libs::Services;

@@ -7,8 +7,15 @@ Libs::Web - render vrstva: Template Toolkit sablony, HTTP hlavicky, layouty, AJA
 =head1 POPIS
 
     Do stranek se dostava pres vzhled (Sites::*). genTmpl doplnuje do kazde sablony automaticke promenne
-    (script_name, idp, cookie_id, use_language, rb_list, http_host, ...). Sablony: *.tmpl (bez chompu),
-    *.html/*.css/*.js (s chompem a trimem), jinak inline retezec. INCLUDE_PATH = pwe.home, pwe.core.
+    (script_name, idp, cookie_id, use_language, rb_list, http_host, csrf_token, ...). Sablony: *.tmpl (bez
+    chompu), *.html/*.css/*.js (s chompem a trimem), jinak inline retezec. INCLUDE_PATH = pwe.home, pwe.core.
+
+    HTTP hlavicky sestavuje printHttpHeader z tabulky typu primo v Perlu: jedna spolecna radka session
+    cookie (atributy z konfigurace), bezpecnostni hlavicky a hodnoty bez CR/LF. Sablona
+    templates/HttpHeader<Typ>.tmpl ve webu ma stale prednost (viz printHttpHeader).
+
+    Filtry sablon navic k Template Toolkitu: js (retezec JavaScriptu), json (JSON retezec), attr (hodnota
+    HTML atributu), niceprice; vmetoda json pro hash, pole i skalar.
 
 =cut
 
@@ -16,19 +23,94 @@ use strict;
 use JSON;
 use Template;
 
-#use XML::Simple;
 use Sys::Hostname;
+use Time::HiRes ();
 use File::Basename;
 use Cz::Cstocs 'utf8_ascii';
 
 my ($CONF, $LOG, $VALIDATE, $DBI, $USER);
 
+# Typy HTTP hlavicek pro printHttpHeader(type => ...):
+#   tmpl     - sablona templates/HttpHeader<tmpl>.tmpl, kterou si web muze dodat (pak ma prednost)
+#   ct       - Content-Type (u typu font, image, static a ajax se sklada z argumentu / konfigurace)
+#   cache    - pocet sekund (verejne cacheovatelna odpoved), 'private' (stahovani), jinak no-store
+#   cookie   - 0 = bez session cookie (cacheovatelne odpovedi cookie neposilaji nikdy)
+#   need     - povinny argument; bez nej se posle bezna HTML hlavicka (puvodni chovani) a zapise chyba
+#   status   - vychozi stavovy kod
+#   redirect - nazev hlavicky s cilem presmerovani (argument redirect_link)
+my %HEADER_TYPE = (
+    ''              => {tmpl => 'Standart',     ct => 'text/html; charset=UTF-8'},
+    'plain'         => {tmpl => 'Plain',        ct => 'text/plain; charset=UTF-8'},
+    'ajax'          => {tmpl => 'Ajax',         ct => 'text/xml; charset=UTF-8'},
+    'json'          => {tmpl => 'Json',         ct => 'application/json; charset=UTF-8'},
+    'svg_xml'       => {tmpl => 'SVGXML',       ct => 'image/svg+xml; charset=UTF-8'},
+    'ajax_redirect' => {tmpl => 'AjaxRedirect', ct => 'text/plain; charset=UTF-8', redirect => 'AjaxRedirect'},
+    'redirect'      => {tmpl => 'Redirect',     ct => 'text/html; charset=UTF-8', redirect => 'Location', status => 302},
+    'css'           => {tmpl => 'Css',          ct => 'text/css; charset=UTF-8', cache => 172800, cookie => 0},
+    'js'            => {tmpl => 'Javascript',   ct => 'text/javascript; charset=UTF-8', cache => 172800, cookie => 0},
+    'font'          => {tmpl => 'Font',         cache => 172800, cookie => 0},
+    'image'         => {tmpl => 'Image',        need => 'image', cache => 604800, cookie => 0},
+    'static'        => {tmpl => 'Static',       need => 'content_type', cache => 604800, cookie => 0},
+    'file'          => {tmpl => 'OctetStream',  need => 'filename', ct => 'application/octet-stream', cache => 'private'},
+    'csvdown'       => {tmpl => 'CsvDownload',  ct => 'text/csv; charset=UTF-8', cache => 'private'},
+    'error'         => {tmpl => 'Error',        ct => 'text/html; charset=UTF-8', status => 500},
+    '400'           => {tmpl => '400',          ct => 'text/html; charset=UTF-8', status => 400},
+    '401'           => {tmpl => '401',          ct => 'text/html; charset=UTF-8', status => 401},
+    '404'           => {tmpl => '404',          ct => 'text/html; charset=UTF-8', status => 404},
+    '500'           => {tmpl => '500',          ct => 'text/html; charset=UTF-8', status => 500},
+);
+
+# Vychozi bezpecnostni hlavicky (conf http.security_headers je nahrazuje cele, {} je vypina).
+my %SECURITY_HEADERS = (
+    'X-Content-Type-Options' => 'nosniff',
+    'X-Frame-Options'        => 'SAMEORIGIN',
+    'Referrer-Policy'        => 'strict-origin-when-cross-origin',
+);
+
+# Kod jazyka pro atribut <html lang> podle jazyka enginu (conf http.lang_codes doplnuje / prepisuje).
+my %LANG_CODE = (
+    'CZE' => 'cs', 'CZ'  => 'cs', 'CS'  => 'cs', 'CES' => 'cs', 'EN'  => 'en', 'ENG' => 'en', 'SK'  => 'sk', 'SVK' => 'sk',
+    'SLK' => 'sk', 'DE'  => 'de', 'GER' => 'de', 'DEU' => 'de', 'PL'  => 'pl', 'POL' => 'pl', 'HU'  => 'hu', 'HUN' => 'hu',
+    'FR'  => 'fr', 'FRA' => 'fr', 'FRE' => 'fr', 'ES'  => 'es', 'ESP' => 'es', 'SPA' => 'es', 'IT'  => 'it', 'ITA' => 'it',
+    'RU'  => 'ru', 'RUS' => 'ru', 'UK'  => 'uk', 'UKR' => 'uk', 'UA'  => 'uk',
+);
+
+my @DAY_NAME   = qw(Sun Mon Tue Wed Thu Fri Sat);
+my @MONTH_NAME = qw(Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec);
+
+# platny nazev HTTP hlavicky / cookie (token podle RFC 7230)
+my $TOKEN_RE = qr/\A[!#\$%&'*+.^_`|~0-9A-Za-z-]+\z/;
+
+# host[:port] nebo [IPv6][:port] - cokoli jineho v hlavicce Host se nepouzije
+my $HOST_RE = qr/\A(?:[A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?\z/;
+
+# Cache resource bundlu (viz resourceBundleLoad). Zije cely proces a je spolecna vsem objektum
+# (Libs::Web i vzhledy): klicem je vzdy absolutni cesta a otisk souboru (zarizeni, inode, cas
+# zmeny, velikost), takze zmena souboru znamena novy zaznam.
+#   %RB_FILE  - cesta souboru => { sig, pure, text }
+#   %RB_CACHE - seznam souboru s otisky => vyhodnoceny hash rb (undef = vyhodnoceni selhalo)
+my %RB_FILE  = ();
+my %RB_CACHE = ();
+
+# Nejvyssi pocet zaznamu v %RB_CACHE a %RB_FILE; pri prekroceni se cache vyprazdni.
+our $RB_CACHE_MAX = 500;
+
+# "Staticky" resource bundle: soubor, ktery krome bilych znaku obsahuje jen jednoradkove komentare
+# [% # ... %] a prirazeni textu [% [SET] rb.klic[.podklic] = "text" %] bez interpolace promennych
+# (v uvozovkach zadny znak dolaru, ktery neni uvozen zpetnym lomitkem; v apostrofech cokoli).
+# Vysledek takoveho souboru nezavisi na promennych renderu, takze ho lze vyhodnotit jednou.
+my $RB_STRING = qr/"(?:[^"\\\$]|\\.)*"|'(?:[^'\\]|\\.)*'/s;
+my $RB_ASSIGN = qr/(?:SET\s+)?rb(?:\.[A-Za-z_][A-Za-z0-9_]*)+\s*=\s*$RB_STRING/;
+my $RB_STATIC = qr/\A(?:\s++|\[%[-+~=]?\s*(?:\#(?:(?!%\])[^\n])*|$RB_ASSIGN(?:\s*;\s*$RB_ASSIGN)*\s*;?\s*)[-+~=]?%\])*\z/;
+
+my $JSON_ENCODER = JSON->new->utf8(0)->canonical(1)->allow_nonref(1)->allow_blessed(1);
+
 =head2 B<[Public] new($conf,$log,$validate,$dbi,$user)>
 
     Konstruktor render vrstvy. Drzi nazev skriptu (pwe.cgi_script_name), vychozi layouty
     (templates/LayoutHeader.html, templates/LayoutBody.html), mapu resource bundlu (rb_map),
-    buffer AJAX odpovedi a id stranky (idp). Do stranek se typicky nedostava primo, ale
-    pres fasadu Sites::<Vzhled> (Site_Default apod.).
+    buffer AJAX odpovedi, id stranky (idp) a metadata stranky (meta). Do stranek se typicky
+    nedostava primo, ale pres fasadu Sites::<Vzhled> (Site_Default apod.).
 
 =cut
 
@@ -47,12 +129,28 @@ sub new {
         'layout_body'   => "templates/LayoutBody.html",
         'rb_map'        => {},
         'ajax'          => {},
+        'meta'          => {},
         'idp'           => undef,
+        'output'        => 0,        # 1 = v tomto requestu uz tato vrstva neco vytiskla (isOutputStarted)
+        'cookie_off'    => 0,        # 1 = v tomto requestu se session cookie neposila (setSessionCookie)
     };
 
     bless $self, $class;
 
     return $self;
+}
+
+=head2 B<[Public] isDevelopment()>
+
+    Vraci 1, kdyz engine bezi ve vyvojovem rezimu (conf pwe.development, viz
+    Libs::Config::isDevelopment), jinak 0 - i pred vznikem objektu. Lze volat jako metodu objektu
+    i tridy (Libs::Web->isDevelopment()); pouziva ji templates/DumpData.tmpl, aby vypis dat sablon
+    nezavisel na promenne sablony conf_development.
+
+=cut
+
+sub isDevelopment {
+    return ((ref($CONF) and $CONF->can('isDevelopment') and $CONF->isDevelopment()) ? 1 : 0);
 }
 
 =head2 B<[Public] getValue($key,$def)>
@@ -94,14 +192,14 @@ sub getScriptName {
             'Entities/Session/rb.tmpl',
             'Services/DBTable/rb.tmpl',
             'Sites/Default/rb.tmpl',
-            'Pages/pweCreator/rb.tmpl',
+            'Pages/pagename/rb.tmpl',
         ],
         'EN' => [
             'Entities/MailQueue/rb_EN.tmpl',
             'Entities/Session/rb_EN.tmpl',
             'Services/DBTable/rb_EN.tmpl',
             'Sites/Default/rb_EN.tmpl',
-            'Pages/pweCreator/rb_EN.tmpl',
+            'Pages/pagename/rb_EN.tmpl',
         ],
     }
 
@@ -137,91 +235,663 @@ sub delResourceBundlePagePaths {
 sub getResourceBundleList {
     my ($self, $page, $lang) = @_;
 
-    my $rblist = [];
-    return $rblist unless (exists($self->{'rb_map'}->{$page}));
-    return $rblist unless (exists($self->{'rb_map'}->{$page}->{$lang}));
-    foreach my $path (@{$self->{'rb_map'}->{$page}->{$lang}}) {
-        push(@{$rblist}, $path);
-    }
-    return $rblist;
+    return [] unless (defined($page) and defined($lang));
+    return [] unless (exists($self->{'rb_map'}->{$page}));
+    return [] unless (exists($self->{'rb_map'}->{$page}->{$lang}));
+    return [@{$self->{'rb_map'}->{$page}->{$lang}}];
 }
 
-=head2 B<[Public] printHttpHeader(type => $typ, %tmpl)>
+=head2 B<[Private] resourceBundleFile($rbpath)>
 
-    Vytiskne HTTP hlavicku podle sablony templates/HttpHeader<Typ>.tmpl. Doplni GMT datum
-    a expiraci session cookie (http.cookie_expire_day, jinak http.cookie_expire_guest, jinak 100 dni).
-    Typy: (bez typu) HTML, css, plain, js, font, ajax (text/xml), ajax_redirect (+redirect_link),
-    svg_xml, redirect (+redirect_link, Status 301), image (+image), file (+filename, octet-stream),
-    csvdown, 400, 401, 404, 500, error (+status). Volba log_output => 1 zapise hlavicku do logu.
+    Vrati zaznam o souboru resource bundlu $rbpath (cesta relativni ke koreni; hleda se nejdrive
+    ve webu, pak v enginu - stejne jako sablony): { sig, pure, text }. sig je otisk souboru
+    (absolutni cesta, zarizeni, inode, cas zmeny, velikost), pure = 1, kdyz je soubor staticky
+    (jen prirazeni textu bez promennych, viz $RB_STATIC), text je jeho obsah (jen u statickeho).
+    Zaznam se drzi v cache procesu, dokud se otisk nezmeni. Neexistujici nebo necitelny soubor
+    vraci undef.
+
+=cut
+
+sub resourceBundleFile {
+    my ($self, $rbpath) = @_;
+
+    return undef unless (defined($rbpath) and !ref($rbpath) and length($rbpath));
+
+    my $root = $CONF->resolveFile($rbpath);
+    return undef unless (defined($root));
+
+    my $file = $root . $rbpath;
+    my @stat = Time::HiRes::stat($file);
+    return undef unless (@stat);
+
+    my $sig    = join(":", $file, @stat[0, 1, 9, 7]);
+    my $record = $RB_FILE{$file};
+    return $record if ($record and $record->{'sig'} eq $sig);
+
+    my $text = undef;
+    if (open(my $fh, '<:raw', $file)) {
+        local $/ = undef;
+        $text = <$fh>;
+        close($fh);
+    }
+    return undef unless (defined($text));
+
+    %RB_FILE = () if (scalar(keys %RB_FILE) >= $RB_CACHE_MAX);
+
+    my $pure = (($text =~ $RB_STATIC) ? 1 : 0);
+    $record = {'sig' => $sig, 'pure' => $pure, 'text' => ($pure ? $text : undef)};
+    $RB_FILE{$file} = $record;
+    return $record;
+}
+
+=head2 B<[Private] resourceBundleLoad($rb,$rb_list)>
+
+    Naplni hash $rb texty resource bundlu ze seznamu $rb_list z cache procesu. Vola ji sablona
+    templates/resource_bundle.tmpl (pwe.rb_load(rb, rb_list)); vraci 1, kdyz texty doplnila, a 0,
+    kdyz je sablona ma vyhodnotit sama (PROCESS kazdeho souboru jako pred verzi 3.0.0).
+
+    Z cache se bere jen seznam, jehoz VSECHNY soubory jsou staticke (viz resourceBundleFile):
+    takove texty nezavisi na promennych renderu, proto se vyhodnoti jednou (pri prvnim pouziti
+    a po zmene nektereho souboru) a dalsi rendery - hlavicka i telo stranky, dalsi requesty -
+    dostanou kopii. Seznam s jedinym souborem, ktery pouziva promenne ("Chyba $status"), podminky
+    nebo jine direktivy, se nekesuje vubec. Hodnoty z cache se do $rb doplnuji po klicich (vnorene
+    hashe se slucuji), takze klice, ktere si volajici v rb predal sam, zustavaji - stejne jako
+    pri vyhodnoceni sablonou.
+
+    conf pwe.rb_cache => 0 cache vypina (metoda vraci 0).
+
+=cut
+
+sub resourceBundleLoad {
+    my ($self, $rb, $rb_list) = @_;
+
+    return 0 unless ((ref($rb) eq 'HASH') and (ref($rb_list) eq 'ARRAY'));
+    return 0 unless ($CONF->getValue("pwe", "rb_cache", 1));
+
+    my @files = ();
+    foreach my $rbpath (@{$rb_list}) {
+        my $record = $self->resourceBundleFile($rbpath);
+        return 0 unless ($record and $record->{'pure'});
+        push(@files, $record);
+    }
+
+    my $key = join("\n", map { $_->{'sig'} } @files);
+
+    unless (exists($RB_CACHE{$key})) {
+        %RB_CACHE = () if (scalar(keys %RB_CACHE) >= $RB_CACHE_MAX);
+        $RB_CACHE{$key} = $self->resourceBundleEvaluate(\@files);
+    }
+
+    my $cached = $RB_CACHE{$key};
+    return 0 unless (ref($cached) eq 'HASH');
+
+    resourceBundleMerge($rb, $cached);
+    return 1;
+}
+
+=head2 B<[Private] resourceBundleEvaluate($files)>
+
+    Vyhodnoti staticke soubory resource bundlu (zaznamy z resourceBundleFile) v danem poradi do
+    jednoho hashe a vrati ho. Texty vyhodnocuje Template Toolkit, takze uvozovky a zpetna lomitka
+    maji presne stejny vyznam jako pri PROCESS souboru; obsah se predava jako text, aby vysledek
+    nezavisel na cache prelozenych sablon. Pouziva vlastni objekt Template (stejne nastaveni jako
+    pro soubory *.tmpl), protoze se vola z rozbehnuteho renderu a nesmi mu zmenit stash ani
+    tabulku bloku. Pri chybe sablony vraci undef (chybu ohlasi az bezne vyhodnoceni sablonou).
+
+=cut
+
+sub resourceBundleEvaluate {
+    my ($self, $files) = @_;
+
+    $LOG->delay("gen_rb_cache");
+
+    my $TEMPLATE = $self->genTemplateObject('rb_cache' => 1);
+    my %vars     = ('rb' => {});
+    my $ok       = 1;
+
+    foreach my $record (@{$files}) {
+        my ($text, $out) = ($record->{'text'}, "");
+        next if ($TEMPLATE->process(\$text, \%vars, \$out));
+        $ok = 0;
+        last;
+    }
+
+    $LOG->delay("gen_rb_cache", "Evaluated resource bundle (" . scalar(@{$files}) . " files)");
+
+    return undef unless ($ok and (ref($vars{'rb'}) eq 'HASH'));
+    return $vars{'rb'};
+}
+
+=head2 B<[Private] resourceBundleMerge($dst,$src)>
+
+    Funkce (ne metoda): zkopiruje hodnoty hashe $src do hashe $dst. Vnorene hashe slucuje po
+    klicich (a kopiruje - render nesmi dostat odkaz do cache), ostatni hodnoty prepisuje.
+
+=cut
+
+sub resourceBundleMerge {
+    my ($dst, $src) = @_;
+    foreach my $key (keys %{$src}) {
+        my $value = $src->{$key};
+        if (ref($value) eq 'HASH') {
+            $dst->{$key} = {} unless (ref($dst->{$key}) eq 'HASH');
+            resourceBundleMerge($dst->{$key}, $value);
+        } elsif (ref($value) eq 'ARRAY') {
+            $dst->{$key} = [@{$value}];
+        } else {
+            $dst->{$key} = $value;
+        }
+    }
+    return $dst;
+}
+
+=head2 B<[Public] printHttpHeader(type => $typ, %opt)>
+
+    Vytiskne HTTP hlavicku odpovedi. Hlavicka se sklada v Perlu z tabulky typu; hodnoty od
+    volajiciho se oriznou na prvnim ridicim znaku (CR/LF), takze pres ne nejde vlozit dalsi
+    hlavicka ani telo odpovedi.
+
+    Typy (type): bez typu = HTML, plain, ajax (JSON odpoved pro pwe.js; Content-Type z conf
+    http.ajax_content_type, vychozi text/xml kvuli starsim kopiim pwe.js), json (application/json),
+    svg_xml, css, js, font (+font), image (+image), static (+content_type), file (+filename, priloha),
+    csvdown (+csv_filename), redirect (+redirect_link; vychozi Status 302, volba status => 301|302|303|307|308),
+    ajax_redirect (+redirect_link, hlavicka AjaxRedirect pro pwe.js), 400, 401, 404, 500 a error
+    (+status: tri cislice, jinak 500). Neznamy typ nebo chybejici povinny argument (image, filename,
+    content_type) posle HTML hlavicku jako drive a zapise chybu do logu.
+
+    Volby pro kazdy typ:
+      status  => 304                    stavovy kod (tri cislice)
+      headers => { Nazev => 'hodnota' } dalsi hlavicky; prepisi stejnojmennou hlavicku, undef ji odebere
+      cache   => 'no-store' | sekundy   prepise cache hlavicky typu (sekundy = verejne cacheovatelne)
+      cookie  => 0                      neposilat session cookie
+      log_output => 1                   zapise hlavicku do logu
+
+    Session cookie: jedna radka Set-Cookie pro vsechny typy krome cacheovatelnych (css, js, font,
+    image, static - ty cookie neposilaji nikdy) a krome requestu, ve kterem ji vypnul
+    setSessionCookie(0). Atributy z konfigurace: http.cookie_httponly
+    (vychozi 1), http.cookie_samesite (Lax; prazdne = bez atributu; None vynuti Secure),
+    http.cookie_secure ('auto' = pri HTTPS, 1/0 = vzdy/nikdy), http.cookie_domain (vychozi zadna =
+    cookie jen pro aktualni host; 'host' = puvodni chovani, domena z hlavicky Host). Expirace:
+    http.cookie_expire_day, jinak http.cookie_expire_guest, jinak 100 dni. Bez http.cookie_domain
+    se klientovi, ktery posila dve stejnojmenne cookie (nebo dostava nove sid), jednou smaze stara
+    cookie s atributem domain (http.cookie_legacy_cleanup, vychozi 1).
+
+    Bezpecnostni hlavicky: conf http.security_headers (hash nazev => hodnota; vychozi
+    X-Content-Type-Options: nosniff, X-Frame-Options: SAMEORIGIN,
+    Referrer-Policy: strict-origin-when-cross-origin; {} je vypina).
+
+    Web si muze hlavicku typu prepsat sablonou templates/HttpHeader<Typ>.tmpl (Standart, Plain,
+    Ajax, AjaxRedirect, Redirect, Css, Javascript, Font, Image, Static, OctetStream, CsvDownload,
+    SVGXML, Error, 400, 401, 404, 500, Json): sablona urcuje stav, typ obsahu a cache; session
+    cookie a bezpecnostni hlavicky i tak doplni engine (radku Set-Cookie session ze sablony nahradi).
 
 =cut
 
 sub printHttpHeader {
     my ($self, %tmpl) = @_;
 
-    # HEADER DATE FORMAT : Wed, 09 Feb 1994 08:23:32 GMT
-    my ($w, $m, $d, $t, $y) = split(/\s+/, gmtime(time()));
-    $d = $d + 100;
-    $d =~ s/^[1]{1}//;
-    my $date = "$w, $d $m $y $t GMT";
+    my $type = ((defined($tmpl{'type'}) and !ref($tmpl{'type'})) ? $tmpl{'type'} : '');
+    my $def  = $HEADER_TYPE{$type};
 
-    # COOKIE EXPIRE DATE FORMAT : Wed, 09-Feb-1994 01:23:32 GMT
-    # Expirace cookie: http.cookie_expire_day, jinak http.cookie_expire_guest (stejna hodnota jako u DB session), jinak 100 dni.
-    my $cookie_days = $CONF->getValue("http", "cookie_expire_day", $CONF->getValue("http", "cookie_expire_guest", 100));
-    my ($w2, $m2, $d2, $t2, $y2) = split(/\s+/, gmtime(time() + ((3600 * 24) * $cookie_days)));
-    $d2 = $d2 + 100;
-    $d2 =~ s/^[1]{1}//;
-    my $date_exp = $w2 . ", " . $d2 . "-" . $m2 . "-" . $y2 . " " . $t2 . " GMT";
-
-    # SET ACTUAL VALUES
-    $tmpl{'http_gmt_date'}      = $date;
-    $tmpl{'cookie_expire_date'} = $date_exp;
-
-    my $output    = "";
-    my $tmpl_type = $tmpl{'type'};
-
-    if ($tmpl_type eq "css") {
-        $output = $self->genTmpl("templates/HttpHeaderCss.tmpl", %tmpl);
-    } elsif ($tmpl_type eq "plain") {
-        $output = $self->genTmpl("templates/HttpHeaderPlain.tmpl", %tmpl);
-    } elsif ($tmpl_type eq "js") {
-        $output = $self->genTmpl("templates/HttpHeaderJavascript.tmpl", %tmpl);
-    } elsif ($tmpl_type eq "font") {
-        $output = $self->genTmpl("templates/HttpHeaderFont.tmpl", %tmpl);
-    } elsif ($tmpl_type eq "ajax") {
-        $output = $self->genTmpl("templates/HttpHeaderAjax.tmpl", %tmpl);
-    } elsif ($tmpl_type eq "ajax_redirect") {
-        $output = $self->genTmpl("templates/HttpHeaderAjaxRedirect.tmpl", %tmpl);
-    } elsif ($tmpl_type eq "svg_xml") {
-        $output = $self->genTmpl("templates/HttpHeaderSVGXML.tmpl", %tmpl);
-    } elsif ($tmpl_type eq "redirect") {
-        $output = $self->genTmpl("templates/HttpHeaderRedirect.tmpl", %tmpl);
-    } elsif ($tmpl_type eq "image" and $tmpl{'image'}) {
-        $output = $self->genTmpl("templates/HttpHeaderImage.tmpl", %tmpl);
-    } elsif ($tmpl_type eq "file" and $tmpl{'filename'}) {
-        $output = $self->genTmpl("templates/HttpHeaderOctetStream.tmpl", %tmpl);
-    } elsif ($tmpl_type eq "csvdown") {
-        $output = $self->genTmpl("templates/HttpHeaderCsvDownload.tmpl", %tmpl);
-    } elsif ($tmpl_type eq "400") {
-        $output = $self->genTmpl("templates/HttpHeader400.tmpl", %tmpl);
-    } elsif ($tmpl_type eq "401") {
-        $output = $self->genTmpl("templates/HttpHeader401.tmpl", %tmpl);
-    } elsif ($tmpl_type eq "404") {
-        $output = $self->genTmpl("templates/HttpHeader404.tmpl", %tmpl);
-    } elsif ($tmpl_type eq "500") {
-        $output = $self->genTmpl("templates/HttpHeader500.tmpl", %tmpl);
-    } elsif ($tmpl_type eq "static" and $tmpl{'content_type'}) {
-        $output = $self->genTmpl("templates/HttpHeaderStatic.tmpl", %tmpl);
-    } elsif ($tmpl_type eq "error") {
-        $output = $self->genTmpl("templates/HttpHeaderError.tmpl", %tmpl);
-    } else {
-        $output = $self->genTmpl("templates/HttpHeaderStandart.tmpl", %tmpl);
+    # hodnoty od volajiciho bez ridicich znaku (CR/LF) - plati pro vestavene hlavicky i pro sablonu webu
+    my %value;
+    foreach my $key (keys %tmpl) {
+        $value{$key} = (ref($tmpl{$key}) ? $tmpl{$key} : headerValue($tmpl{$key}));
     }
 
-    # print output to log
-    $LOG->info("print layout type: $tmpl_type \n$output") if ($tmpl{'log_output'});
+    if (!$def) {
+        $LOG->error("printHttpHeader: unknown type '" . headerValue($type) . "', text/html header used");
+        $def = $HEADER_TYPE{''};
+    } elsif ($def->{'need'} and (ref($value{$def->{'need'}}) or !length($value{$def->{'need'}}))) {
+        $LOG->error("printHttpHeader: type '$type' needs argument '" . $def->{'need'} . "', text/html header used");
+        $def = $HEADER_TYPE{''};
+    }
 
+    # stavovy kod: jen tri cislice; typ error bez platneho kodu = 500, redirect jen presmerovaci kody
+    my $status = $def->{'status'};
+    my $wanted = $value{'status'};
+    if (defined($wanted) and !ref($wanted) and length($wanted)) {
+        if ($def->{'redirect'} and $def->{'status'}) {
+            $status = $wanted if ($wanted =~ /\A30[12378]\z/);
+        } elsif ($wanted =~ /\A[1-5][0-9]{2}\z/) {
+            $status = $wanted;
+        } elsif ($type ne 'error') {
+            $LOG->error("printHttpHeader: invalid status ignored");
+        }
+    }
+
+    my $head;
+    my $override = "templates/HttpHeader" . $def->{'tmpl'} . ".tmpl";
+    if (defined($CONF->resolveFile($override))) {
+
+        # sablona hlavicky ve webu: urcuje radky hlavicky, cookie a bezpecnostni hlavicky doplni engine
+        my $days = $CONF->getValue("http", "cookie_expire_day", $CONF->getValue("http", "cookie_expire_guest", 100));
+        my $text = $self->genTmpl($override, %value, 'status' => $status, 'http_gmt_date' => httpDate(time()), 'cookie_expire_date' => httpDate(time() + 86400 * $days, '-'));
+        my $name = $self->cookieName();
+        foreach my $line (split(/\r?\n/, $text)) {
+            my ($h, $v) = ($line =~ /\A([^:\s]+):\s*(.*)\z/);
+            next unless (defined($h) and $h =~ $TOKEN_RE);
+            if (lc($h) eq 'status') {
+                $status = $1 if (!defined($tmpl{'status'}) and $v =~ /\A([1-5][0-9]{2})(?![0-9])/);
+                next;
+            }
+            next if (lc($h) eq 'set-cookie' and $v =~ /\A\Q$name\E=/);
+            push(@{$head}, [$h, $v]);
+        }
+    }
+
+    unless ($head) {
+        $head = [['Date', httpDate(time())]];
+
+        if ($def->{'redirect'}) {
+            my $link = $value{'redirect_link'};
+            $link = $CONF->getValue("http", "http_host_path", "/") unless (defined($link) and !ref($link) and length($link));
+            push(@{$head}, [$def->{'redirect'}, $link]);
+        }
+
+        my $cache = ((defined($value{'cache'}) and !ref($value{'cache'}) and length($value{'cache'})) ? $value{'cache'} : $def->{'cache'});
+        if (defined($cache) and $cache =~ /\A[0-9]+\z/ and $cache > 0) {
+            push(@{$head}, ['Cache-Control', "max-age=" . ($cache + 0) . ", public"]);
+        } elsif (defined($cache) and $cache eq 'private') {
+            push(@{$head}, ['Cache-Control', 'private, max-age=0, must-revalidate']);
+        } else {
+            push(@{$head}, ['Pragma', 'no-cache'], ['Cache-Control', 'max-age=0, no-store, no-cache, must-revalidate']);
+        }
+
+        my $content_type = $def->{'ct'};
+        if ($type eq 'font') {
+            $content_type = 'font/' . mimeToken($value{'font'}, 'woff2');
+        } elsif ($type eq 'image' and $def->{'need'}) {
+            $content_type = 'image/' . mimeToken($value{'image'}, 'png');
+        } elsif ($type eq 'static' and $def->{'need'}) {
+            $content_type = $value{'content_type'};
+        } elsif ($type eq 'ajax') {
+            $content_type = $CONF->getValue("http", "ajax_content_type", $def->{'ct'});
+        }
+        push(@{$head}, ['Content-Type', $content_type]);
+
+        if ($type eq 'file' and $def->{'need'}) {
+            push(@{$head}, ['Content-disposition', contentDisposition($value{'filename'})]);
+        } elsif ($type eq 'csvdown') {
+            push(@{$head}, ['Content-disposition', contentDisposition((defined($value{'csv_filename'}) and !ref($value{'csv_filename'}) and length($value{'csv_filename'})) ? $value{'csv_filename'} : 'download.csv')]);
+        }
+    }
+
+    my @out;
+    push(@out, ['Status', $status]) if (defined($status));
+
+    my $cookie = (exists($def->{'cookie'}) ? $def->{'cookie'} : 1);
+    $cookie = 0 if (exists($tmpl{'cookie'}) and !$tmpl{'cookie'});
+    $cookie = 0 if ($self->{'cookie_off'});
+    push(@out, $self->cookieHeaders()) if ($cookie);
+
+    push(@out, @{$head});
+
+    # bezpecnostni hlavicky, ktere odpoved jeste nema
+    my $security = $CONF->getValue("http", "security_headers", \%SECURITY_HEADERS);
+    if (ref($security) eq 'HASH') {
+        my %have = map { lc($_->[0]) => 1 } @out;
+        foreach my $name (sort keys %{$security}) {
+            next unless ($name =~ $TOKEN_RE and defined($security->{$name}) and length($security->{$name}));
+            push(@out, [$name, $security->{$name}]) unless ($have{lc($name)});
+        }
+    }
+
+    # hlavicky jednoho volani: prepisi stejnojmennou, undef ji odebere
+    if (ref($tmpl{'headers'}) eq 'HASH') {
+        foreach my $name (sort keys %{$tmpl{'headers'}}) {
+            next unless ($name =~ $TOKEN_RE);
+            my $v = $tmpl{'headers'}->{$name};
+            @out = grep { lc($_->[0]) ne lc($name) } @out;
+            push(@out, [$name, $v]) if (defined($v) and !ref($v) and length($v));
+        }
+    }
+
+    my $output = join('', map { $_->[0] . ": " . headerValue($_->[1]) . "\n" } @out) . "\n";
+
+    # print output to log
+    $LOG->info("print layout type: " . headerValue($type) . " \n$output") if ($tmpl{'log_output'});
+
+    $self->{'output'} = 1;
     print $output;
+}
+
+=head2 B<[Public] isOutputStarted()>
+
+    Vraci 1, kdyz uz v tomto requestu render vrstva neco vytiskla (printHttpHeader,
+    printHtmlHeader, printHtmlLayout, printAjaxLayout), jinak 0; nuluje flush(). Engine podle
+    toho pozna rozepsanou odpoved: kdyz akce po odeslani hlavicek spadne nebo vrati chybovy kod,
+    chybovou stranku (druhe hlavicky a dalsi dokument) uz za ni nepripojuje. Vystup, ktery stranka
+    tiskne sama pres print, metoda nevidi.
+
+=cut
+
+sub isOutputStarted {
+    my $self = shift;
+    return ($self->{'output'} ? 1 : 0);
+}
+
+=head2 B<[Public] setSessionCookie($on)>
+
+    Zapne (1) nebo vypne (0) posilani session cookie v hlavickach TOHOTO requestu; flush() vraci
+    vychozi stav (zapnuto). Vypnuti plati pro vsechna dalsi volani printHttpHeader v requestu,
+    i pro chybovou stranku. Engine cookie vypina u requestu obslouzenych bez session (conf
+    pwe.static_session = 0: 404 a zakazana cesta mimo stranky) - sid takoveho requestu se nikam
+    neuklada a cookie s nim by jen branila cache. Jednotlivemu volani staci volba cookie => 0.
+
+=cut
+
+sub setSessionCookie {
+    my ($self, $on) = @_;
+    $self->{'cookie_off'} = ($on ? 0 : 1);
+}
+
+=head2 B<[Private] cookieName()>
+
+    Vraci nazev session cookie (conf http.cookie_name) ocisteny na znaky povolene v nazvu cookie.
+
+=cut
+
+sub cookieName {
+    my $self = shift;
+    my $name = $CONF->getValue("http", "cookie_name", "unknown_cookie_name");
+    $name =~ s/[^!#\$%&'*+.^_`|~0-9A-Za-z-]//g;
+    return (length($name) ? $name : "unknown_cookie_name");
+}
+
+=head2 B<[Private] cookieHeaders()>
+
+    Vraci seznam hlavicek [nazev, hodnota] se session cookie pro printHttpHeader: jedinou radku
+    Set-Cookie s atributy z konfigurace (viz printHttpHeader), pred ni pripadne radku, ktera smaze
+    starou cookie s atributem domain z verzi enginu do 2.2.2.
+
+=cut
+
+sub cookieHeaders {
+    my $self = shift;
+
+    my $name = $self->cookieName();
+    my $sid  = $USER->getSid();
+    $sid = '' unless (defined($sid));
+    $sid =~ s/[^0-9A-Za-z_.~-]//g;
+
+    my $path = headerValue($CONF->getValue("http", "http_host_path", "/"));
+    $path =~ s/[;,\s]//g;
+    $path = '/' unless (length($path));
+
+    # Expirace cookie: http.cookie_expire_day, jinak http.cookie_expire_guest (stejna hodnota jako u DB session), jinak 100 dni.
+    my $days    = $CONF->getValue("http", "cookie_expire_day", $CONF->getValue("http", "cookie_expire_guest", 100));
+    my $expires = httpDate(time() + 86400 * $days, '-');
+
+    my ($host) = $self->requestHost();
+    my $is_ip = ($host =~ /\A\[/ or $host =~ /\A[0-9.]+\z/) ? 1 : 0;
+
+    my $domain = $CONF->getValue("http", "cookie_domain", undef);
+    $domain = undef unless (defined($domain) and !ref($domain) and length($domain));
+    my $legacy = (defined($domain) ? 0 : 1);    # bez http.cookie_domain: cookie jen pro aktualni host
+    if (defined($domain)) {
+        if (lc($domain) eq 'host') {
+            $domain = ($is_ip ? undef : $host);
+        } else {
+            $domain = headerValue($domain);
+            $domain =~ s/[^0-9A-Za-z._-]//g;
+        }
+    }
+
+    my @attr = ("$name=$sid");
+    push(@attr, "domain=$domain") if (defined($domain) and length($domain));
+    push(@attr, "path=$path", "expires=$expires");
+    push(@attr, "HttpOnly") if ($CONF->getValue("http", "cookie_httponly", 1));
+
+    my $samesite = $CONF->getValue("http", "cookie_samesite", 'Lax');
+    $samesite = (($samesite =~ /\A(lax|strict|none)\z/i) ? ucfirst(lc($1)) : '');
+    push(@attr, "SameSite=$samesite") if (length($samesite));
+
+    my $secure = $CONF->getValue("http", "cookie_secure", 'auto');
+    $secure = ((lc($secure) eq 'auto') ? $USER->isHttps() : ($secure ? 1 : 0));
+    $secure = 1 if ($samesite eq 'None');
+    push(@attr, "Secure") if ($secure);
+
+    my @lines;
+
+    # Prechod z cookie s atributem domain (verze do 2.2.2) na cookie jen pro aktualni host: prohlizec drzi
+    # obe a starou posila prvni, takze by po zmene sid (prihlaseni) vyhravalo stare sid. Stara se proto maze.
+    if ($legacy and !$is_ip and length($host) and $CONF->getValue("http", "cookie_legacy_cleanup", 1)) {
+        my $sent  = $USER->getValue("env", "HTTP_COOKIE", '');
+        my $count = () = $sent =~ /(?:\A|;\s*)\Q$name\E=/g;
+        if ($count > 1 or ($count == 1 and $USER->isNewSid())) {
+            push(@lines, ['Set-Cookie', "$name=deleted; domain=$host; path=$path; expires=Thu, 01-Jan-1970 00:00:01 GMT"]);
+        }
+    }
+
+    push(@lines, ['Set-Cookie', join('; ', @attr)]);
+    return @lines;
+}
+
+=head2 B<[Private] requestHost()>
+
+    Vraci (host, host_s_portem) aktualniho requestu z hlavicky Host. Hlavicka, ktera neni
+    host[:port] ani [IPv6][:port] (nebo chybi), se nepouzije a vrati se host z conf http.base_url
+    (bez schematu), jinak 'localhost'. Z hostu se odrizne jen port, IPv6 adresa zustava cela.
+
+=cut
+
+sub requestHost {
+    my $self = shift;
+
+    my $full = $USER->getValue("env", "HTTP_HOST", undef);
+    $full = $self->baseHost() unless (defined($full) and !ref($full) and $full =~ $HOST_RE);
+
+    (my $host = $full) =~ s/:[0-9]+\z//;
+    return ($host, $full);
+}
+
+=head2 B<[Private] baseHost()>
+
+    Vraci host[:port] z conf http.base_url (hodnota smi byt holy host i adresa se schematem),
+    vychozi 'localhost'.
+
+=cut
+
+sub baseHost {
+    my $self = shift;
+    my $base = $CONF->getValue("http", "base_url", "localhost");
+    $base = "localhost" if (ref($base));
+    $base =~ s{\A[A-Za-z][A-Za-z0-9+.-]*://}{};
+    $base =~ s{[/?#].*\z}{}s;
+    return (($base =~ $HOST_RE) ? $base : "localhost");
+}
+
+=head2 B<[Public] redirect($url, status => $kod, external => 0|1, headers => {...})>
+
+    Presmeruje prohlizec na $url a vytiskne k tomu HTTP hlavicku (nic dalsiho uz stranka netiskne).
+    Pri AJAX requestu (parametr ajax_request) posle hlavicku AjaxRedirect, kterou zpracuje pwe.js,
+    jinak Location se stavovym kodem: vychozi 303 po POST (a jine metode nez GET/HEAD), jinak 302;
+    status => 301|302|303|307|308 ho urci vyslovne.
+
+    Cil musi byt mistni: relativni adresa, cesta od korene webu, nebo absolutni adresa vlastniho
+    hostu (hlavicka Host, http.base_url). Cizi nebo neplatna adresa se nahradi korenem webu
+    (http.http_host_path) a zapise se chyba - navratova adresa z parametru requestu tak nemuze
+    presmerovat na cizi web. external => 1 kontrolu vypina (platebni brana apod.).
+
+    return $WEB->redirect($WEB->url(page => 'ukoly'));
+
+=cut
+
+sub redirect {
+    my ($self, $url, %opt) = @_;
+
+    $url = '' unless (defined($url) and !ref($url));
+
+    unless ($opt{'external'} or $self->isLocalUrl($url)) {
+        $LOG->error("redirect: target is not a local URL, redirected to the web root");
+        $url = $CONF->getValue("http", "http_host_path", "/");
+    }
+
+    my %header = ('redirect_link' => $url);
+    $header{'headers'} = $opt{'headers'} if (ref($opt{'headers'}) eq 'HASH');
+
+    if ($USER->getParam("ajax_request", 0, undef)) {
+        return $self->printHttpHeader('type' => 'ajax_redirect', %header);
+    }
+
+    my $status = $opt{'status'};
+    $status = (($USER->getRequestMethod() =~ /\A(?:GET|HEAD)\z/) ? 302 : 303) unless (defined($status));
+
+    return $self->printHttpHeader('type' => 'redirect', 'status' => $status, %header);
+}
+
+=head2 B<[Public] isLocalUrl($url)>
+
+    Vraci 1, kdyz $url vede na tento web: adresa bez hostu podle Libs::Validate::is_local_url
+    (relativni, cesta od korene, jen query), nebo adresa http(s)://<host> s hostem aktualniho
+    requestu ci z http.base_url. Adresa s jinym schematem (javascript:), jinym hostem, ve tvaru
+    //host, se zpetnym lomitkem, mezerou nebo ridicim znakem je cizi (0). Pouziva ji redirect().
+
+=cut
+
+sub isLocalUrl {
+    my ($self, $url) = @_;
+
+    return 0 unless (defined($url) and !ref($url) and length($url));
+    return 0 if ($url =~ /[\x00-\x20\x7f\\]/);
+
+    # uplna adresa: jen http(s) s hostem tohoto webu
+    if ($url =~ m{\Ahttps?://([^/?#]*)}i) {
+        my $authority = lc($1);
+        my ($host, $full) = $self->requestHost();
+        foreach my $allowed ($host, $full, $self->baseHost()) {
+            return 1 if (length($allowed) and $authority eq lc($allowed));
+        }
+        return 0;
+    }
+
+    # adresa bez hostu: spolecne pravidlo enginu (zadne schema, //host, ridici znaky)
+    return ($VALIDATE->is_local_url($url) ? 1 : 0);
+}
+
+=head2 B<[Public] url(page => $page, func => $func, %parametry)>
+
+    Sestavi adresu stranky enginu: "<script_name>?page=..&func=..&k=v". Hodnoty jsou zakodovane pro
+    URL (percent-encoding), parametry jsou v poradi page, func, ostatni podle abecedy; pole znamena
+    opakovany parametr, undef se vynecha. Bez parametru vraci jen nazev skriptu. Adresa je relativni
+    (stejne jako "[% script_name %]?page=..." v sablonach); absolutni adresu dava absUrl().
+
+    V sablonach je metoda dostupna jako [% pwe.url(page='ukoly', func='detail', id=t.id) %];
+    vysledek patri do atributu pres filtr html: href="[% pwe.url(page='x', q=hledany) | html %]".
+
+=cut
+
+sub url {
+    my ($self, @args) = @_;
+
+    my %param = urlArgs(@args);
+    my @pair;
+    foreach my $key ((grep { exists($param{$_}) } ('page', 'func')), (sort grep { $_ ne 'page' and $_ ne 'func' } keys %param)) {
+        foreach my $value (ref($param{$key}) eq 'ARRAY' ? @{$param{$key}} : $param{$key}) {
+            next unless (defined($value) and !ref($value));
+            push(@pair, uriEscape($key) . "=" . uriEscape($value));
+        }
+    }
+
+    return $self->getScriptName() . (@pair ? "?" . join("&", @pair) : "");
+}
+
+=head2 B<[Public] absUrl(page => $page, ...) | absUrl($cesta)>
+
+    Absolutni adresa: koren webu + url(...) nebo + $cesta ("static/a.png"; cesta zacinajici
+    lomitkem se bere od korene serveru, adresa se schematem se vraci beze zmeny). Bez argumentu
+    vraci koren webu.
+
+    Koren webu: conf http.base_url se schematem ("https://www.example.cz") je zavazny - nezavisi
+    na hlavicce Host, hodi se pro odkazy v e-mailech a cron. Kdyz http.base_url schema nema (jen
+    host), pouzije se behem requestu schema a host requestu; mimo request (cron) schema z
+    http.base_scheme (vychozi https) a host z http.base_url. Za host se pripoji http.http_host_path.
+
+    V sablonach: [% pwe.abs_url(page='x') %].
+
+=cut
+
+sub absUrl {
+    my ($self, @args) = @_;
+
+    my $root = $self->baseUrl();
+    my $path = $CONF->getValue("http", "http_host_path", "/");
+    $path = "/$path" unless ($path =~ m{\A/});
+    $path .= "/" unless ($path =~ m{/\z});
+
+    if (@args == 1 and !ref($args[0])) {
+        my $rel = (defined($args[0]) ? $args[0] : '');
+        return $rel if ($rel =~ m{\A[A-Za-z][A-Za-z0-9+.-]*://});
+        return $root . $rel if ($rel =~ m{\A/});
+        return $root . $path . $rel;
+    }
+
+    return $root . $path . (@args ? $self->url(@args) : '');
+}
+
+=head2 B<[Private] baseUrl()>
+
+    Vraci "schema://host[:port]" korene webu pro absUrl (pravidla viz absUrl).
+
+=cut
+
+sub baseUrl {
+    my $self = shift;
+
+    my $base = $CONF->getValue("http", "base_url", undef);
+    return $1 if (defined($base) and !ref($base) and $base =~ m{\A(https?://[A-Za-z0-9._\[\]:-]+)}i);
+
+    my $host = $USER->getValue("env", "HTTP_HOST", undef);
+    if (defined($host) and !ref($host) and $host =~ $HOST_RE) {
+        return ($USER->isHttps() ? "https://" : "http://") . $host;
+    }
+
+    my $scheme = $CONF->getValue("http", "base_scheme", "https");
+    $scheme = "https" unless ($scheme =~ /\Ahttps?\z/i);
+    return lc($scheme) . "://" . $self->baseHost();
+}
+
+=head2 B<[Public] setMeta(%meta)>
+
+    Nastavi metadata stranky pro aktualni request (na konci requestu je nuluje flush). Sablony je
+    maji v promenne meta, hlavicku dokumentu z nich sklada templates/meta.html (vse escapovane):
+
+      title       - titulek (layouty enginu ho pouziji, kdyz stranka nepreda title)
+      description - popis stranky (jinak conf http.description)
+      keywords    - klicova slova (jinak conf http.keywords)
+      canonical   - kanonicka adresa, typicky $WEB->absUrl(page => ...)
+      robots      - napr. 'noindex'
+      og          - hash OpenGraph { image => ..., type => ... } (og:title a og:description se doplni)
+
+    Opakovane volani hodnoty doplnuje / prepisuje; undef klic smaze.
+
+    $WEB->setMeta(title => $ukol->{'title'}, canonical => $WEB->absUrl(page => 'ukoly', func => 'detail', id => $id));
+
+=cut
+
+sub setMeta {
+    my ($self, %meta) = @_;
+    $self->{'meta'} = {} unless (ref($self->{'meta'}) eq 'HASH');
+    foreach my $key (keys %meta) {
+        if (defined($meta{$key})) {
+            $self->{'meta'}->{$key} = $meta{$key};
+        } else {
+            delete $self->{'meta'}->{$key};
+        }
+    }
+}
+
+=head2 B<[Public] getMeta()>
+
+    Vraci hashref metadat stranky nastavenych pres setMeta() (prazdny hash, kdyz nic nastaveno neni).
+
+=cut
+
+sub getMeta {
+    my $self = shift;
+    $self->{'meta'} = {} unless (ref($self->{'meta'}) eq 'HASH');
+    return $self->{'meta'};
 }
 
 =head2 B<[Public] printHtmlHeader(%tmpl)>
@@ -243,10 +913,10 @@ sub printHtmlHeader {
     $LOG->info("print layout : $layout \n$output") if ($tmpl{'log_output'});
 
     if ($CONF->getValue('pwe', 'prettyhtml', 0)) {
-        $output =~ s/\>\n/>/g;
-        $output =~ s/\>\s+\</></g;
+        $output = prettyHtml($output, '');
         $output =~ s/\<html/\n\<html/;
     }
+    $self->{'output'} = 1;
     print $output;
 }
 
@@ -273,10 +943,10 @@ sub printHtmlLayout {
     $LOG->info("print layout : $layout \n$output") if ($tmpl{'log_output'});
 
     if ($CONF->getValue('pwe', 'prettyhtml', 0)) {
-        $output =~ s/\>\n/>/g;
-        $output =~ s/\>\s+\</> </g;
+        $output = prettyHtml($output, ' ');
         $output =~ s/\<\/html\>/\<\/html\>\n/;
     }
+    $self->{'output'} = 1;
     print $output;
 }
 
@@ -285,7 +955,8 @@ sub printHtmlLayout {
     Sestavi a vytiskne JSON odpoved pro pwe.js: {"REPLACE":[{"ID":id,"HTML":html},...]}.
     Pro kazde id v ajax_id se pouzije bud hotove HTML z ajax_html, nebo se vyrenderuje sablona
     z ajax_tmpl s daty z ajax_data (jedna sablona/hash se pouzije pro vsechna id, pole = po
-    jednom pro kazde id). Pokud existuje messenger, prida se pod ID "messenger".
+    jednom pro kazde id). Pokud existuje messenger, prida se pod ID "messenger". Bez obsahu
+    vraci {"REPLACE":[]} (klient pak vyprazdni #messenger).
     Pouzivat spolu s printHttpHeader(type => 'ajax').
 
 =cut
@@ -311,10 +982,7 @@ sub printAjaxLayout {
         my $i = 0;
         foreach (@id) {
             my $html = $self->genTmpl(((@tmpl > 1) ? $tmpl[$i] : $tmpl[0]), %{((@data > 1) ? $data[$i] : $data[0])});
-            if ($CONF->getValue('pwe', 'prettyhtml', 0)) {
-                $html =~ s/\>\n/>/g;
-                $html =~ s/\>\s+\</> </g;
-            }
+            $html = prettyHtml($html, ' ') if ($CONF->getValue('pwe', 'prettyhtml', 0));
             $self->setAjax($id[$i], $html);
             $i++;
         }
@@ -338,11 +1006,10 @@ sub printAjaxLayout {
 
     my $output = $self->renderReplaceJSON();
 
-    #my $output = $self->renderReplaceXML();
-
     # print output to log
     $LOG->info("print Ajax layout : \n$output") if ($tmpl{'log_output'});
 
+    $self->{'output'} = 1;
     print $output;
 }
 
@@ -353,18 +1020,37 @@ sub printAjaxLayout {
     $src  - cesta k sablone relativni k pwe.home, nebo primo text sablony:
             *.tmpl              - soubor, bez chompu bilych znaku
             *.html, *.css, *.js - soubor, s PRE_CHOMP, POST_CHOMP a TRIM
-            cokoliv jineho      - retezec "text [% promenna %] text" se zpracuje jako sablona
+            \"text [% x %]"     - odkaz na skalar je vzdy text sablony (inline)
+            cokoliv jineho      - retezec "text [% promenna %] text" se zpracuje jako sablona;
+                                  za cestu se povazuje jen retezec bez mezer a znaku < > [ ] koncici
+                                  jednou z pripon vyse ("Ulozeno do report.html" je text)
     %tmpl - promenne pro sablonu (klic => hodnota)
 
     my $html = $WEB->genTmpl("Pages/mojeStranka/main.html", title => "Nadpis", items => \@items);
     my $text = $WEB->genTmpl("Ahoj [% name %]", name => "svete");
 
+    POZOR: prvni argument je zdroj sablony - nikdy do nej nespojuj data od uzivatele nebo z databaze
+    ("Ulozeno: $nazev"), ta patri do promennych. Bloky [% PERL %] v inline sablonach vypina
+    conf tmpl.evalperl_inline => 0 (vychozi = tmpl.evalperl kvuli kompatibilite).
+
     Do %tmpl metoda vzdy doplni (a pripadne prepise) automaticke promenne: idp, script_name,
-    parameters, cookie_id, group, script_page, script_func, start_time, http_https, http_host
-    (bez portu), http_host_full, http_referer, server_name, request_uri, use_language, languages,
-    def_language, cookie_name, http_host_path, name_page, conf_title, conf_keywords,
-    conf_description, conf_development, full_url, hostname, random_number a rb_list (resource
-    bundly aktivni stranky pro vychozi jazyk a pro pouzity jazyk).
+    parameters, cookie_id, group, script_page, script_func, start_time (cas startu webserveru, jinak
+    procesu enginu), http_https, http_host (bez portu), http_host_full, http_referer, server_name,
+    request_uri, use_language, languages, def_language, cookie_name, http_host_path, name_page,
+    conf_title, conf_keywords, conf_description, conf_development, full_url, hostname, random_number
+    (nahodne cislo requestu z /dev/urandom) a rb_list (resource bundly aktivni stranky pro vychozi
+    jazyk a pro pouzity jazyk). Hlavicka Host se pouzije jen ve tvaru host[:port], jinak plati
+    http.base_url; request_uri a http_referer maji znaky < > " ' ` mezeru a ridici znaky zakodovane
+    (%XX), takze je nelze vypsat jako HTML - pri vypisu je presto filtruj (| html).
+
+    Nove promenne se doplni jen tehdy, kdyz je volajici nepredal sam: csrf_token (CSRF token
+    session, viz templates/csrf.html), lang_code (kod jazyka pro <html lang>: CZE -> cs, EN -> en,
+    conf http.lang_codes), meta (metadata ze setMeta) a pwe (pwe.url(...), pwe.abs_url(...),
+    pwe.rb_load(rb, rb_list)).
+
+    Resource bundle se v jednom renderu vyhodnoti jednou (templates/resource_bundle.tmpl), i kdyz
+    ho PROCESSuje vic vlozenych sablon. Soubory jen se statickymi texty se navic vyhodnoti jednou
+    za proces a rendery dostavaji kopii z cache (viz resourceBundleLoad).
 
     Chyba sablony se zaloguje (error) a vrati se to, co se stihlo vygenerovat (typicky "").
 
@@ -373,43 +1059,107 @@ sub printAjaxLayout {
 sub genTmpl {
     my ($self, $src, %tmpl) = @_;
 
-    my $out    = "";
-    my $result = undef;
+    my $out = "";
 
     $LOG->delay("gen_tmpl");
 
+    $self->setTemplateVariables(\%tmpl);
+
+    my ($TEMPLATE, $input, $label);
+
+    if (defined($src) and !ref($src) and $src =~ /\A[^\s<>\[\]]+\.(tmpl|html|css|js)\z/) {
+
+        # SABLONA JE V SOUBORU (*.tmpl bez chompu, ostatni s chompem a trimem - jiny objekt Template)
+        $TEMPLATE = (($1 eq 'tmpl') ? $self->genTemplateObject() : $self->genTemplateObject('postchomp' => 1, 'prechomp' => 1, 'trim' => 1));
+        $input    = $src;
+        $label    = $src;
+    } else {
+
+        # VLASTNI (INLINE) SABLONA: text nebo odkaz na skalar; undef sablona nema
+        my $text = ((ref($src) eq 'SCALAR') ? ${$src} : $src);
+        $text     = "" if (ref($text) or !$text);
+        $TEMPLATE = $self->genTemplateObject('inline' => 1);
+        $input    = $self->inlineTemplate($TEMPLATE, $text);
+        $label    = "(internal template)";
+    }
+
+    # Po renderu se objektu Template vrati stash, ktery mel pred nim. Template Toolkit promenne lokalizuje sam
+    # (clone/declone), ale sablona s [% PERL %] blokem muze zivy stash poskodit (napr. smazat _PARENT) a promenne
+    # by pak zustaly ve sdilenem objektu i pro dalsi requesty - objekt Template je v cache procesu, takze by data
+    # pretekala mezi uzivateli (regrese 2.1.0, templates/DumpData.tmpl). Stejny postup je spravny i pro render
+    # volany z jineho renderu (vnejsi sablona dostane zpet svuj stash, ne korenovy). Ze stejneho duvodu se vraci
+    # i tabulka bloku: process() ji na zacatku nuluje, takze by vnejsi sablona prisla o sve [% BLOCK %].
+    my $context = $TEMPLATE->context;
+    my $stash   = $context->stash;
+    my $blocks  = $context->{'BLOCKS'};
+
+    $TEMPLATE->process($input, \%tmpl, \$out) || $LOG->error((ref($input) ? '' : "$input ") . $TEMPLATE->error . " " . $Template::ERROR);
+
+    $context->{'STASH'}  = $stash if ($context->stash != $stash);
+    $context->{'BLOCKS'} = $blocks if (ref($blocks) eq 'HASH');
+
+    $LOG->delay("gen_tmpl", "Generate template $label");
+
+    return $out;
+}
+
+=head2 B<[Private] setTemplateVariables($tmpl)>
+
+    Doplni do hashe promennych sablony automaticke promenne (seznam viz genTmpl). Puvodni
+    promenne se vzdy prepisi, nove (csrf_token, lang_code, meta, pwe) jen kdyz je volajici
+    nepredal - weby, ktere si stejnojmennou promennou predavaji samy, se chovaji jako drive.
+
+=cut
+
+sub setTemplateVariables {
+    my ($self, $tmpl) = @_;
+
+    my ($host, $host_full) = $self->requestHost();
+    my $base_host = $self->baseHost();
+
     # SET default values
-    $tmpl{'idp'}         = $self->getValue("idp",         undef);
-    $tmpl{'script_name'} = $self->getValue("script_name", 'pwe.fcgi');
-    $tmpl{'parameters'}  = $self->getParameters();
+    $tmpl->{'idp'}         = $self->getValue("idp",         undef);
+    $tmpl->{'script_name'} = $self->getValue("script_name", 'pwe.fcgi');
+    $tmpl->{'parameters'}  = $self->getParameters();
 
-    $tmpl{'cookie_id'}        = $USER->getSid();
-    $tmpl{'group'}            = $USER->getGroup();
-    $tmpl{'script_page'}      = $USER->getValue("page", undef, "default");
-    $tmpl{'script_func'}      = $USER->getValue("func", undef, "default");
-    $tmpl{'start_time'}       = $USER->getValue("env", "APACHE_START_TIME", "");
-    $tmpl{'http_https'}       = ($USER->getValue("env", "HTTPS", undef) ? "https://" : "http://");
-    $tmpl{'http_host'}        = $USER->getValue("env", "HTTP_HOST", $CONF->getValue("http", "base_url", "localhost"));
-    $tmpl{'http_host_full'}   = $USER->getValue("env", "HTTP_HOST", $CONF->getValue("http", "base_url", "localhost"));
-    $tmpl{'http_referer'}     = ($USER->getValue("env", "HTTP_REFERER", $USER->getValue("env", "HTTP_HOST", $CONF->getValue("http", "base_url", "localhost"))));
-    $tmpl{'server_name'}      = $USER->getValue("env", "SERVER_NAME", $CONF->getValue("http", "base_url", "localhost"));
-    $tmpl{'request_uri'}      = $USER->getValue("env", "REQUEST_URI", "/");
-    $tmpl{'use_language'}     = $USER->getValue("language", undef, "CZE");
-    $tmpl{'languages'}        = $CONF->getValue("http", "languages", ["CZE"]);
-    $tmpl{'def_language'}     = @{$CONF->getValue("http", "languages", ["CZE"])}[0];
-    $tmpl{'cookie_name'}      = $CONF->getValue("http", "cookie_name", "unknown_cookie_name");
-    $tmpl{'http_host_path'}   = $CONF->getValue("http", "http_host_path", "/");
-    $tmpl{'name_page'}        = $CONF->getValue("http", "name", "UNKNOWN_NAME_PAGE");
-    $tmpl{'conf_title'}       = $CONF->getValue("http", "title", "");
-    $tmpl{'conf_keywords'}    = $CONF->getValue("http", "keywords", "");
-    $tmpl{'conf_description'} = $CONF->getValue("http", "description", "");
-    $tmpl{'conf_development'} = $CONF->getValue("pwe", "development", 0);
-    $tmpl{'full_url'}         = $tmpl{'http_https'} . $tmpl{'server_name'} . "/";
-    $tmpl{'hostname'}         = hostname;
-    $tmpl{'random_number'}    = int(rand(999999999));
+    $tmpl->{'cookie_id'}        = $USER->getSid();
+    $tmpl->{'group'}            = $USER->getGroup();
+    $tmpl->{'script_page'}      = $USER->getValue("page", undef, "default");
+    $tmpl->{'script_func'}      = $USER->getValue("func", undef, "default");
+    $tmpl->{'start_time'}       = $USER->getValue("env", "APACHE_START_TIME", $^T);
+    $tmpl->{'http_https'}       = ($USER->isHttps() ? "https://" : "http://");
+    $tmpl->{'http_host'}        = $host;
+    $tmpl->{'http_host_full'}   = $host_full;
+    $tmpl->{'server_name'}      = $USER->getValue("env", "SERVER_NAME", $base_host);
+    $tmpl->{'request_uri'}      = uriSafe($USER->getValue("env", "REQUEST_URI", "/"));
+    $tmpl->{'use_language'}     = $USER->getValue("language", undef, "CZE");
+    $tmpl->{'languages'}        = $CONF->getValue("http", "languages", ["CZE"]);
+    $tmpl->{'def_language'}     = @{$CONF->getValue("http", "languages", ["CZE"])}[0];
+    $tmpl->{'cookie_name'}      = $CONF->getValue("http", "cookie_name", "unknown_cookie_name");
+    $tmpl->{'http_host_path'}   = $CONF->getValue("http", "http_host_path", "/");
+    $tmpl->{'name_page'}        = $CONF->getValue("http", "name", "UNKNOWN_NAME_PAGE");
+    $tmpl->{'conf_title'}       = $CONF->getValue("http", "title", "");
+    $tmpl->{'conf_keywords'}    = $CONF->getValue("http", "keywords", "");
+    $tmpl->{'conf_description'} = $CONF->getValue("http", "description", "");
+    $tmpl->{'conf_development'} = $self->isDevelopment();
+    $tmpl->{'full_url'}         = $tmpl->{'http_https'} . $tmpl->{'server_name'} . "/";
+    $tmpl->{'http_referer'}     = uriSafe($USER->getValue("env", "HTTP_REFERER", $tmpl->{'full_url'}));
+    $tmpl->{'hostname'}         = hostname;
 
-    # odstraneni portu za hostem (kukam.freebox.cz:8080)
-    $tmpl{'http_host'} =~ s/:.*//;
+    # nahodne cislo requestu: pocita se az pri pouziti v sablone (cteni /dev/urandom), ne z rand()
+    $tmpl->{'random_number'} = sub { return $self->randomNumber(); };
+
+    # nove promenne nesmi prepsat stejnojmennou promennou, kterou si web predava sam
+    $tmpl->{'csrf_token'} = $USER->csrfToken() unless (exists($tmpl->{'csrf_token'}));
+    $tmpl->{'lang_code'}  = $self->langCode($tmpl->{'use_language'}) unless (exists($tmpl->{'lang_code'}));
+    $tmpl->{'meta'}       = $self->getMeta() unless (exists($tmpl->{'meta'}));
+    unless (exists($tmpl->{'pwe'})) {
+        $tmpl->{'pwe'} = {
+            'url'     => sub { return $self->url(@_); },
+            'abs_url' => sub { return $self->absUrl(@_); },
+            'rb_load' => sub { return $self->resourceBundleLoad(@_); },    # templates/resource_bundle.tmpl
+        };
+    }
 
     # SET resource bundle
     my $activepage   = $USER->getActivePage();
@@ -417,38 +1167,82 @@ sub genTmpl {
     my $use_language = $USER->getValue("language", undef, "CZE");
     my $def_language = $languages[0];
 
-    if ($use_language ne $def_language) {
-        push(@{$tmpl{'rb_list'}}, @{$self->getResourceBundleList($activepage, $def_language)});
+    my @rb_list = (ref($tmpl->{'rb_list'}) eq 'ARRAY' ? @{$tmpl->{'rb_list'}} : ());
+    if (!defined($def_language) or $use_language ne $def_language) {
+        push(@rb_list, @{$self->getResourceBundleList($activepage, $def_language)});
     }
-    push(@{$tmpl{'rb_list'}}, @{$self->getResourceBundleList($activepage, $use_language)});
+    push(@rb_list, @{$self->getResourceBundleList($activepage, $use_language)});
+    $tmpl->{'rb_list'} = \@rb_list;
 
-    # undef template nema!
-    $src = "" if (!ref($src) and !$src);
-
-    if ($src =~ /\.tmpl$/) {
-
-        # TEMPLATE JE V SOUBORU SE SPECIALNIM NAZVEM (JINY OBJECT $TEMPLATE)
-        my $TEMPLATE = $self->genTemplateObject();
-        $TEMPLATE->process($src, \%tmpl, \$out, binmode => ":utf8") || $LOG->error($src . " " . $TEMPLATE->error . " " . $Template::ERROR);
-        $self->resetTemplateStash($TEMPLATE);
-        $LOG->delay("gen_tmpl", "Generate template $src");
-    } elsif ($src =~ /\.html$/ or $src =~ /\.css$/ or $src =~ /\.js$/) {
-
-        # TEMPLATE JE V SOUBORU
-        my $TEMPLATE = $self->genTemplateObject('postchomp' => 1, 'prechomp' => 1, 'trim' => 1);
-        $TEMPLATE->process($src, \%tmpl, \$out, binmode => ":utf8") || $LOG->error($src . " " . $TEMPLATE->error . " " . $Template::ERROR);
-        $self->resetTemplateStash($TEMPLATE);
-        $LOG->delay("gen_tmpl", "Generate template $src");
-    } else {
-
-        # VLASTNI TEMPLATE
-        my $TEMPLATE = $self->genTemplateObject();
-        $TEMPLATE->process(\$src, \%tmpl, \$out, binmode => ":utf8") || $LOG->error($TEMPLATE->error . " " . $Template::ERROR);
-        $self->resetTemplateStash($TEMPLATE);
-        $LOG->delay("gen_tmpl", "Generate template (internal template)");
+    # Hash rb je spolecny pro cely render (i pro vlozene sablony), aby templates/resource_bundle.tmpl
+    # poznal, ze bundly uz v tomto renderu vyhodnotil (priznak rb.pwe_loaded).
+    if (ref($tmpl->{'rb'}) eq 'HASH') {
+        delete $tmpl->{'rb'}->{'pwe_loaded'};
+    } elsif (!defined($tmpl->{'rb'})) {
+        $tmpl->{'rb'} = {};
     }
+}
 
-    return $out;
+=head2 B<[Private] randomNumber()>
+
+    Vraci nahodne cislo 0..999999998 pro promennou sablon random_number. Bere se z generatoru
+    Libs::User::genToken (/dev/urandom), nikdy z rand() - vystup rand() se nesmi dostat do stranky.
+    V ramci requestu je stejne (nuluje flush).
+
+=cut
+
+sub randomNumber {
+    my $self = shift;
+    unless (defined($self->{'random_number'})) {
+        my $hex = eval { local $SIG{__DIE__} = 'DEFAULT'; $USER->genToken(4) };
+        $self->{'random_number'} = ((defined($hex) and $hex =~ /\A[0-9a-fA-F]{1,8}\z/) ? hex($hex) : (time() ^ ($$ << 8))) % 999999999;
+    }
+    return $self->{'random_number'};
+}
+
+=head2 B<[Private] langCode($language)>
+
+    Prevede jazyk enginu (CZE, EN, ...) na kod jazyka pro atribut <html lang> (cs, en, ...).
+    Poradi: conf http.lang_codes { CZE => 'cs' }, vestavena tabulka, dvoupismenny kod malymi
+    pismeny, jinak prvni dve pismena.
+
+=cut
+
+sub langCode {
+    my ($self, $language) = @_;
+
+    $language = '' unless (defined($language) and !ref($language));
+    my $map = $CONF->getValue("http", "lang_codes", undef);
+    return $map->{$language} if (ref($map) eq 'HASH' and defined($map->{$language}) and $map->{$language} =~ /\A[A-Za-z0-9-]+\z/);
+    return $LANG_CODE{uc($language)} if (exists($LANG_CODE{uc($language)}));
+    return lc($1) if ($language =~ /\A([A-Za-z]{2})/);
+    return "cs";
+}
+
+=head2 B<[Private] inlineTemplate($TEMPLATE,$text)>
+
+    Vrati prelozenou inline sablonu (Template::Document) pro text $text. Prelozene sablony se
+    drzi v cache procesu (nejvys 200 textu do 4 kB; pri zaplneni se cache vyprazdni), takze se
+    stejny text - titulek, predmet e-mailu, zprava - neparsuje pri kazdem volani. Pri chybe prekladu
+    vraci odkaz na text, at chybu standardne ohlasi process().
+
+=cut
+
+sub inlineTemplate {
+    my ($self, $TEMPLATE, $text) = @_;
+
+    my $cache = ($self->{'inline_cache'} ||= {});
+    my $key   = "$TEMPLATE\n$text";
+    return $cache->{$key} if ($cache->{$key});
+
+    my $document = eval { local $SIG{__DIE__} = 'DEFAULT'; $TEMPLATE->context->template(\$text) };
+    return \$text unless (ref($document) and UNIVERSAL::isa($document, 'Template::Document'));
+
+    if (length($text) <= 4096) {
+        %{$cache} = () if (scalar(keys %{$cache}) >= 200);
+        $cache->{$key} = $document;
+    }
+    return $document;
 }
 
 =head2 B<[Public] genTemplateObject(%opt)>
@@ -459,8 +1253,18 @@ sub genTmpl {
     Volby v %opt (evalperl, postchomp, prechomp, trim, recursion) jsou jen vychozi hodnoty -
     pokud je stejny klic nastaven v conf sekci tmpl, ma prednost konfigurace. Bez voleb
     i konfigurace plati EVAL_PERL=1, POST_CHOMP=0, PRE_CHOMP=0, TRIM=0, RECURSION=1.
-    Kompilovane sablony se ukladaji do pwe.home + tmpl.croot (COMPILE_EXT "c" pri zapnutem
-    tmpl.cache). Pri selhani konstruktoru Template metoda die.
+
+    Volba inline => 1 (pouziva genTmpl pro inline sablony): kdyz se conf tmpl.evalperl_inline lisi
+    od tmpl.evalperl, vrati zvlastni objekt s timto nastavenim EVAL_PERL a bez cache na disku;
+    jinak stejny objekt jako bez voleb.
+
+    Prelozene sablony se ukladaji do pwe.home + tmpl.croot, jen kdyz je zapnute tmpl.cache a
+    tmpl.croot je nastaveny (tmpl.cache => 0 tedy na disk nezapisuje nic). Pripona prelozeneho
+    souboru nese nastaveni objektu (.ttc<evalperl><prechomp><postchomp><trim>), aby si objekt pro
+    *.html a objekt pro *.tmpl nepodavaly sablonu prelozenou s jinym zachazenim s bilymi znaky.
+
+    Kazdy objekt ma filtry js, json, attr a niceprice a vmetodu json (viz POPIS).
+    Pri selhani konstruktoru Template metoda die.
 
     my $TEMPLATE = $WEB->genTemplateObject('postchomp' => 1, 'prechomp' => 1, 'trim' => 1);
 
@@ -469,6 +1273,21 @@ sub genTmpl {
 sub genTemplateObject {
     my ($self, %opt) = @_;
 
+    my $evalperl = $CONF->getValue("tmpl", "evalperl", (defined($opt{'evalperl'}) ? $opt{'evalperl'} : 1));
+
+    # inline sablony: zvlastni objekt jen kdyz ma mit jine EVAL_PERL nez souborove sablony
+    my $inline_only = 0;
+    if (delete $opt{'inline'}) {
+        my $inline = $CONF->getValue("tmpl", "evalperl_inline", undef);
+        if (defined($inline) and (($inline ? 1 : 0) != ($evalperl ? 1 : 0))) {
+            $opt{'inline_evalperl'} = ($inline ? 1 : 0);
+        }
+    }
+    if (exists($opt{'inline_evalperl'})) {
+        $inline_only = 1;
+        $evalperl    = $opt{'inline_evalperl'};
+    }
+
     # Objekt Template je drahy (kompiluje konfiguraci, drzi cache prelozenych sablon) - drzime jeden
     # na kazdou kombinaci voleb po celou dobu zivota procesu. Zmeny souboru sablon hlida Template sam
     # (STAT_TTL), cache prezije i flush().
@@ -476,41 +1295,40 @@ sub genTemplateObject {
     return $self->{'template_cache'}->{$cache_key} if ($self->{'template_cache'}->{$cache_key});
 
     $LOG->delay("gen_tmpl_obj");
-    my $TEMPLATE = Template->new(
+
+    my %config = (
         'INCLUDE_PATH' => [$CONF->getRoots()],    # web (pwe.home) ma prednost pred enginem (pwe.core)
-        'EVAL_PERL'  => $CONF->getValue("tmpl", "evalperl",  (defined($opt{'evalperl'})  ? $opt{'evalperl'}  : 1)),    # Povolit pouzivani perl syntaxe v sablonach
+        'EVAL_PERL'  => $evalperl,                                                                                     # Povolit pouzivani perl syntaxe v sablonach
         'POST_CHOMP' => $CONF->getValue("tmpl", "postchomp", (defined($opt{'postchomp'}) ? $opt{'postchomp'} : 0)),    # Removes whitespace before/after directives (default: 0).
         'PRE_CHOMP'  => $CONF->getValue("tmpl", "prechomp",  (defined($opt{'prechomp'})  ? $opt{'prechomp'}  : 0)),    # Removes whitespace before/after directives (default: 0).
         'TRIM'       => $CONF->getValue("tmpl", "trim",      (defined($opt{'trim'})      ? $opt{'trim'}      : 0)),    # Remove leading and trailing whitespace from template (default: 0)
         'RECURSION'  => $CONF->getValue("tmpl", "recursion", (defined($opt{'recursion'}) ? $opt{'recursion'} : 1)),    # Povolit volani recursivniho volani (includ zavola sam sebe)
-        'COMPILE_DIR' => $CONF->getValue("pwe", "home", "") . $CONF->getValue("tmpl", "croot", undef),
-        'COMPILE_EXT' => ($CONF->getValue("tmpl", "cache", undef) ? "c" : undef),
-    ) || die $Template::ERROR, "\n";
+        'FILTERS'    => {
+            'js'        => \&filterJs,
+            'json'      => \&filterJson,
+            'attr'      => \&filterAttr,
+            'niceprice' => [sub { my ($context, $round, $point) = @_; return sub { return nicePrice($_[0], $round, $point); }; }, 1],
+        },
+    );
+
+    # Cache prelozenych sablon na disku jen kdyz je zapnuta a ma kam zapisovat; pripona podle nastaveni objektu.
+    my $croot = $CONF->getValue("tmpl", "croot", undef);
+    if (!$inline_only and $CONF->getValue("tmpl", "cache", undef) and defined($croot) and length($croot)) {
+        $config{'COMPILE_DIR'} = $CONF->getValue("pwe", "home", "") . $croot;
+        $config{'COMPILE_EXT'} = ".ttc" . join('', map { int($_ || 0) } ($config{'EVAL_PERL'}, $config{'PRE_CHOMP'}, $config{'POST_CHOMP'}, $config{'TRIM'}));
+    }
+
+    my $TEMPLATE = Template->new(%config) || die $Template::ERROR, "\n";
+
+    # [% data.json %] pro hash, pole i skalar (bezpecne i uvnitr <script>)
+    foreach my $kind ('hash', 'list', 'scalar') {
+        $TEMPLATE->context->define_vmethod($kind, 'json', \&jsonEncode);
+    }
+
     $LOG->delay("gen_tmpl_obj", "Generated template object");
 
     $self->{'template_cache'}->{$cache_key} = $TEMPLATE;
-    $self->{'template_stash'}->{$cache_key} = $TEMPLATE->context->stash;    # korenovy stash - obnovuje se po kazdem renderu
     return $TEMPLATE;
-}
-
-=head2 B<[Private] resetTemplateStash($TEMPLATE)>
-
-    Po kazdem renderu vrati objektu Template jeho korenovy stash (ulozeny pri vytvoreni v genTemplateObject).
-    Template Toolkit promenne lokalizuje sam (clone/declone), ale sablona s [% PERL %] blokem muze zivy
-    stash poskodit (napr. smazat _PARENT) a pak by promenne zustavaly ve sdilenem objektu i pro dalsi
-    requesty - objekt Template je v cache procesu, takze by data pretekala mezi uzivateli (regrese 2.1.0,
-    templates/DumpData.tmpl). Tato pojistka to vylucuje bez ohledu na chovani sablon.
-
-=cut
-
-sub resetTemplateStash {
-    my ($self, $TEMPLATE) = @_;
-    foreach my $key (keys %{$self->{'template_stash'} || {}}) {
-        next unless ($self->{'template_cache'}->{$key} and $self->{'template_cache'}->{$key} == $TEMPLATE);
-        my $root = $self->{'template_stash'}->{$key};
-        $TEMPLATE->context->{'STASH'} = $root if ($root and $TEMPLATE->context->stash != $root);
-        last;
-    }
 }
 
 =head2 B<[Public] convertToRewrite($value)>
@@ -531,28 +1349,11 @@ sub convertToRewrite {
     return $value;
 }
 
-=head2 B<[Public] renderReplaceXML()>
-
-    Puvodni varianta AJAX odpovedi ve formatu XML (XML::Simple). Metoda je v soucasne dobe
-    zakomentovana a neni dostupna - AJAX odpovedi se generuji vyhradne v JSON,
-    viz renderReplaceJSON.
-
-=cut
-
-#sub renderReplaceXML {
-#    my $self = shift;
-#    $LOG->delay("xmlout");
-#    my $ajax = $self->getValue("ajax",{});
-#    my $xml = XMLout($self->getValue($ajax->{'REPLACE_XML}), NoAttr => 1, RootName => 'root', XMLDecl => "<?xml version='1.0' encoding='UTF-8' ?>");
-#    $LOG->delay("xmlout","Revert hash to xml (ajax)");
-#    return $xml;
-#}
-
 =head2 B<[Public] renderReplaceJSON()>
 
     Metoda vraci obsah AJAX bufferu (naplneneho pres setAjax) jako JSON retezec ve tvaru
     {"REPLACE":[{"ID":"id_elementu","HTML":"obsah"},...]}, ktery zpracovava pwe.js.
-    Vola ji printAjaxLayout.
+    Prazdny buffer dava {"REPLACE":[]}. Vola ji printAjaxLayout.
 
 =cut
 
@@ -560,9 +1361,7 @@ sub renderReplaceJSON {
     my $self = shift;
     $LOG->delay("jsonout");
     my $ajax = $self->getValue("ajax", {});
-    my $json = to_json($ajax->{"REPLACE_JSON"}, {'utf8' => 0, 'pretty' => 0});
-
-    #my $json = JSON->new->utf8(0)->pretty(0)->encode($ajax->{"REPLACE_JSON"});
+    my $json = to_json(($ajax->{"REPLACE_JSON"} || {'REPLACE' => []}), {'utf8' => 0, 'pretty' => 0});
     $LOG->delay("jsonout", "Revert hash to json (ajax)");
 
     return $json;
@@ -581,8 +1380,6 @@ sub renderReplaceJSON {
 
 sub setAjax {
     my ($self, $key, $value) = @_;
-
-    #push(@{$self->{'ajax'}->{'REPLACE_XML'}->{'REPLACE'}},{ 'ID' => $key, 'HTML' => $value });
     push(@{$self->{'ajax'}->{'REPLACE_JSON'}->{'REPLACE'}}, {'ID' => $key, 'HTML' => $value});
 }
 
@@ -593,6 +1390,9 @@ sub setAjax {
     pri nejblizsim vykresleni layoutu (printHtmlLayout / printAjaxLayout) a pak se smaze -
     prezije tedy i presmerovani.
 
+    Zprava je HTML: hodnoty od uzivatele do ni patri jen jako promenne sablony vypsane pres
+    filtr html, nikdy spojene do prvniho argumentu.
+
     $WEB->setMessenger("Pages/mojeStranka/msg.html", msg_error => $error);
 
 =cut
@@ -601,6 +1401,18 @@ sub setMessenger {
     my ($self, $msg, %tmpl) = @_;
     my $messenger = $self->genTmpl($msg, %tmpl);
     $USER->setMessenger($messenger);
+}
+
+=head2 B<[Public] getMessenger()>
+
+    Vraci zpravu (messenger) k zobrazeni a smaze ji; bez zpravy vraci undef. Deleguje na
+    $USER->getMessenger() - vzhledy webu bez databaze na tuto metodu deleguji.
+
+=cut
+
+sub getMessenger {
+    my $self = shift;
+    return $USER->getMessenger();
 }
 
 =head2 B<[Public] setIDP($idp)>
@@ -632,7 +1444,7 @@ sub getIDP {
 
     Metoda vraci hashref vsech vstupnich parametru requestu ve tvaru { nazev => prvni_hodnota }
     (z vicehodnotovych parametru se bere jen prvni hodnota). V sablonach je dostupny jako
-    promenna parameters.
+    promenna parameters. Hodnoty jsou surova data od klienta - pri vypisu je filtruj (| html).
 
 =cut
 
@@ -659,14 +1471,246 @@ sub existMessenger {
 
 =head2 B<[Public] flush()>
 
-    Konec requestu: vynuluje buffer AJAX odpovedi a id stranky (idp). Vola pwe.fcgi.
+    Konec requestu: vynuluje buffer AJAX odpovedi, id stranky (idp), metadata stranky (setMeta),
+    nahodne cislo requestu, priznak rozepsane odpovedi (isOutputStarted) a vypnuti session cookie
+    (setSessionCookie). Vola pwe.fcgi.
 
 =cut
 
 sub flush {
     my $self = shift;
-    $self->{'ajax'} = {};
-    $self->{'idp'}  = undef;
+    $self->{'ajax'}          = {};
+    $self->{'meta'}          = {};
+    $self->{'idp'}           = undef;
+    $self->{'random_number'} = undef;
+    $self->{'output'}        = 0;
+    $self->{'cookie_off'}    = 0;
+}
+
+#################################
+### pomocne funkce (ne metody) ###
+#################################
+
+=head2 B<[Private] headerValue($value)>
+
+    Hodnota bezpecna pro radek HTTP hlavicky: orizne se na prvnim ridicim znaku (CR, LF, NUL, ...).
+    Oriznuti (ne vypusteni znaku) zajisti, ze z "302\nLocation: x" zbyde "302". undef dava "".
+
+=cut
+
+sub headerValue {
+    my ($value) = @_;
+    return '' unless (defined($value) and !ref($value));
+    $value =~ s/[\x00-\x1f\x7f].*\z//s;
+    return $value;
+}
+
+=head2 B<[Private] mimeToken($value,$default)>
+
+    Cast typu obsahu (image/<x>, font/<x>) jen ze znaku A-Z a-z 0-9 . + -; prazdna hodnota = $default.
+
+=cut
+
+sub mimeToken {
+    my ($value, $default) = @_;
+    $value = headerValue($value);
+    $value =~ s/[^A-Za-z0-9.+-]//g;
+    return (length($value) ? $value : $default);
+}
+
+=head2 B<[Private] contentDisposition($filename)>
+
+    Hodnota hlavicky Content-disposition pro prilohu. Jednoduche jmeno (A-Z a-z 0-9 . _ -) se pise
+    primo, jine v uvozovkach s ASCII nahradou a navic jako filename*=UTF-8''... (RFC 6266), takze
+    mezera, strednik ani uvozovka hlavicku nerozbiji a diakritika se zachova.
+
+=cut
+
+sub contentDisposition {
+    my ($name) = @_;
+
+    $name = headerValue($name);
+    utf8::encode($name) if (utf8::is_utf8($name));
+    $name = 'download' unless (length($name));
+    return "attachment; filename=$name" if ($name =~ /\A[A-Za-z0-9._-]+\z/);
+
+    (my $ascii = $name) =~ s/[\xc0-\xff][\x80-\xbf]*|[\x80-\xbf]/_/g;
+    $ascii =~ s/[^\x20-\x7e]|["\\;%]/_/g;
+    return "attachment; filename=\"$ascii\"; filename*=UTF-8''" . uriEscape($name);
+}
+
+=head2 B<[Private] httpDate($epoch,$separator)>
+
+    Datum pro HTTP hlavicky v GMT: "Wed, 09 Feb 1994 08:23:32 GMT"; se separatorem '-' tvar pro
+    expiraci cookie "Wed, 09-Feb-1994 08:23:32 GMT". Nazvy dnu a mesicu jsou pevne anglicke
+    (nezavisi na locale procesu).
+
+=cut
+
+sub httpDate {
+    my ($epoch, $separator) = @_;
+    $separator = ' ' unless (defined($separator));
+    my @t = gmtime($epoch);
+    return sprintf('%s, %02d%s%s%s%04d %02d:%02d:%02d GMT', $DAY_NAME[$t[6]], $t[3], $separator, $MONTH_NAME[$t[4]], $separator, $t[5] + 1900, $t[2], $t[1], $t[0]);
+}
+
+=head2 B<[Private] uriEscape($value)>
+
+    Percent-encoding hodnoty pro URL: vse krome A-Z a-z 0-9 - _ . ~ se zakoduje jako %XX (UTF-8).
+
+=cut
+
+sub uriEscape {
+    my ($value) = @_;
+    return '' unless (defined($value));
+    $value = "$value";
+    utf8::encode($value) if (utf8::is_utf8($value));
+    $value =~ s/([^A-Za-z0-9\-_.~])/sprintf('%%%02X', ord($1))/ge;
+    return $value;
+}
+
+=head2 B<[Private] uriSafe($uri)>
+
+    Zakoduje (%XX) v adrese od klienta znaky, ktere se v platnem URI nemohou vyskytovat doslovne
+    a ktere by pri vypisu do HTML skodily: < > " ' ` \ mezera a ridici znaky. Platna adresa se nemeni.
+
+=cut
+
+sub uriSafe {
+    my ($uri) = @_;
+    return '' unless (defined($uri) and !ref($uri));
+    $uri =~ s/([\x00-\x20"'<>\\`\x7f])/sprintf('%%%02X', ord($1))/ge;
+    return $uri;
+}
+
+=head2 B<[Private] urlArgs(@args)>
+
+    Sjednoti argumenty url()/absUrl(): seznam klic => hodnota a pripadny posledni hashref
+    (pojmenovane parametry z Template Toolkitu: [% pwe.url(page='x') %]) do jednoho seznamu.
+
+=cut
+
+sub urlArgs {
+    my (@args) = @_;
+    my $named = ((@args and ref($args[-1]) eq 'HASH') ? pop(@args) : {});
+    pop(@args) if (@args % 2);
+    return (@args, %{$named});
+}
+
+=head2 B<[Private] prettyHtml($output,$separator)>
+
+    Zjednoduseni bilych znaku pri pwe.prettyhtml: odstrani konec radku za znackou a bile znaky mezi
+    znackami nahradi $separator. Obsah elementu pre, textarea, script a style se nemeni.
+
+=cut
+
+sub prettyHtml {
+    my ($output, $separator) = @_;
+
+    my @part = split(m{(<(?:pre|textarea|script|style)\b.*?</(?:pre|textarea|script|style)\s*>)}is, $output);
+    for (my $i = 0; $i < @part; $i += 2) {
+        $part[$i] =~ s/\>\n/>/g;
+        $part[$i] =~ s/\>\s+\</>$separator</g;
+    }
+    return join('', @part);
+}
+
+=head2 B<[Private] filterJs($text)>
+
+    Filtr sablon js: text bezpecny uvnitr retezce JavaScriptu v apostrofech, uvozovkach i zpetnych
+    apostrofech. Zaklad je Libs::Validate::escape_js (zpetne lomitko se zdvoji; apostrof, uvozovka,
+    < > & = a ridici znaky se zapisi jako \uXXXX, oddelovace radku U+2028/U+2029 take), filtr navic
+    zapise zpetny apostrof jako \u0060 a "${" jako \u0024{. Vysledek neobsahuje zadny znak
+    s vyznamem v HTML, takze je bezpecny i v atributu (onclick) a ve <script>.
+
+    <script>var nazev = '[% nazev | js %]';</script>
+
+=cut
+
+sub filterJs {
+    my ($text) = @_;
+    return '' unless (defined($text));
+    $text = $VALIDATE->escape_js($text);
+    $text =~ s/`/\\u0060/g;
+    $text =~ s/\$\{/\\u0024{/g;
+    return $text;
+}
+
+=head2 B<[Private] filterJson($text)>
+
+    Filtr sablon json: z textu udela JSON retezec vcetne uvozovek, bezpecny uvnitr <script>
+    (znaky < > & jsou zapsane jako \u003c \u003e \u0026). Pro struktury je vmetoda json:
+    [% data.json %].
+
+    <script>var cfg = { nazev: [% nazev | json %], polozky: [% polozky.json %] };</script>
+
+=cut
+
+sub filterJson {
+    my ($text) = @_;
+    return jsonEncode(defined($text) ? "$text" : '');
+}
+
+=head2 B<[Private] jsonEncode($data)>
+
+    Prevede hodnotu (skalar, pole, hash) na JSON bezpecny uvnitr <script>: klice v abecednim
+    poradi, znaky < > & a oddelovace radku U+2028/U+2029 jako \uXXXX. Objekt da null.
+    Do HTML atributu patri vysledek jeste pres filtr html.
+
+=cut
+
+sub jsonEncode {
+    my ($data) = @_;
+    my $json = eval { local $SIG{__DIE__} = 'DEFAULT'; $JSON_ENCODER->encode($data) };
+    return 'null' unless (defined($json));
+    $json =~ s/</\\u003c/g;
+    $json =~ s/>/\\u003e/g;
+    $json =~ s/&/\\u0026/g;
+    $json =~ s/(?:\xe2\x80\xa8|\x{2028})/\\u2028/g;
+    $json =~ s/(?:\xe2\x80\xa9|\x{2029})/\\u2029/g;
+    return $json;
+}
+
+=head2 B<[Private] filterAttr($text)>
+
+    Filtr sablon attr: hodnota HTML atributu - & < > " ' (Libs::Validate::escape_html) a navic `
+    jako entity. Na rozdil od filtru html nevznikne novy atribut ze zpetneho apostrofu u atributu
+    bez uvozovek.
+
+    <input value="[% hodnota | attr %]">
+
+=cut
+
+sub filterAttr {
+    my ($text) = @_;
+    return '' unless (defined($text));
+    $text = $VALIDATE->escape_html($text);
+    $text =~ s/`/&#96;/g;
+    return $text;
+}
+
+=head2 B<[Private] nicePrice($price,$round,$point)>
+
+    Filtr sablon niceprice (pouziva templates/niceprice.tmpl): zaokrouhli cenu na $round desetinnych
+    mist (vychozi 0, nejvys 10), tisice oddeli $point (vychozi mezera; cislice se jako oddelovac
+    nepouzije) a pri $round = 0 pripoji ",-".
+
+    [% cena | niceprice(2) %]   ->  1 234.50
+
+=cut
+
+sub nicePrice {
+    my ($price, $round, $point) = @_;
+
+    $round = ((defined($round) and $round =~ /\A[0-9]{1,2}\z/) ? ($round > 10 ? 10 : $round + 0) : 0);
+    $point = ' ' unless (defined($point) and length($point) and $point !~ /[0-9]/);
+    $price = '' unless (defined($price));
+    $price =~ s/\s+//g;
+    $price = 0 unless ($price =~ /\A-?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][-+]?[0-9]{1,3})?\z/);
+
+    my $rounded = sprintf("%." . $round . "f", $price);
+    1 while ($rounded =~ s/^(-?\d+)(\d\d\d)/$1$point$2/);
+    return $rounded . ($round == 0 ? ',-' : '');
 }
 
 =head2 B<[Private] KOMODO()>
@@ -681,12 +1725,12 @@ sub KOMODO {
     return;
     require Libs::Config;
     require Libs::Log;
-    require Libs::DBI;
+    require Libs::MyDBI;
     require Libs::User;
     require Libs::Validate;
     $LOG      = new Libs::Log;
     $CONF     = new Libs::Config;
-    $DBI      = new Libs::DBI;
+    $DBI      = new Libs::MyDBI;
     $USER     = new Libs::User;
     $VALIDATE = new Libs::Validate;
 }

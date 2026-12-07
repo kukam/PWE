@@ -35,7 +35,7 @@ is($V->is_zipcode(0, '12345'), 1, 'is_zipcode 5 cislic');
 ok(!defined($V->is_zipcode(0, '1234')), 'is_zipcode 4 cislice');
 ok(!defined($V->is_zipcode(0, '1234a')), 'is_zipcode pismeno');
 is($V->is_zipcode(1, ''), 1, 'is_zipcode null povolen a prazdna hodnota');
-is($V->escape_jsinjection('<b>&"x"</b>'), '&lt;b&gt;&amp;"x"&lt;/b&gt;', 'escape_jsinjection');
+is($V->escape_jsinjection('<b>&"x"</b>'), '&lt;b&gt;&amp;&quot;x&quot;&lt;/b&gt;', 'escape_jsinjection (vcetne uvozovek)');
 is($V->validate_decimal_vat('1.21'), 1, 'validate_decimal_vat 1.21 (conf access_vat 21)');
 ok(!defined($V->validate_decimal_vat('1.33')), 'validate_decimal_vat 1.33');
 

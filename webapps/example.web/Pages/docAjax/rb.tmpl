@@ -1,0 +1,29 @@
+[% # RESOURCE BUNDLE (CZE) - dokumentace: AJAX %]
+
+[% SET rb.h1 = "AJAX" %]
+[% SET rb.intro = "Knihovna <code>assets/javascript/pwe.js</code> z enginu umí tři věci: odkaz, který přepíše části stránky podle JSON odpovědi, odkaz, který vloží HTML fragment do elementu, a formulář odeslaný bez načtení stránky. Ke každému requestu přidá parametr <code>ajax_request=1</code> a hlavičku <code>X-CSRF-Token</code> s tokenem z hlavičky dokumentu." %]
+
+[% SET rb.clock_title = "Odkaz s JSON odpovědí: printAjaxLayout" %]
+[% SET rb.clock_text = "Šablona <code>templates/href.tmpl</code> s <code>ajaxjson=&quot;1&quot;</code> udělá z odkazu AJAX volání (<code>replaceHTML</code>). Akce odpoví hlavičkou typu <code>ajax</code> a metodou <code>printAjaxLayout</code>: pro každé id z <code>ajax_id</code> vyrenderuje šablonu a <code>pwe.js</code> jí nahradí obsah elementu. Stejnou šablonu používá i první vykreslení stránky." %]
+[% SET rb.clock_button = "Zjistit čas serveru" %]
+[% SET rb.clock_requests = "requestů obsloužených tímto procesem enginu:" %]
+
+[% SET rb.fragment_title = "Odkaz s HTML odpovědí" %]
+[% SET rb.fragment_text = "S <code>ajaxhtml=&quot;1&quot;</code> volá odkaz <code>replaceHTMLSimple</code>: akce vytiskne obyčejné HTML (vyrenderovanou šablonu) a <code>pwe.js</code> ho vloží do elementu z parametru <code>dst</code>. Parametr <code>dst</code> je výraz JavaScriptu &ndash; píše ho autor šablony, nikdy to nesmí být hodnota od uživatele." %]
+[% SET rb.fragment_button = "Načíst fragment" %]
+[% SET rb.fragment_empty = "Sem se vloží odpověď." %]
+
+[% SET rb.echo_title = "Formulář odeslaný AJAXem" %]
+[% SET rb.echo_text = "<code>AjaxFormAppender</code> přepne formulář na odesílání AJAXem. Formulář zůstává běžným formulářem s metodou POST, tokenem proti CSRF a skrytými poli <code>page</code> a <code>func</code>, takže funguje i bez JavaScriptu. Chybu validace vrací metoda <code>error</code> kódem 400 a <code>pwe.js</code> zprávu z odpovědi zobrazí nad stránkou. Zkus odeslat prázdné pole nebo <code>&lt;b&gt;text&lt;/b&gt;</code>." %]
+[% SET rb.echo_label = "Text" %]
+[% SET rb.echo_submit = "Odeslat AJAXem" %]
+[% SET rb.echo_result = "Server přijal:" %]
+[% SET rb.echo_bytes = "bajtů" %]
+[% SET rb.echo_empty = "Zatím nic neodesláno." %]
+
+[% SET rb.msg.ok_echo = "Formulář byl zpracován." %]
+[% SET rb.msg.error_exist__text = "Vyplň text." %]
+[% SET rb.msg.error_text = "Text smí mít 1 až 80 bajtů a nesmí obsahovat řídicí znaky." %]
+
+[% # POZOR: soubor rb*.tmpl musi koncit prazdnym radkem (bug parseru) %]
+

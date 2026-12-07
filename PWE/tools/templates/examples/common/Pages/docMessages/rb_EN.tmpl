@@ -1,0 +1,31 @@
+[% # RESOURCE BUNDLE (EN) - documentation: user messages %]
+
+[% SET rb.h1 = "User messages" %]
+[% SET rb.intro = "A message (messenger) is a piece of HTML stored with the user's session. It is shown at the next rendering of a page in the <code>#messenger</code> element of the layout and then deleted &ndash; so it survives the redirect after a form is sent." %]
+
+[% SET rb.keys_title = "setMessenger with text keys" %]
+[% SET rb.keys_text = "<code>setMessenger(template, variables)</code> renders the template and stores the result. The page template <code>msg.html</code> only includes the engine's <code>templates/messenger.html</code>: for the key arrays <code>msg_allright</code> and <code>msg_error</code> it prints the texts <code>rb.msg.&lt;key&gt;</code>. The message titles (<code>rb.messanger_allright_title</code>, <code>rb.messanger_error_title</code>) are in the site texts, <code>Sites/Default/rb.tmpl</code>. Storing a message is a write to the session, so the actions accept POST only." %]
+[% SET rb.keys_ok = "Success message" %]
+[% SET rb.keys_fail = "Error message" %]
+
+[% SET rb.note_title = "A message with a user value" %]
+[% SET rb.note_text = "A message is HTML. A value from the request or the database belongs in it only as a template variable printed through <code>| html</code> &ndash; never concatenated into the first argument of <code>setMessenger</code>, because that argument is processed as a template. Try sending <code>&lt;script&gt;alert(1)&lt;/script&gt;</code>." %]
+[% SET rb.note_label = "Note" %]
+[% SET rb.note_submit = "Save the note" %]
+[% SET rb.note_saved = "Note received:" %]
+
+[% SET rb.quiet_title = "A message in an AJAX response" %]
+[% SET rb.quiet_text = "<code>printAjaxLayout</code> adds the stored message to the response by itself and <code>pwe.js</code> puts it into <code>#messenger</code> and scrolls to it. The <code>disable_scrolltomessenger</code> variable turns the scrolling off &ndash; useful for an action at the bottom of a long page." %]
+[% SET rb.quiet_submit = "Message without scrolling" %]
+
+[% # doc:begin texts %]
+[% SET rb.msg.ok_saved = "Saved (the example saved nothing)." %]
+[% SET rb.msg.ok_quiet = "Done &ndash; the page stayed where it was." %]
+[% SET rb.msg.error_first = "First error: every key has its own text." %]
+[% SET rb.msg.error_second = "Second error: a message can carry several." %]
+[% # doc:end texts %]
+[% SET rb.msg.error_exist__note = "Fill in the note." %]
+[% SET rb.msg.error_note = "The note may have 1 to 80 bytes and must not contain control characters." %]
+
+[% # POZOR: soubor rb*.tmpl musi koncit prazdnym radkem (bug parseru) %]
+

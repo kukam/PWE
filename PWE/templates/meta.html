@@ -1,0 +1,18 @@
+[%# Metadata stranky do <head> (INCLUDE templates/meta.html). Hodnoty z $WEB->setMeta(...), vychozi z conf http. %]
+[% IF meta.description OR conf_description %]<meta name="description" content="[% meta.description || conf_description | html %]">
+[% END %]
+[% IF meta.keywords OR conf_keywords %]<meta name="keywords" content="[% meta.keywords || conf_keywords | html %]">
+[% END %]
+[% IF meta.robots %]<meta name="robots" content="[% meta.robots | html %]">
+[% END %]
+[% IF meta.canonical %]<link rel="canonical" href="[% meta.canonical | html %]">
+[% END %]
+[% IF meta.og %]
+[% IF meta.title AND NOT meta.og.title %]<meta property="og:title" content="[% meta.title | html %]">
+[% END %]
+[% IF meta.description AND NOT meta.og.description %]<meta property="og:description" content="[% meta.description | html %]">
+[% END %]
+[% FOREACH meta_key IN meta.og.keys.sort %]<meta property="og:[% meta_key | html %]" content="[% meta.og.$meta_key | html %]">
+[% END %]
+[% END %]
+[% IF csrf_token %]<meta name="csrf-token" content="[% csrf_token | html %]">[% END %]

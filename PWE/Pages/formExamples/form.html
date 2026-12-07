@@ -1,6 +1,7 @@
-<form [% IF formid %]id="[% formid %]" [% END %]action="[% script_name %]?page=[% script_page %]&func=form" method="[% method %]" [% IF enctype %]enctype="[% enctype %]"[% END %]>
-   <input type="hidden" name="page" value="[% script_page %]" />
+<form [% IF formid %]id="[% formid | html %]" [% END %]action="[% script_name | html %]?page=[% script_page | uri | html %]&amp;func=form" method="[% method | html %]" [% IF enctype %]enctype="[% enctype | html %]"[% END %]>
+   <input type="hidden" name="page" value="[% script_page | html %]" />
    <input type="hidden" name="func" value="form" />
+   [% IF method != "GET" %][% INCLUDE templates/csrf.html %][% END %]
   <div class="row mb-3">
     <label for="[% formid %]_email" class="col-sm-2 col-form-label">Email</label>
     <div class="col-sm-10">
@@ -29,13 +30,14 @@
   <div class="row mb-3">
     <label for="[% formid %]_file" class="col-sm-2 col-form-label">Upload</label>
     <div class="col-sm-10">
-      <input type="file" class="form-control" id="[% formid %]_file" name="file_single" />
+      <input type="file" class="form-control" id="[% formid %]_file" name="file_single" accept=".jpg,.jpeg,.png,.gif,.webp,.pdf,.txt,.csv" />
     </div>
   </div>
   <div class="row mb-3">
     <label for="[% formid %]_files" class="col-sm-2 col-form-label">Multi upload</label>
     <div class="col-sm-10">
-      <input type="file" class="form-control" id="[% formid %]_files" name="file_multiple" multiple />
+      <input type="file" class="form-control" id="[% formid %]_files" name="file_multiple" accept=".jpg,.jpeg,.png,.gif,.webp,.pdf,.txt,.csv" multiple />
+      <div class="form-text">[% rb.form_upload_hint %]</div>
     </div>
   </div>
   [% END %]
@@ -49,8 +51,8 @@
   </div>
   <div class="row">
     <div class="offset-sm-2 col-sm-10">
-      <input type="submit" class="btn btn-primary" name="button1" value="[% rb.form_button %]1" />
-      <input type="submit" class="btn btn-outline-secondary" name="button2" value="[% rb.form_button %]2" />
+      <input type="submit" class="btn btn-primary" name="button1" value="[% rb.form_button %] 1" />
+      <input type="submit" class="btn btn-outline-secondary" name="button2" value="[% rb.form_button %] 2" />
     </div>
   </div>
 </form>

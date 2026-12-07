@@ -1,9 +1,37 @@
 [% # RESOURCE BUNDLE %]
 
+[% # Message title by page id (e<code>, estatus = any other code, cgi_error) %]
+[% SET rb.e400.messanger_error_title = "Error 400" %]
+[% SET rb.e401.messanger_error_title = "Error 401" %]
+[% SET rb.e403.messanger_error_title = "Error 403" %]
 [% SET rb.e404.messanger_error_title = "Error 404" %]
-[% SET rb.msg.error_page_not_found = "Page not found: $request_uri" %]
-
+[% SET rb.e405.messanger_error_title = "Error 405" %]
+[% SET rb.e429.messanger_error_title = "Error 429" %]
 [% SET rb.e500.messanger_error_title = "Internal Error 500" %]
-[% SET rb.msg.error_hups = "Something is Wrong...." %]
+[% SET rb.e503.messanger_error_title = "Error 503" %]
+[% SET rb.estatus.messanger_error_title = "Error $status" %]
+[% SET rb.cgi_error.messanger_error_title = "CGI Error: $status" %]
+
+[% # The request address is escaped before it goes into the text (message texts are printed as HTML) %]
+[% request_uri_html = BLOCK %][% request_uri | html %][% END %]
+
+[% SET rb.msg.error_400 = "The request has a wrong or missing parameter." %]
+[% SET rb.msg.error_401 = "Access denied. Please sign in to see this page." %]
+[% SET rb.msg.error_403 = "You are not allowed to access this page." %]
+[% SET rb.msg.error_404 = "Page not found: $request_uri_html" %]
+[% SET rb.msg.error_405 = "This request method is not allowed for the page." %]
+[% SET rb.msg.error_429 = "Too many requests. Please try again in a moment." %]
+[% SET rb.msg.error_500 = "Something is Wrong...." %]
+[% SET rb.msg.error_503 = "The service is temporarily unavailable. Please try again later." %]
+[% SET rb.msg.error_status = "The request ended with error ${status}." %]
+[% SET rb.msg.error_csrf = "The form has expired or the request did not come from this site. Reload the page and try again." %]
+
+[% # Original keys of the e400, e401, e404, e500 and cgi_error functions (cgi_error arrives escaped) %]
+[% SET rb.msg.error_bad_parameter = rb.msg.error_400 %]
+[% SET rb.msg.error_access_denied = rb.msg.error_401 %]
+[% SET rb.msg.error_page_not_found = rb.msg.error_404 %]
+[% SET rb.msg.error_hups = rb.msg.error_500 %]
+[% SET rb.msg.error_cgi_error = "CGI Error: $cgi_error" %]
 
 [% # POZOR soubor rb.tmpl musi koncit prazdnym radkem !!! (bug) %]
+

@@ -171,42 +171,43 @@ sub findSites {
 =head2 B<[Private] loadSite($site)>
 
     Nacte modul Sites::<site>::<site>, zavola konstruktor se singletony enginu a ulozi seznam
-    verejnych metod. Pri chybe vzhled odregistruje a vrati 0, jinak 1.
+    verejnych metod. Pri chybe vzhled odregistruje a vrati 0, jinak 1. Nazev musi byt platny
+    nazev balicku; modul se nacita pres require souboru a konstruktor se vola jako metoda tridy
+    (nazev adresare se nevyhodnocuje jako kod).
 
 =cut
 
 sub loadSite {
     my ($self, $site) = @_;
 
-    eval "local \$SIG{__DIE__} = 'DEFAULT'; require Sites::${site}::${site};";
+    unless (defined($site) and !ref($site) and $site =~ /\A[A-Za-z_][A-Za-z0-9_]*\z/) {
+        $LOG->error("loading site: invalid site name (must be a package name) [ SKIPPED ]");
+        return 0;
+    }
 
-    if ($@) {
+    my $class = "Sites::${site}::${site}";
+
+    unless (eval { local $SIG{__DIE__} = 'DEFAULT'; require "Sites/$site/$site.pm"; 1 }) {
         chomp($@);
         $LOG->error("$@");
         $LOG->error("loading site: failed to load $site");
         return 0;
     }
 
-    # BEZ TOHOTO SE NEDAJI PREDAT GLOBALNI PROMENE
-    my $log      = $LOG;
-    my $dbi      = $DBI;
-    my $web      = $WEB;
-    my $user     = $USER;
-    my $conf     = $CONF;
-    my $validate = $VALIDATE;
-    my $entities = $ENTITIES;
+    my $object = eval { local $SIG{__DIE__} = 'DEFAULT'; $class->new($CONF, $LOG, $VALIDATE, $DBI, $ENTITIES, $USER, $WEB); };
+    my $error  = $@;
+    $self->{'sites'}->{$site} = $object if (!$error and ref($object));
 
-    eval "local \$SIG{__DIE__} = 'DEFAULT'; \$self->{'sites'}->{\$site} = new Sites::${site}::${site}(\$conf,\$log,\$validate,\$dbi,\$entities,\$user,\$web);";
-    if ($@ or !$self->isExistSite($site)) {
-        chomp($@);
-        $LOG->error("$@");
+    if ($error or !$self->isExistSite($site)) {
+        chomp($error);
+        $LOG->error("$error");
         $LOG->error("loading site: failed construction of $site [ FAILED ]");
         $self->unloadSite($site);
         return 0;
     }
 
     # SET METHOD LIST
-    foreach my $method (@{Class::Inspector->methods("Sites::$site\:\:$site", 'full', 'public')}) {
+    foreach my $method (@{Class::Inspector->methods($class, 'full', 'public') || []}) {
         $method =~ s/.*\:\://;
         $self->{'methods'}->{$site}->{$method} = 1;
     }
@@ -233,7 +234,7 @@ sub registerService {
                 my $SERVICE = $SERVICES->getServiceObject($1);
                 $self->callSiteMethod($site, "Service_$1", $SERVICE);
             } else {
-                $LOG->error("Registred service object $1 not exist!");
+                $LOG->error("Site $site: registred service object $1 not exist!");
                 $self->unloadSite($site);
                 return 0;
             }
@@ -287,8 +288,9 @@ sub autostart {
 =head2 B<[Private] callSiteMethod($site,$method,$value)>
 
     Bezpecne (eval) zavola metodu vzhledu s jednim argumentem. Vraci (1,$navrat) pri uspechu,
-    (0,undef) pokud vzhled/metoda neexistuje, (2,undef) pri padu - vzhled se pak odregistruje,
-    posle se e-mail report a vzhled se znovu nacte.
+    (0,undef) pokud vzhled/metoda neexistuje, (2,undef) pri padu - chyba se zaloguje a posle
+    se e-mail report. Vzhled po padu zustava v registru jako TATAZ instance: stranky ji dostaly
+    pri startu pres Site_<X> a drzi ji v $WEB, nova instance by k nim nedosla.
 
 =cut
 
@@ -308,10 +310,8 @@ sub callSiteMethod {
         chomp($@);
         my $error = $@;
         $LOG->error($error);
-        $LOG->error("Loading site: $site [ CRASHED ]");
-        $self->unloadSite($site);
+        $LOG->error("SITE : $site METHOD: $method [ CRASHED ]");
         $LOG->sendErrorReport("SITE", $site, $method, $error);
-        $self->loadSite($site);
         return (2, undef);
     }
 
@@ -320,14 +320,13 @@ sub callSiteMethod {
 
 =head2 B<[Private] unloadSite($site)>
 
-    Odregistruje vzhled (smaze objekt a seznam metod).
+    Odregistruje vzhled (smaze objekt a seznam metod). Pouziva se jen pri startu (vzhled,
+    ktery se nenacetl nebo mu chybi zavislost).
 
 =cut
 
 sub unloadSite {
     my ($self, $site) = @_;
-
-    eval "no Sites::${site}::${site};";
 
     delete $self->{'sites'}->{$site};
     delete $self->{'methods'}->{$site};
@@ -359,7 +358,8 @@ sub getSiteObject {
     if ($self->isExistSite($site)) {
         return $self->{'sites'}->{$site};
     } else {
-        $LOG->error("Unknown site $site !");
+        $LOG->error("Unknown site " . (defined($site) ? $site : '(undef)') . " !");
+        return undef;
     }
 }
 
@@ -401,7 +401,7 @@ sub KOMODO {
     return;
     require Libs::Config;
     require Libs::Log;
-    require Libs::DBI;
+    require Libs::MyDBI;
     require Libs::User;
     require Libs::Web;
     require Libs::Validate;
@@ -409,7 +409,7 @@ sub KOMODO {
     require Libs::Services;
     $LOG      = new Libs::Log;
     $CONF     = new Libs::Config;
-    $DBI      = new Libs::DBI;
+    $DBI      = new Libs::MyDBI;
     $USER     = new Libs::User;
     $WEB      = new Libs::Web;
     $SERVICES = new Libs::Services;

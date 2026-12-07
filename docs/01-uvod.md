@@ -87,6 +87,9 @@ Podrobně [17 — Běh procesu enginu](17-nasazeni.md#běh-procesu-enginu).
 ### Jeden request
 
 1. `$DBI->testConnection()` — ping DB spojení (nejvýše jednou za `pwe.db_ping_interval` s).
+   Request dostane **id** (z hlavičky `X-Request-Id`, jinak náhodné), které je v každém řádku logu.
+   Metoda mimo `http.allowed_methods` končí hned kódem 405, `HEAD` se zpracuje jako `GET` bez těla,
+   `OPTIONS` vrací 204; adresa `pwe.health_path` (`/healthz`) odpoví `200 ok` bez session.
 2. Z parametrů se přečte `page`, `func` (výchozí `pwe.default_page`/`default_func`) a session
    cookie (`http.cookie_name`).
 3. `$USER->newRequest(...)` — ověří/založí session ID, nastaví skupinu `guest`, načte opts.
@@ -96,10 +99,13 @@ Podrobně [17 — Běh procesu enginu](17-nasazeni.md#běh-procesu-enginu).
 6. Routing podle `SCRIPT_FILENAME`: běžný request → `$PAGES->callPageFunc($page,$func)`;
    existující soubor pod `pwe.assets_dir` → `systemPage/file`; adresář → `systemPage/folder`;
    `..` v cestě → 401; chyba CGI (velký upload) → `errorPage/cgi_error`.
-7. `callPageFunc`: stránka a akce existují? → práva (`access`/skupiny) → deklarativní validace →
-   akce (nebo chybová metoda). Návratový kód `404/401/400/500` → `errorPage`; jinak 200.
+7. `callPageFunc`: stránka a akce existují? → metoda HTTP (atribut `method`, jinak 405) → práva
+   (`access`/skupiny; 401 pro nepřihlášeného, 403 pro přihlášeného) → token proti CSRF
+   (`http.csrf_check`, 403) → deklarativní validace → akce (nebo chybová metoda). Číselný návratový
+   kód 400–599 → `errorPage`; jinak 200 ([04 — Pořadí kontrol](04-stranky.md#pořadí-kontrol-před-akcí)).
 8. `$SITES->flush()`, `$SERVICES->flush()`, `$WEB->flush()`, `$USER->flush()` — úklid, uložení
-   opts / DB session.
+   opts / DB session; pak `$DBI->endRequest()` — transakce, kterou akce nepotvrdila (`commit`), se
+   zahodí.
 9. Do logu se zapíše řádek `Page printed : PID:… page:… func:… result:…`.
 
 > Důsledek FastCGI: proměnné `my` na úrovni modulu **přežívají mezi requesty**. Stav patřící
@@ -127,15 +133,15 @@ Z enginu se nenačítá všechno automaticky. Web v `conf/web.conf` vyjmenuje, c
 
 ```perl
 pwe => {
-    require_core  => ">=2.2",                                        # minimální verze enginu (PWE/VERSION)
-    core_pages    => ["css", "errorPage", "systemPage", "pweCreator"],
+    require_core  => ">=3.0",                                        # minimální verze enginu (PWE/VERSION)
+    core_pages    => ["css", "errorPage", "systemPage"],
     core_sites    => [],                                             # web má vlastní Sites/Default
     core_services => ["DBTable", "Session"],
-    core_entities => ["DBTable", "Session"],
+    core_entities => ["Session"],                                    # služba DBTable entitu nemá (nic neukládá)
 },
 ```
 
-Když klíč chybí, platí výchozí hodnoty (`core_pages` = css, errorPage, systemPage, pweCreator;
+Když klíč chybí, platí výchozí hodnoty (`core_pages` = css, errorPage, systemPage;
 `core_sites` = Default; služby a entity žádné). Hodnota `"*"` znamená „vše z enginu“.
 Bez `PWE_CONF_pwe_home` jsou oba kořeny stejné a engine funguje jako jeden celek (tak běží
 testovací fixture).
@@ -151,10 +157,10 @@ PWE/                          KOŘEN REPOZITÁŘE (pracovní kopie; v kontejnere
 │   │                         MyDBI (+ DAO, DRIVER/MySQL, DRIVER/Postgre), Send, Pics
 │   ├── templates/            HTTP hlavičky, výchozí layouty, messenger, resource_bundle, href
 │   ├── assets/               pwe.js, ajaxprogress.js, Bootstrap 5.3.8, jQuery 4.0.0, Font Awesome 6.4.2
-│   ├── Pages/                css, errorPage, systemPage, pweCreator, ajaxExamples, formExamples, responsive
+│   ├── Pages/                css, errorPage, systemPage, ajaxExamples, formExamples, responsive
 │   ├── Sites/                Default (tenká fasáda), Responsive (ukázka)
 │   ├── Services/             Session, UserAccount (ukázka), DBTable, Email
-│   ├── Entities/             Entity (základní třída), Session, DBTable, MailQueue
+│   ├── Entities/             Entity (základní třída), Session, MailQueue
 │   ├── tools/                new-webapp.pl, new-module.pl, check-webapp.pl, smtp-test.pl, pwe-cgi.sh, run-webapp.sh,
 │   │                         run-tests.sh, perl-compile.sh, build-images.sh (make images), smoke-images.sh
 │   │                         (make images-check), k8s.sh (make k8s-*), lib/images.sh (název image)
@@ -185,8 +191,8 @@ a bez webu: základ `pwe-base` (běhové knihovny; nad ním běží web bez data
 nástroje). **Image webu** = závislostní image + engine zkopírovaný z repozitáře + web; staví ho
 `Dockerfile` webu z kořene repozitáře. Stejně vznikají čtyři **image vzorových webů**
 `pwe-example-static`, `pwe-example-mariadb`, `pwe-example-mysql` a `pwe-example-postgres` — samy
-spustitelné ukázky, které nejsou určené pro veřejný provoz (každý návštěvník je v nich ve skupině
-`admin`). Podrobně [17 — Nasazení](17-nasazeni.md#image).
+spustitelné ukázky, které nejsou určené pro veřejný provoz (stránky s příklady — formuláře,
+zakládání záznamů — jsou v nich dostupné komukoli). Podrobně [17 — Nasazení](17-nasazeni.md#image).
 
 Cesty v dokumentaci jsou relativní ke kořeni repozitáře: `PWE/pwe.fcgi` je tedy soubor enginu,
 `webapps/<nazev>/conf/web.conf` konfigurace webu.

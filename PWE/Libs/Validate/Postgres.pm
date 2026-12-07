@@ -42,9 +42,11 @@ sub new {
 sub is_psql_boolean {
     my $self = shift if ref($_[0]);
     my $value = shift;
+    return undef unless (defined($value) and !ref($value));
     $value = lc($value);
     return $value if (($value eq "t") or ($value eq "true")  or ($value eq "y") or ($value eq "yes") or ($value eq "on")  or ($value eq "1"));
     return $value if (($value eq "f") or ($value eq "false") or ($value eq "n") or ($value eq "no")  or ($value eq "off") or ($value eq "0"));
     return undef;
 }
 
+1;

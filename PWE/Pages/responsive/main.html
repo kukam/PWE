@@ -22,8 +22,8 @@
 <div id="iframe">
     <div id="iframe-container" class="tablet-v" lang="en">
         <div id="iframe-wrapper">
-            <iframe frameborder="0" src="[% http_https %][% http_host_full %]"></iframe>
+            [%# adresa ramu je relativni (z konfigurace), ne z hlavicky Host %]
+            <iframe frameborder="0" src="[% script_name | html %]"></iframe>
         </div>
     </div>
-</div>
 </div>

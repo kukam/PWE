@@ -1,0 +1,101 @@
+package [% sites_dir %]::[% sitename %]::[% sitename %];
+
+=head1 NAME
+
+[% sites_dir %]::[% sitename %]::[% sitename %] - vzhled [% sitename %][% IF defsitename %] (odvozeny od vzhledu [% defsitename %])[% ELSE %] (fasada nad Libs::Web)[% END %]
+
+=cut
+
+use strict;
+
+our ($AUTOLOAD);
+
+my ([% variables %]);
+
+=head2 B<[Public] new($conf,$log,$validate,$dbi,$entities,$user,$web)>
+
+    Konstruktor vzhledu (vola ho loader pri startu enginu). Stranky dostanou vzhled metodou
+    Site_[% sitename %] jako $WEB. Metody, ktere vzhled nemeni, deleguje na [% IF defsitename %]rodicovsky vzhled [% defsitename %][% ELSE %]Libs::Web[% END %]
+    (vyjmenovane metody nize, zbytek pres AUTOLOAD).
+
+=cut
+
+sub new {
+    my ($class, $conf, $log, $validate, $dbi, $entities, $user, $web) = @_;
+
+    $DBI      = $dbi;
+    $LOG      = $log;
+    $WEB      = $web;
+    $CONF     = $conf;
+    $USER     = $user;
+    $VALIDATE = $validate;
+    $ENTITIES = $entities;
+
+    my $self = {};
+
+    bless $self, $class;
+    return $self;
+}
+[% IF defsitename %]
+=head2 B<[Private] Site_[% defsitename %]($site)>
+
+    Injektaz rodicovskeho vzhledu [% defsitename %] (vola loader) - $WEB je od te chvile rodic,
+    ne Libs::Web.
+
+=cut
+
+sub Site_[% defsitename %] {
+    my ($self, $input) = @_;
+    $WEB = $input;
+}
+[% END %][% FOREACH s = services %]
+=head2 B<[Private] Service_[% s %]($service)>
+
+    Injektaz sluzby [% s %] (vola loader).
+
+=cut
+
+sub Service_[% s %] {
+    my ($self, $input) = @_;
+    [% servicemap.$s %] = $input;
+}
+[% END %]
+# Delegovane metody: prepis tu, kterou ma vzhled zmenit (vlastni layout, vychozi promenne sablon).
+[% FOREACH m = methods %]sub [% m %] { my $self = shift; return $WEB->[% m %](@_); }
+[% END %]
+=head2 B<[Private] AUTOLOAD(...)>
+
+    Nezname metody deleguje na [% IF defsitename %]rodicovsky vzhled [% defsitename %][% ELSE %]Libs::Web[% END %].
+
+=cut
+
+sub AUTOLOAD {
+    my $self = shift;
+    my $name = $AUTOLOAD;
+    $name =~ s/.*://;
+    return if ($name =~ /^DESTROY$/);
+    return $WEB->$name(@_);
+}
+
+# KOMODO-IDE/KOMODO-EDIT
+sub KOMODO {
+    return;
+    require Libs::Config;
+    require Libs::Log;
+    require Libs::Validate;
+    require Libs::MyDBI;
+    require Libs::Entities;
+    require Libs::User;
+    require [% IF defsitename %][% sites_dir %]::[% defsitename %]::[% defsitename %];[% ELSE %]Libs::Web;[% END %][% FOREACH s = services %]
+    require [% services_dir %]::[% s %]::[% s %];[% END %]
+    $CONF     = new Libs::Config;
+    $LOG      = new Libs::Log;
+    $VALIDATE = new Libs::Validate;
+    $DBI      = new Libs::MyDBI;
+    $ENTITIES = new Libs::Entities;
+    $USER     = new Libs::User;
+    $WEB      = new [% IF defsitename %][% sites_dir %]::[% defsitename %]::[% defsitename %];[% ELSE %]Libs::Web;[% END %][% FOREACH s = services %]
+    [% servicemap.$s %] = new [% services_dir %]::[% s %]::[% s %];[% END %]
+}
+
+1;

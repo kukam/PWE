@@ -1,8 +1,9 @@
 # 12 — Tutoriál: Úkolníček
 
 Kompletní web nad PWE od prázdného adresáře po běžící aplikaci. Všechny soubory jsou uvedeny
-v plném znění a celý postup byl ověřen proti běžícímu stacku s MariaDB (43 automatických
-kontrol: stránky, přihlášení, AJAX, validace, stránkování, jazyky, práva).
+v plném znění. Postup vznikl nad enginem 2.2 a byl tehdy ověřen proti běžícímu stacku s MariaDB;
+pro verzi 3.0.0 jsou akce, které mění data, převedené na metodu POST s tokenem proti CSRF (stejně
+jako ve vzorovém webu `example-db.web`).
 
 ## Co postavíme
 
@@ -12,8 +13,9 @@ kontrol: stránky, přihlášení, AJAX, validace, stránkování, jazyky, práv
 - stránkovaný a řaditelný seznam úkolů (`Services::DBTable`), veřejný,
 - přidání úkolu AJAX formulářem s deklarativní validací (povinný název, délka podle sloupce,
   vlastní validace v entitě),
-- přepnutí stavu „hotovo“ AJAX odkazem a smazání klasickým odkazem s potvrzením,
-- přihlášení správce (DB session, skupina `admin`), změny jen pro přihlášeného,
+- přepnutí stavu „hotovo“ malým AJAX formulářem a smazání klasickým formulářem s potvrzením
+  (změny dat vždy metodou POST s tokenem proti CSRF, nikdy odkazem),
+- přihlášení a odhlášení správce (DB session, skupina `admin`), změny jen pro přihlášeného,
 - menu s aktivní položkou, přihlášeným uživatelem a přepínáním CZE/EN,
 - dva jazyky všech textů.
 
@@ -28,30 +30,40 @@ make new WEB=ukoly.web ARGS='--db mariadb --title "Úkolníček" --lang CZE,EN'
 
 Generátor vytvoří `webapps/ukoly.web/` s úvodní stránkou (`Pages/default`), vzhledem
 (`Sites/Default`), službou účtu (`Services/UserAccount`), konfigurací (`conf/web.conf`,
-`conf/{mariadb,mysql,postgres}.conf`, migrace s tabulkami `dbtable` a `session`), `static/css/site.css`,
-`Dockerfile`, `.htaccess`, `robots.txt`, `vars`, `README.md` (vstupní skript `entrypoint.sh` web nemá —
+`conf/{mariadb,mysql,postgres}.conf`, migrace s tabulkou `session`), `static/css/site.css`,
+`Dockerfile`, `.htaccess`, `.gitignore`, `robots.txt`, `vars`, `README.md` (vstupní skript `entrypoint.sh` web nemá —
 image webu ho dědí ze závislostního image `pwe-<profil>`, ze kterého vychází; engine do image webu
 kopíruje `Dockerfile` z repozitáře). Co si web bere
 z enginu, je v `conf/web.conf`:
 
 ```perl
-require_core  => ">=2.2",
-core_pages    => ["css", "errorPage", "systemPage", "pweCreator"],
+require_core  => ">=3.0",
+core_pages    => ["css", "errorPage", "systemPage"],
 core_sites    => [],
 core_services => ["DBTable", "Session"],
-core_entities => ["DBTable", "Session"],
+core_entities => ["Session"],
 ```
 
 Soubory, které v dalších krocích **nebudeme měnit** (generátor je vytvořil hotové):
 `Sites/Default/layout_header.html`, `layout_footer.html`, `Pages/default/msg.html`, všechny
-`conf/*.conf`, `Dockerfile`, `.htaccess`, `robots.txt`, `vars`.
+`conf/*.conf`, `Dockerfile`, `.htaccess`, `.gitignore`, `robots.txt`, `vars`.
+
+Web vzniká s **bezpečnými výchozími hodnotami**: `pwe.development => 0` (žádný výpis dat šablon,
+nikdo nedostává skupinu `admin`) a nahrávání souborů vypnuté. Vývojový režim si pro ladění zapni jen
+u sebe — řádkem `PWE_CONF_pwe_development=1` v souboru `conf/local.env` (do gitu ani do image se
+nedostane); tutoriál ho nepotřebuje, protože přihlášení správce doplníme v kroku 5. Zapnutá je
+i ochrana proti CSRF (`http.csrf_check => 1`): každý formulář s metodou POST proto vkládá
+`[% INCLUDE templates/csrf.html %]` a akce, které mění data, deklarují `method => ['POST']`
+([11 — CSRF](11-uzivatele-a-prava.md#csrf)). Token pro AJAX bere `pwe.js` z hlavičky stránky
+(`templates/meta.html` ve vygenerovaném `layout_header.html`).
 
 ## 2. Databáze: tabulka úkolů
 
-Do `conf/mariadb.dbversion` (a stejně do `mysql.dbversion`) přidej třetí migraci:
+Soubory migrací mají z generátoru jediný krok (1 = tabulka `session`), vlastní kroky proto začínají
+číslem 2. Do `conf/mariadb.dbversion` (a stejně do `mysql.dbversion`) přidej druhou migraci:
 
 ```perl
-    3 => "
+    2 => "
         CREATE TABLE `tasks` (
           `id` int(8) unsigned NOT NULL AUTO_INCREMENT,
           `title` varchar(128) NOT NULL,
@@ -64,10 +76,11 @@ Do `conf/mariadb.dbversion` (a stejně do `mysql.dbversion`) přidej třetí mig
     ",
 ```
 
-a do `conf/postgres.dbversion`:
+a do `conf/postgres.dbversion` (web založený s `--examples` má navíc kroky stránek dokumentace
+a vlastní kroky by začínaly číslem 6, u MariaDB a MySQL 5):
 
 ```perl
-    3 => "
+    2 => "
         CREATE TABLE tasks (
             id          SERIAL                      NOT NULL PRIMARY KEY,
             title       VARCHAR(128)                NOT NULL,
@@ -156,12 +169,12 @@ sub KOMODO {
     require Libs::Config;
     require Libs::Log;
     require Libs::Validate;
-    require Libs::DBI;
+    require Libs::MyDBI;
     require Libs::User;
     $CONF     = new Libs::Config;
     $LOG      = new Libs::Log;
     $VALIDATE = new Libs::Validate;
-    $DBI      = new Libs::DBI;
+    $DBI      = new Libs::MyDBI;
     $USER     = new Libs::User;
 }
 
@@ -336,14 +349,14 @@ sub KOMODO {
     require Libs::Config;
     require Libs::Log;
     require Libs::Validate;
-    require Libs::DBI;
+    require Libs::MyDBI;
     require Libs::Entities;
     require Libs::User;
     require Libs::Web;
     $CONF     = new Libs::Config;
     $LOG      = new Libs::Log;
     $VALIDATE = new Libs::Validate;
-    $DBI      = new Libs::DBI;
+    $DBI      = new Libs::MyDBI;
     $ENTITIES = new Libs::Entities;
     $USER     = new Libs::User;
     $WEB      = new Libs::Web;
@@ -447,9 +460,10 @@ sub newRequest {
 
 =head2 B<[Public] login($login,$password)>
 
-    Overi prihlasovaci udaje proti conf web.admin_login / web.admin_password. Pri shode obnovi
-    session (Services::Session::regenerate - nove sid), ulozi do session admin = 't' (plati
-    i pro dalsi requesty) a nastavi skupinu 'admin'. Vraci 1, jinak undef.
+    Overi prihlasovaci udaje proti conf web.admin_login / web.admin_password (porovnani
+    v konstantnim case, vzdy obe). Pri shode obnovi session (Services::Session::regenerate - nove
+    sid a s nim novy token proti CSRF), ulozi do session admin = 't' (plati i pro dalsi requesty)
+    a nastavi skupinu 'admin'. Vraci 1, jinak undef.
 
 =cut
 
@@ -460,9 +474,13 @@ sub login {
     my $conf_password = $CONF->getValue("web", "admin_password", undef);
 
     return undef unless (defined($conf_password) and defined($login) and defined($password));
-    return undef unless ($login eq $conf_login and $password eq $conf_password);
 
-    $SESSION->regenerate();    # nove sid proti session fixation (engine >= 2.2.0), data session zustavaji
+    # secure_compare: 1 nebo undef, prazdna hodnota nesouhlasi nikdy; obe porovnani se provedou vzdy
+    my $ok_login    = $VALIDATE->secure_compare($login,    $conf_login);
+    my $ok_password = $VALIDATE->secure_compare($password, $conf_password);
+    return undef unless ($ok_login and $ok_password);
+
+    $SESSION->regenerate();    # nove sid proti session fixation, data session zustavaji
     $SESSION->setValue('admin', 't');
     $self->setAdminGroup();
     $LOG->info("Admin '$login' logged in from " . $USER->getIP());
@@ -471,14 +489,16 @@ sub login {
 
 =head2 B<[Public] logout()>
 
-    Odhlasi spravce: v session nastavi admin = 'f', odebere skupinu 'admin' a vrati 'guest'.
+    Odhlasi spravce: zrusi session (Services::Session::destroySession - smaze jeji radek, vyda
+    nove sid a zalozi pod nim prazdnou session), odebere skupinu 'admin' a vrati 'guest'.
 
 =cut
 
 sub logout {
     my $self = shift;
 
-    $SESSION->setValue('admin', 'f');
+    $SESSION->destroySession();
+    $self->{'session'} = {};
     $self->{'account'} = {};
     $self->{'group'}   = {};
     $USER->deleteGroup('admin');
@@ -592,7 +612,7 @@ sub KOMODO {
     require Libs::Config;
     require Libs::Log;
     require Libs::Validate;
-    require Libs::DBI;
+    require Libs::MyDBI;
     require Libs::Entities;
     require Libs::User;
     require Libs::Web;
@@ -600,7 +620,7 @@ sub KOMODO {
     $CONF     = new Libs::Config;
     $LOG      = new Libs::Log;
     $VALIDATE = new Libs::Validate;
-    $DBI      = new Libs::DBI;
+    $DBI      = new Libs::MyDBI;
     $ENTITIES = new Libs::Entities;
     $USER     = new Libs::User;
     $WEB      = new Libs::Web;
@@ -635,9 +655,11 @@ my ($CONF, $LOG, $VALIDATE, $DBI, $ENTITIES, $USER, $WEB);
 
     Registrovane akce (?page=prihlaseni&func=...):
       default - prihlasovaci formular (nebo info o prihlasenem uzivateli)
-      login   - POST: overi login a password pres Services::UserAccount::login, po uspechu
+      login   - jen POST: overi login a password pres Services::UserAccount::login, po uspechu
                 presmeruje na seznam ukolu (HTTP redirect + flash zprava)
-      logout  - odhlasi a vykresli formular
+      logout  - jen POST: odhlasi a presmeruje na prihlasovaci formular
+    Obe akce meni stav session, proto prijimaji jen metodu POST (atribut method; jina = 405)
+    a formulare nesou token proti CSRF (templates/csrf.html; kontroluje engine).
 
 =cut
 
@@ -655,6 +677,9 @@ sub new {
     $self->{'func'}->{'default'} = [];
     $self->{'func'}->{'login'}   = [];
     $self->{'func'}->{'logout'}  = [];
+
+    $self->{'method'}->{'login'}  = ['POST'];
+    $self->{'method'}->{'logout'} = ['POST'];
 
     $self->{'defined'}->{'login'} = {parameters => ['login', 'password']};
     $self->{'error'}->{'login'}   = "error";
@@ -691,14 +716,14 @@ sub KOMODO {
     require Libs::Config;
     require Libs::Log;
     require Libs::Validate;
-    require Libs::DBI;
+    require Libs::MyDBI;
     require Libs::Entities;
     require Sites::Default::Default;
     require Services::UserAccount::UserAccount;
     $CONF     = new Libs::Config;
     $LOG      = new Libs::Log;
     $VALIDATE = new Libs::Validate;
-    $DBI      = new Libs::DBI;
+    $DBI      = new Libs::MyDBI;
     $ENTITIES = new Libs::Entities;
     $USER     = new Services::UserAccount::UserAccount;
     $WEB      = new Sites::Default::Default;
@@ -717,12 +742,14 @@ sub default {
     $WEB->printHttpHeader();
     $WEB->printHtmlHeader();
     $WEB->printHtmlLayout(html_main => "Pages/prihlaseni/main.html");
+    return;
 }
 
 =head2 B<[Public] login()>
 
     Overi prihlasovaci udaje. Po uspechu ulozi flash zpravu a presmeruje na ?page=ukoly
-    (zprava se zobrazi az tam - messenger prezije redirect), jinak vykresli formular s chybou.
+    (zprava se zobrazi az tam - messenger prezije redirect; $WEB->redirect posle po POST
+    stav 303), jinak vykresli formular s chybou.
 
 =cut
 
@@ -731,16 +758,18 @@ sub login {
 
     if ($USER->login($USER->getParam("login", 0, ""), $USER->getParam("password", 0, ""))) {
         $WEB->setMessenger("Pages/prihlaseni/msg.html", msg_allright => ['ok_login']);
-        $WEB->printHttpHeader('type' => 'redirect', 'redirect_link' => $WEB->getScriptName() . '?page=ukoly&func=default');
+        $WEB->redirect($WEB->url(page => 'ukoly', func => 'default'));
     } else {
         $WEB->setMessenger("Pages/prihlaseni/msg.html", msg_error => ['error_login']);
         $self->default();
     }
+    return;
 }
 
 =head2 B<[Public] logout()>
 
-    Odhlasi uzivatele a vykresli formular s potvrzenim.
+    Odhlasi uzivatele a presmeruje na prihlasovaci formular s potvrzenim (zprava se uklada uz
+    do nove session, kterou zalozilo odhlaseni).
 
 =cut
 
@@ -749,7 +778,8 @@ sub logout {
 
     $USER->logout();
     $WEB->setMessenger("Pages/prihlaseni/msg.html", msg_allright => ['ok_logout']);
-    $self->default();
+    $WEB->redirect($WEB->url(page => 'prihlaseni', func => 'default'));
+    return;
 }
 
 =head2 B<[Public] error($error)>
@@ -764,25 +794,34 @@ sub error {
     $WEB->setMessenger("Pages/prihlaseni/msg.html", msg_error => $error);
     return 400 if ($USER->getParam("ajax_request", 0, undef));
     $self->default();
+    return;
 }
 
 1;
 ```
 
-`Pages/prihlaseni/main.html` (klasický formulář bez AJAXu):
+`Pages/prihlaseni/main.html` (klasické formuláře bez AJAXu; přihlášení i odhlášení se odesílá
+metodou POST a nese token proti CSRF):
 
 ```html
 [% PROCESS templates/resource_bundle.tmpl %]
 <h1 class="border-bottom pb-2 mb-4">[% rb.login_title %]</h1>
 
 [% IF group.admin %]
-<p>[% rb.logged_as %] <strong>[% account.login %]</strong>.</p>
-<a class="btn btn-outline-secondary" href="[% script_name %]?page=prihlaseni&func=logout">[% rb.logout %]</a>
+<p>[% rb.logged_as %] <strong>[% account.login | html %]</strong>.</p>
+[% # Odhlaseni meni stav session: formular POST s tokenem, ne odkaz %]
+<form action="[% script_name | html %]" method="POST">
+  <input type="hidden" name="page" value="prihlaseni" />
+  <input type="hidden" name="func" value="logout" />
+  [% INCLUDE templates/csrf.html %]
+  <button type="submit" class="btn btn-outline-secondary">[% rb.logout %]</button>
+</form>
 [% ELSE %]
 [% # Klasicky (ne-AJAX) formular: po odeslani prijde cela stranka nebo redirect %]
-<form class="col-md-4" action="[% script_name %]?page=prihlaseni&func=login" method="POST">
+<form class="col-md-4" action="[% script_name | html %]" method="POST">
   <input type="hidden" name="page" value="prihlaseni" />
   <input type="hidden" name="func" value="login" />
+  [% INCLUDE templates/csrf.html %]
   <div class="mb-3">
     <label for="login" class="form-label">[% rb.login %]</label>
     <input type="text" class="form-control" id="login" name="login" autocomplete="username" />
@@ -873,9 +912,11 @@ my ($CONF, $LOG, $VALIDATE, $DBI, $ENTITIES, $USER, $WEB, $DBTABLE, $TASKS);
 
     Registrovane akce (?page=ukoly&func=...):
       default - strankovany seznam ukolu (verejny); pri ajax_request prekresli jen tabulku
-      add     - POST z formulare: novy ukol (jen skupina admin)
-      toggle  - prepne stav ukolu id na done=t|f (jen admin, volano AJAXem z tabulky)
-      remove  - smaze ukol id (jen admin, klasicky odkaz s potvrzenim)
+      add     - novy ukol z AJAX formulare (jen skupina admin)
+      toggle  - prepne stav ukolu id na done=t|f (jen admin, AJAX formular v radku tabulky)
+      remove  - smaze ukol id (jen admin, klasicky formular s potvrzenim) a presmeruje na seznam
+    Akce add, toggle a remove meni data: prijimaji jen metodu POST (atribut method; jina = 405)
+    a engine u nich overuje token proti CSRF (formulare vkladaji templates/csrf.html).
     Vstupy se validuji deklarativne (defined, validate entitou, rules); pri chybe se vola error.
 
 =cut
@@ -897,6 +938,11 @@ sub new {
     $self->{'func'}->{'toggle'}  = ['admin'];
     $self->{'func'}->{'remove'}  = ['admin'];
 
+    # Zmeny dat jen metodou POST (odkaz, GET z adresniho radku nebo cizi stranky = 405)
+    $self->{'method'}->{'add'}    = ['POST'];
+    $self->{'method'}->{'toggle'} = ['POST'];
+    $self->{'method'}->{'remove'} = ['POST'];
+
     # Povinne parametry -> chyba error_exist__<parametr>
     $self->{'defined'}->{'add'}    = {parameters => ['title']};
     $self->{'defined'}->{'toggle'} = {parameters => ['id', 'done']};
@@ -907,7 +953,7 @@ sub new {
 
     # Pravidla: id musi byt existujici ukol (validator sluzby), done jen t/f
     $self->{'rules'}->{'toggle'}->{'id'}   = [['Services::Tasks::is_task_id', 'error_task_id', 'parameter']];
-    $self->{'rules'}->{'toggle'}->{'done'} = [['is_regx', 'error_done', 'parameter', qr/^[tf]$/]];
+    $self->{'rules'}->{'toggle'}->{'done'} = [['is_regx', 'error_done', 'parameter', qr/\A[tf]\z/]];
     $self->{'rules'}->{'remove'}->{'id'}   = [['Services::Tasks::is_task_id', 'error_task_id', 'parameter']];
 
     # Pri chybe validace se misto akce zavola metoda error
@@ -970,7 +1016,7 @@ sub KOMODO {
     require Libs::Config;
     require Libs::Log;
     require Libs::Validate;
-    require Libs::DBI;
+    require Libs::MyDBI;
     require Libs::Entities;
     require Sites::Default::Default;
     require Services::UserAccount::UserAccount;
@@ -979,7 +1025,7 @@ sub KOMODO {
     $CONF     = new Libs::Config;
     $LOG      = new Libs::Log;
     $VALIDATE = new Libs::Validate;
-    $DBI      = new Libs::DBI;
+    $DBI      = new Libs::MyDBI;
     $ENTITIES = new Libs::Entities;
     $USER     = new Services::UserAccount::UserAccount;
     $WEB      = new Sites::Default::Default;
@@ -989,9 +1035,10 @@ sub KOMODO {
 
 =head2 B<[Public] default()>
 
-    Vykresli seznam ukolu. Nastaveni tabulky (razeni, strana) drzi Services::DBTable v DB podle
-    session. Pri AJAX requestu (ajax_request=1 - razeni, strankovani, odpoved na add/toggle)
-    posle JSON, ktery prekresli jen element tabulky (id = nazev tabulky) a messenger.
+    Vykresli seznam ukolu. Sluzba Services::DBTable si nic neuklada: stranu a razeni nese adresa
+    requestu (odkazy tabulky), po zmene stavu ukolu skryta pole formulare v table.html. Pri AJAX
+    requestu (ajax_request=1 - razeni, strankovani, odpoved na add/toggle) posle JSON, ktery
+    prekresli jen element tabulky (id = nazev tabulky) a messenger.
 
 =cut
 
@@ -999,7 +1046,9 @@ sub default {
     my $self = shift;
 
     my $table = $DBTABLE->genTable(
-        name        => 'tasks-list',                 # klic nastaveni v tabulce dbtable = id elementu v HTML
+        name        => 'tasks-list',                 # nazev = id tabulky v odkazech (parametr tableid) i id elementu v HTML
+        page        => 'ukoly',                      # odkazy razeni a strankovani vedou vzdy na akci default,
+        func        => 'default',                    # i kdyz tabulku prave vykresluje add nebo toggle
         tmpl        => "Pages/ukoly/table.html",     # sablona tabulky (pro AJAX prekresleni)
         query       => "* FROM tasks",
         conditions  => [],
@@ -1068,7 +1117,8 @@ sub toggle {
 
 =head2 B<[Public] remove()>
 
-    Smaze ukol id a vykresli seznam.
+    Smaze ukol id a presmeruje na seznam (POST -> redirect -> GET: obnoveni stranky formular
+    neodesle znovu); vysledek tam zobrazi messenger.
 
 =cut
 
@@ -1080,7 +1130,8 @@ sub remove {
     } else {
         $WEB->setMessenger("Pages/ukoly/msg.html", msg_error => ['error_db']);
     }
-    $self->default();
+    $WEB->redirect($WEB->url(page => 'ukoly', func => 'default'));
+    return;
 }
 
 =head2 B<[Public] error($error)>
@@ -1114,10 +1165,10 @@ sub error {
   </div>
 </div>
 [% ELSE %]
-<p class="text-body-secondary">[% rb.login_hint %] <a href="[% script_name %]?page=prihlaseni&func=default">[% rb.login_link %]</a></p>
+<p class="text-body-secondary">[% rb.login_hint %] <a href="[% script_name | html %]?page=prihlaseni&amp;func=default">[% rb.login_link %]</a></p>
 [% END %]
 
-<div id="[% table.name %]" class="table-responsive">
+<div id="[% table.name | html %]" class="table-responsive">
   [% INCLUDE Pages/ukoly/table.html %]
 </div>
 ```
@@ -1127,10 +1178,12 @@ sub error {
 ```html
 [% # Formular noveho ukolu; odesila se AJAXem (pwe.js AjaxFormAppender), odpoved prekresli tabulku %]
 <script>$(function() { AjaxFormAppender($("#[% formid %]")); });</script>
-<form id="[% formid %]" action="[% script_name %]?page=ukoly&func=add" method="POST">
+<form id="[% formid %]" action="[% script_name | html %]" method="POST">
   [% # POST: page a func musi byt v tele formulare (CGI.pm na POST ignoruje query string) %]
   <input type="hidden" name="page" value="ukoly" />
   <input type="hidden" name="func" value="add" />
+  [% # token proti CSRF: bez nej engine POST odmitne (403) %]
+  [% INCLUDE templates/csrf.html %]
   <div class="row g-3">
     <div class="col-md-5">
       <label for="[% formid %]_title" class="form-label">[% rb.form_title %]</label>
@@ -1169,7 +1222,7 @@ sub error {
         [% t.title | html %]
         [% IF t.note %]<div class="small text-body-secondary">[% t.note | html %]</div>[% END %]
       </td>
-      <td class="text-nowrap">[% t.created %]</td>
+      <td class="text-nowrap">[% t.created | html %]</td>
       <td>
         [% IF t.done == 't' %]<span class="badge text-bg-success">[% rb.done_yes %]</span>
         [% ELSE %]<span class="badge text-bg-secondary">[% rb.done_no %]</span>[% END %]
@@ -1177,8 +1230,23 @@ sub error {
       [% IF group.admin %]
       <td class="text-end text-nowrap">
         [% SET newdone = (t.done == 't' ? 'f' : 't') %]
-        <a class="btn btn-sm btn-outline-success" title="[% rb.btn_toggle %]" [% INCLUDE templates/href.tmpl href = "$script_name?page=ukoly&func=toggle&id=$t.id&done=$newdone" ajaxjson = "$enable_ajax" %]><i class="fa-solid fa-check"></i></a>
-        <a class="btn btn-sm btn-outline-danger" title="[% rb.btn_remove %]" href="[% script_name %]?page=ukoly&func=remove&id=[% t.id %]" onclick="return confirm('[% rb.confirm_remove %]');"><i class="fa-solid fa-trash"></i></a>
+        [% # Zmena stavu: maly formular odesilany AJAXem (POST + token), odpoved prekresli tabulku %]
+        <form class="d-inline task-toggle" action="[% script_name | html %]" method="POST">
+          <input type="hidden" name="page" value="ukoly" /><input type="hidden" name="func" value="toggle" />
+          <input type="hidden" name="id" value="[% t.id | html %]" /><input type="hidden" name="done" value="[% newdone %]" />
+          [% # stav tabulky: sluzba DBTable si nic neuklada, bez techto poli by se tabulka po zmene vratila na prvni stranu a k vychozimu razeni %]
+          <input type="hidden" name="tableid" value="[% table.id | html %]" /><input type="hidden" name="gopage" value="[% table.gopage | html %]" />
+          <input type="hidden" name="ordercolumn" value="[% table.ordercolumn | html %]" /><input type="hidden" name="orderby" value="[% table.orderby | html %]" />
+          [% INCLUDE templates/csrf.html %]
+          <button type="submit" class="btn btn-sm btn-outline-success" title="[% rb.btn_toggle | html %]"><i class="fa-solid fa-check"></i></button>
+        </form>
+        [% # Smazani: klasicky formular s potvrzenim, akce po zapisu presmeruje na seznam %]
+        <form class="d-inline" action="[% script_name | html %]" method="POST" onsubmit="return confirm('[% rb.confirm_remove | js %]');">
+          <input type="hidden" name="page" value="ukoly" /><input type="hidden" name="func" value="remove" />
+          <input type="hidden" name="id" value="[% t.id | html %]" />
+          [% INCLUDE templates/csrf.html %]
+          <button type="submit" class="btn btn-sm btn-outline-danger" title="[% rb.btn_remove | html %]"><i class="fa-solid fa-trash"></i></button>
+        </form>
       </td>
       [% END %]
     </tr>
@@ -1191,7 +1259,18 @@ sub error {
 [% IF table.endpage > 1 %]
   [% INCLUDE Services/DBTable/pagination.html table = table ajaxjson = "$enable_ajax" %]
 [% END %]
+[% # formulare zmeny stavu se odesilaji AJAXem; skript se spusti i po prekresleni tabulky z AJAX odpovedi %]
+[% IF group.admin %]<script>$(function() { AjaxFormAppender($("form.task-toggle")); });</script>[% END %]
 ```
+
+Služba `DBTable` si stav tabulky neukládá — odkazy řazení a stránkování z dodaných šablon ho nesou
+celý (`tableid=tasks-list&…&gopage=2`). Formulář změny stavu proto posílá aktuální stranu a řazení
+ve skrytých polích, aby se tabulka po zápisu překreslila na stejném místě; nový úkol z formuláře nad
+tabulkou ji naopak vrací na první stranu s výchozím řazením, kde se nový úkol objeví.
+
+Řazení a stránkování data nemění, proto zůstávají odkazy (GET). Přepnutí stavu a smazání data mění:
+jsou to formuláře s metodou POST a tokenem — odkaz `…&func=remove&id=5` by engine odmítl kódem 405
+a hlavně by ho mohla spustit cizí stránka nebo přednačítání prohlížeče.
 
 `Pages/ukoly/rb.tmpl`:
 
@@ -1308,24 +1387,30 @@ Services::UserAccount::UserAccount;`). Celý modul vzhledu je v [07 — Vzhled](
 [% PROCESS templates/resource_bundle.tmpl %]
 <nav class="navbar navbar-expand-lg bg-body-tertiary border-bottom mb-4">
   <div class="container">
-    <a class="navbar-brand" href="[% script_name %]">[% rb.site_brand %]</a>
+    <a class="navbar-brand" href="[% script_name | html %]">[% rb.site_brand %]</a>
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#pwe-navbar" aria-controls="pwe-navbar" aria-expanded="false" aria-label="Toggle navigation">
       <span class="navbar-toggler-icon"></span>
     </button>
     <div class="collapse navbar-collapse" id="pwe-navbar">
       <ul class="navbar-nav me-auto">
-        <li class="nav-item"><a class="nav-link[% IF idp == "default" %] active[% END %]" href="[% script_name %]?page=default&func=default">[% rb.menu_home %]</a></li>
-        <li class="nav-item"><a class="nav-link[% IF idp == "ukoly" %] active[% END %]" href="[% script_name %]?page=ukoly&func=default">[% rb.menu_tasks %]</a></li>
+        <li class="nav-item"><a class="nav-link[% IF idp == "default" %] active[% END %]" href="[% script_name | html %]?page=default&amp;func=default">[% rb.menu_home %]</a></li>
+        <li class="nav-item"><a class="nav-link[% IF idp == "ukoly" %] active[% END %]" href="[% script_name | html %]?page=ukoly&amp;func=default">[% rb.menu_tasks %]</a></li>
       </ul>
       <ul class="navbar-nav ms-auto">
         [% IF account.login %]
-        <li class="nav-item"><span class="nav-link disabled"><i class="fa-solid fa-user"></i> [% account.login %]</span></li>
-        <li class="nav-item"><a class="nav-link[% IF idp == "pweCreator" %] active[% END %]" href="[% script_name %]?page=pweCreator&func=default">pweCreator</a></li>
-        <li class="nav-item"><a class="nav-link" href="[% script_name %]?page=prihlaseni&func=logout">[% rb.menu_logout %]</a></li>
+        <li class="nav-item"><span class="nav-link disabled"><i class="fa-solid fa-user"></i> [% account.login | html %]</span></li>
+        <li class="nav-item">
+          <form method="post" action="[% script_name | html %]" class="d-inline">
+            <input type="hidden" name="page" value="prihlaseni">
+            <input type="hidden" name="func" value="logout">
+            [% INCLUDE templates/csrf.html %]
+            <button type="submit" class="nav-link btn btn-link">[% rb.menu_logout %]</button>
+          </form>
+        </li>
         [% ELSE %]
-        <li class="nav-item"><a class="nav-link[% IF idp == "prihlaseni" %] active[% END %]" href="[% script_name %]?page=prihlaseni&func=default">[% rb.menu_login %]</a></li>
+        <li class="nav-item"><a class="nav-link[% IF idp == "prihlaseni" %] active[% END %]" href="[% script_name | html %]?page=prihlaseni&amp;func=default">[% rb.menu_login %]</a></li>
         [% END %]
-        [% IF languages.size > 1 %][% FOREACH l IN languages %]<li class="nav-item"><a class="nav-link[% IF use_language == l %] active fw-bold[% END %]" href="[% script_name %]?page=default&func=setlanguage&lang=[% l %]">[% l %]</a></li>[% END %][% END %]
+        [% IF languages.size > 1 %][% FOREACH l IN languages %]<li class="nav-item"><a class="nav-link[% IF use_language == l %] active fw-bold[% END %]" href="[% script_name | html %]?page=default&amp;func=setlanguage&amp;lang=[% l | uri | html %]">[% l | html %]</a></li>[% END %][% END %]
         [% IF conf_development %]<li class="nav-item"><a class="nav-link" href="#" data-bs-toggle="modal" data-bs-target="#DumpData">DataDump</a></li>[% END %]
       </ul>
     </div>
@@ -1470,7 +1555,7 @@ zbytek souboru — akce `setlanguage` a `error` — zůstává z generátoru). `
 ```bash
 make check WEB=ukoly.web                              # ---- VYSLEDEK: bez chyb, 0 varovani
 make run   WEB=ukoly.web PROFILE=mariadb ARGS=-d       # http://127.0.0.1:7778/
-make logs  WEB=ukoly.web PROFILE=mariadb               # při startu proběhnou migrace 1–3; žádné [E]
+make logs  WEB=ukoly.web PROFILE=mariadb               # při startu proběhnou migrace 1–2; žádné [E]
 ```
 
 Ruční průchod v prohlížeči nebo přes `curl` (očekávané chování):
@@ -1479,7 +1564,9 @@ Ruční průchod v prohlížeči nebo přes `curl` (očekávané chování):
 | --- | --- |
 | `/` | úvodní stránka s počty úkolů |
 | `?page=ukoly&func=default` jako host | seznam, žádný formulář, odkaz na přihlášení |
-| POST `page=ukoly&func=add&title=x` jako host | 401 |
+| POST `page=ukoly&func=add&title=x` jako host | 401 (práva se kontrolují dřív než token) |
+| `?page=ukoly&func=remove&id=1` (GET) | 405 Method Not Allowed s hlavičkou `Allow` |
+| POST `page=ukoly&func=add&title=x` přihlášený, bez `csrf_token` | 403 (v logu `[W] … CSRF token missing or invalid …`) |
 | `?page=prihlaseni` → špatné heslo | červený messenger „Nesprávné jméno nebo heslo.“ |
 | přihlášení `admin` / `tajneheslo` | redirect na seznam, zelený messenger, formulář a tlačítka v tabulce, jméno v menu |
 | přidání úkolu (AJAX) | tabulka se překreslí bez reloadu, messenger „Úkol byl přidán.“ |
@@ -1487,13 +1574,13 @@ Ruční průchod v prohlížeči nebo přes `curl` (očekávané chování):
 | název přes 128 znaků, nebo jen mezery | „Název úkolu je prázdný nebo delší než 128 znaků.“ |
 | zelené tlačítko u úkolu | stav se přepne, řádek se přeškrtne, messenger bez odrolování |
 | 11+ úkolů | stránkování pod tabulkou; řazení kliknutím na hlavičku (AJAX) |
-| koš u úkolu | potvrzení, reload, „Úkol byl smazán.“ |
+| koš u úkolu | potvrzení, POST → přesměrování (303) na seznam, „Úkol byl smazán.“ |
 | EN v menu | celý web anglicky včetně flash zpráv, `<html lang="en">` |
-| Odhlásit | „Byli jste odhlášeni.“; akce `remove` → 401; `?page=pweCreator` → 401 |
+| Odhlásit | přesměrování na přihlašovací stránku, „Byli jste odhlášeni.“, nová session cookie; akce `remove` (POST) → 401 |
 | `static/css/site.css`, `assets/javascript/pwe.js` | 200 (nginx) |
 
 Totéž jako skript přes `curl` je v [18 — Testy](18-testy.md#integrační-test-webu-přes-compose).
-V logu enginu (`make logs`) se validační chyby objeví jako `[E] Libs::Pages … Not-defined input
+V logu enginu (`make logs`) se validační chyby objeví jako `[W] Libs::Pages … Not-defined input
 parameter` / `Invalid rule` — to jsou chyby vstupu uživatele, ne enginu. Stack zastavíš
 `make down WEB=ukoly.web PROFILE=mariadb` (`ARGS=-v` smaže i databázi).
 
@@ -1505,8 +1592,8 @@ parameter` / `Invalid rule` — to jsou chyby vstupu uživatele, ne enginu. Stac
 | `Entities/Task` | entita, vlastní validace sloupce, automatická razítka | [09](09-databaze-a-entity.md) |
 | `Services/Tasks` | služba nad entitou, transakce, nízkoúrovňový SELECT, validátor `is_task_id` | [08](08-sluzby.md), [05](05-validace.md) |
 | `Services/UserAccount` | DB session, skupiny, přihlášení | [11](11-uzivatele-a-prava.md) |
-| `Pages/ukoly` | akce a práva, `defined`/`validate`/`rules`, `genTable`, AJAX JSON, messenger | [04](04-stranky.md), [09](09-databaze-a-entity.md), [10](10-ajax.md) |
-| `Pages/prihlaseni` | klasický POST formulář, redirect s flash zprávou | [04](04-stranky.md) |
+| `Pages/ukoly` | akce a práva, `method` (jen POST) a token proti CSRF, `defined`/`validate`/`rules`, `genTable`, AJAX JSON, messenger | [04](04-stranky.md), [09](09-databaze-a-entity.md), [10](10-ajax.md), [11](11-uzivatele-a-prava.md#csrf) |
+| `Pages/prihlaseni` | klasický POST formulář, `$WEB->redirect` s flash zprávou, odhlášení `destroySession` | [04](04-stranky.md), [11](11-uzivatele-a-prava.md) |
 | `Sites/Default` | layouty, menu podle `idp`/`account`/`group`, injektáž služby do vzhledu | [07](07-vzhled-site.md) |
 | `rb*.tmpl` | texty ve dvou jazycích, klíče chyb | [06](06-sablony-a-i18n.md) |
 
@@ -1518,5 +1605,5 @@ parameter` / `Invalid rule` — to jsou chyby vstupu uživatele, ne enginu. Stac
   `mailqueue`, cron akce `sendAllEmail`, [13 — Cookbook](13-cookbook.md)).
 - Export do CSV (`printHttpHeader(type => 'csvdown')`).
 - Termín splnění: sloupec `due date` migrací, formulářové pole `type="date"`, pravidlo `is_regx`.
-- Produkce: `pwe.development => 0`, heslo přes `PWE_CONF_web_admin_password`, image z `Dockerfile`
-  ([17 — Nasazení](17-nasazeni.md)).
+- Produkce: `pwe.development` zůstává 0 (image z `Dockerfile` ho má zapečené), heslo přes
+  `PWE_CONF_web_admin_password`, projít [produkční checklist](17-nasazeni.md#produkční-checklist).

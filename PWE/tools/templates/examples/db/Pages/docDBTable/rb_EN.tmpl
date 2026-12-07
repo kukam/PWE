@@ -1,0 +1,31 @@
+[% # RESOURCE BUNDLE (EN) - documentation: database - DBTable %]
+
+[% SET rb.h1 = "Database: DBTable" %]
+[% SET rb.intro = "The <code>DBTable</code> service from the engine turns a query into a paginated and sortable table: it counts the rows, adds <code>ORDER BY</code> and <code>LIMIT</code> and gives the template the data. It stores nothing: the page number, sorting and row count travel in the address, so a link to the table can be passed on. A web enables it in <code>pwe.core_services</code> (<code>DBTable</code>)." %]
+
+[% SET rb.table_title = "genTable: query, sorting and pagination" %]
+[% SET rb.table_text = "<code>genTable</code> takes a query without the word <code>SELECT</code>, bound values (<code>conditions</code>), the default sorting, the list of columns a visitor may sort by (<code>ordercolumns</code>) and the number of rows per page. It returns a hash with the rows (<code>rows</code>) and pagination data. The links in the header and under the table call the same action with AJAX and redraw only the table element; each one carries the whole table state and the page filter from the <code>appendurl</code> option. Click a column header or a page number." %]
+[% SET rb.filter_label = "Height at least" %]
+[% SET rb.filter_submit = "Filter" %]
+[% SET rb.col_name = "Peak" %]
+[% SET rb.col_range = "Range" %]
+[% SET rb.col_height = "Height" %]
+[% SET rb.col_first = "First ascent" %]
+[% SET rb.table_rows = "Rows:" %]
+[% SET rb.table_page = "page" %]
+
+[% SET rb.tmpl_title = "The table template" %]
+[% SET rb.tmpl_text = "The table is drawn by a template of the page: column headers are inserted by <code>Services/DBTable/orderby.html</code>, pagination by <code>pagination.html</code> (or the simpler <code>pager.html</code>) from the service. Database values are printed through <code>| html</code>. The template is also used on its own in the AJAX response, so it loads its texts itself." %]
+[% SET rb.tmpl_result = "The result is the table in the first box." %]
+
+[% SET rb.rules_title = "Rules for the table parameters" %]
+[% SET rb.rules_text = "The table links send the <code>tableid</code> (the table name), <code>gopage</code>, <code>ordercolumn</code> and <code>orderby</code> parameters; the service also knows <code>maxrow</code> and <code>nlimit</code>. Only a column from the <code>ordercolumns</code> list gets into <code>ORDER BY</code> and the number of rows has an upper limit. In addition, the page rules reject a request with any other value straight away." %]
+[% SET rb.rules_ok = "sort by name, ascending" %]
+[% SET rb.rules_bad_column = "sort by an expression the table does not offer" %]
+[% SET rb.rules_bad_maxrow = "100,000 rows per page" %]
+
+[% SET rb.msg.error_table = "Invalid table parameter." %]
+[% SET rb.msg.error_min = "Invalid filter value." %]
+
+[% # POZOR: soubor rb*.tmpl musi koncit prazdnym radkem (bug parseru) %]
+

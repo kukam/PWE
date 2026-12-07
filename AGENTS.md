@@ -19,7 +19,10 @@ Engine)**. Plná dokumentace je ve složce [`docs/`](docs/README.md).
 >   hlídá verzi enginu. Stejný název modulu ve webu i v enginu = platí web.
 >   Slovo `core` v těchto názvech (i v `PWE_CONF_pwe_core`, `getCore()`) znamená „kořen
 >   enginu“ = adresář `PWE/`; adresář jménem `core` v repozitáři není a názvy klíčů se nemění.
-> - `webapps/example.web` (bez DB) a `webapps/example-db.web` (s DB) jsou vzorové weby,
+> - `webapps/example.web` (bez DB) a `webapps/example-db.web` (s DB) jsou vzorové weby (základ je
+>   výstup generátoru `make new … --examples` včetně stránek dokumentace pod položkou menu
+>   „Dokumentace“ — zdrojový kód vedle živého výsledku; shodu hlídají `PWE/t/29-tools-security.t`
+>   a `PWE/t/33-example-docs.t`),
 >   `webapps-example/` historické weby (mimo git) — **vše jen ke čtení**.
 > - Vlastní weby nejsou v tomto gitu (`.gitignore: webapps/*`) — mají vlastní repozitář.
 >
@@ -44,7 +47,12 @@ make run WEB=mujweb.web PROFILE=static|mariadb     # celý stack: http://127.0.0
 ```
 
 `make new` a `make module` vyžadují `WEB` zadaný výslovně (výchozí `example-db.web` je vzorový web
-jen ke čtení); znak dolaru se v `ARGS` a `Q` píše zdvojeně (`$$`).
+jen ke čtení); znak dolaru se v `ARGS` a `Q` píše zdvojeně (`$$`). Volba `--examples` je jen pro
+vývoj a ukázky: zapne ukázkové stránky enginu a upload a zkopíruje do webu stránky dokumentace
+(`Pages/docs`, `Pages/doc*`, `Services/DocSource`; s databází i `Services/DocNotes`, `Entities/DocNote`
+a kroky migrace s tabulkami `doc_peaks` a `doc_notes`) — web podle zadání zakládej bez ní, nebo je před
+provozem smaž včetně položky menu a textu `rb.menu_docs`
+([`docs/16`](docs/16-nastroje.md#stránky-dokumentace---examples)).
 
 1. Ze zadání odvoď: databáze ano/ne, seznam stránek, jazyky, přihlášení, e-maily.
 2. Vygeneruj kostru webu a stránek nástroji výše (ne ručně, ne kopírováním vzorového webu).
@@ -52,7 +60,19 @@ jen ke čtení); znak dolaru se v `ARGS` a `Q` píše zdvojeně (`$$`).
    `static/css/site.css`; texty = `rb*.tmpl`; logika = `Pages/`, `Services/`, `Entities/`;
    co se bere z enginu = `conf/web.conf` (`pwe.core_*`).
 4. Ověř `make check`, projdi stránky, zkontroluj log na `[E]`, doplň
-   `webapps/<nazev>/README.md`. Před produkcí `pwe.development => 0`.
+   `webapps/<nazev>/README.md`.
+
+Web z `make new` má **bezpečné výchozí hodnoty** — nevracej je zpět, zapínej jen to, co zadání
+potřebuje: `pwe.development => 0` (vývojový režim = výpis dat šablon a skupina `admin` pro každého
+návštěvníka; pro vývoj jen `PWE_CONF_pwe_development=1` v `conf/local.env`, image webu má zapečené 0),
+nahrávání souborů vypnuté (`pwe.cgi_disableupload => 1`, tělo requestu nejvýš 1 MB), `uploadfile/`
+engine neservíruje, `.htaccess` povoluje jen veřejné cesty, web má vlastní `.gitignore`. Od verze
+3.0.0 navíc: ochrana proti CSRF (`http.csrf_check => 1`), metody HTTP jen `GET`/`HEAD`/`POST`/`OPTIONS`
+(`http.allowed_methods`), cookie session `HttpOnly` + `SameSite=Lax` + `Secure` při HTTPS, bezpečnostní
+hlavičky (`http.security_headers`), přísná validace (`pwe.strict_validation => 1`), kontrola UTF-8
+vstupu (`pwe.utf8_check => 1`), sonda `/healthz` (`pwe.health_path`), SMTP přihlášení jen přes TLS.
+Přehled klíčů s výchozí hodnotou enginu a generátoru: [`docs/03`](docs/03-struktura-webu.md#confwebconf);
+`PWE_CONF_<sekce>_<klic>` přepíše jen klíč, který v `conf/web.conf` existuje.
 
 ## 1. Zlatá pravidla (nikdy neporušuj)
 
@@ -60,37 +80,59 @@ jen ke čtení); znak dolaru se v `ARGS` a `Q` píše zdvojeně (`$$`).
    (`=head2 B<[Public] nazev()>`) a dokumentaci piš česky — kvůli konzistenci se
    stávajícím kódem.
 2. **Konvence názvů je striktní.** Modul `Foo` musí být v `Foo/Foo.pm` s balíčkem
-   `Pages::Foo::Foo` (resp. `Services::`, `Entities::`, `Sites::`). Loadery
-   ignorují vše, kde se název adresáře ≠ název `.pm` ≠ poslední část balíčku.
+   `Pages::Foo::Foo` (resp. `Services::`, `Entities::`, `Sites::`) a `Foo` je identifikátor Perlu
+   (písmena, číslice, podtržítko; začíná písmenem). Adresář, ve kterém soubor `Foo.pm` není, loader
+   přeskočí **bez záznamu v logu**; modul se špatným řádkem `package` se nenačte a v logu je
+   `[E] … failed construction`. Akce, injektory a validátory nezačínají podtržítkem.
 3. **Závislosti se nevyžadují přes `use`/`require`.** Engine je předává konstruktorem
    a injektory `Service_X` / `Site_Y`. Nikdy v Page/Service/Entity nepiš
    `use Libs::...;` na enginové třídy (výjimkou je mrtvý blok `KOMODO`).
 4. **Každý modul musí mít blok `sub KOMODO { return; ... }`.** Je to mrtvý kód jen
    pro IDE (rozpozná `my ($CONF,$LOG,...)` globály). Nevynechávej ho, nevolej ho.
 5. **Soubory `rb.tmpl` a `rb_<LANG>.tmpl` musí končit prázdným řádkem** (známý bug
-   resource bundle parseru) a musí existovat pro každý jazyk z `http.languages`.
+   resource bundle parseru) a mají existovat pro každý jazyk z `http.languages` (chybí-li soubor
+   jazyka, engine použije texty výchozího jazyka a `make check` vypíše varování).
 6. **Výchozí UI je Bootstrap 5.3.8 + jQuery 4.0.0 + Font Awesome 6.4.2** z `PWE/assets`
    (`assets/css/bootstrap-5.3.8/`, `assets/javascript/jquery-4.0.0/`). Piš Bootstrap 5 markup
    (`data-bs-*`, `btn-close`, `form-select`, `row/col`, `navbar-expand-lg`); Bootstrap 3 třídy
    (`btn-default`, `panel`, `form-group`, `glyphicon`, `data-toggle`) nepoužívej. Inline skripty
    spouštěj `$(function(){...})`, ne `$(window).load(...)` (jQuery 4 ho nemá).
-7. **Pád metody není fatální.** Engine `die` odchytí, modul odregistruje, pošle
-   e-mail report a znovu načte. Nepiš obranný kód „aby nespadl server“ — piš
-   čitelný kód a chyby validuj přes atributy stránky.
+7. **Pád metody není fatální.** Engine `die` odchytí, zaloguje a pošle e-mail report; **stránku**
+   odregistruje a znovu načte (nová instance, kód se nerekompiluje), služba a vzhled zůstávají ve
+   stejné instanci. Request končí kódem 500, proces běží dál. Nepiš obranný kód „aby nespadl
+   server“ — piš čitelný kód a chyby validuj přes atributy stránky.
 8. **Injektovaná služba/vzhled musí být dostupná** — buď vlastní modul webu, nebo
    název uvedený v `pwe.core_services`/`core_sites`; jinak engine stránku odregistruje.
+9. **Výstup escapuj, zápis jen přes POST s tokenem.** Template Toolkit nic neescapuje sám: každou
+   hodnotu z databáze, requestu nebo konfigurace tiskni přes `| html` (v URL `| uri`, v JavaScriptu
+   `| js` nebo `| json`). Akce, která mění data, přijímá jen POST — deklaruj to atributem
+   `$self->{'method'}->{<akce>} = ['POST'];` (jiná metoda = 405 s hlavičkou `Allow`) — a změna se
+   odesílá formulářem, ne odkazem. Každý formulář s metodou POST vkládá
+   `[% INCLUDE templates/csrf.html %]`: s `http.csrf_check => 1` (výchozí u webu z generátoru) engine
+   request bez platného tokenu odmítne (403); AJAX z `pwe.js` posílá token sám, akci volanou cizím
+   systémem (webhook) vyjmi `$self->{'csrf'}->{<akce>} = 0` a ověř jinak. Přesměrování
+   `$WEB->redirect($WEB->url(page => …, func => …))` (jen místní cíl). Nahrané soubory:
+   `saveUploadFile` vždy s omezením typu a velikosti (5. argument `{ext, max_size, max_files, rename}`).
+10. **Akci ukonči `return;`.** Návratová hodnota 400–599 (i náhodná, z posledního
+    příkazu) připojí k odpovědi chybovou stránku. Chybový kód vracej **před** prvním výstupem
+    (`$WEB->print*`): po odeslání hlaviček se chybová stránka už nepřipojí a klient dostane useknutou
+    odpověď (`[E] Response already started …` v logu). Zápis do databáze potvrď `commit` — nepotvrzenou
+    transakci engine na konci requestu zahodí.
 
 ## 2. Než začneš generovat stránku
 
 Použij `make module TYPE=page WEB=<web> NAME=<Nazev> ARGS='--site Default --services ...'`
-(CLI, `PWE/tools/new-module.pl`) nebo vestavěnou stránku **`pweCreator`**
-(`?page=pweCreator`, přístup jen pro skupinu `admin`). Oba generují ze stejných
-kanonických šablon kostry: `PWE/Pages/pweCreator/page.tmpl`, `service.tmpl`,
-`site.tmpl`, `entity.tmpl`. Teprve když ani jedno nejde, zkopíruj kostru z
-existujícího sourozence.
+(`PWE/tools/new-module.pl`; stejně `TYPE=service|site|entity`). Kostry vznikají z kanonických šablon
+`PWE/tools/templates/{page,service,site,entity}.tmpl`; názvy ve volbách smějí být jen identifikátory.
+Když nástroj použít nejde, založ modul ručně podle **úplné kostry v dokumentaci** (shodné se
+šablonami, hlídá to test): stránka [`docs/04`](docs/04-stranky.md#kostra), vzhled včetně varianty
+bez databáze a odvozeného vzhledu [`docs/07`](docs/07-vzhled-site.md#modul-vzhledu), služba
+[`docs/08`](docs/08-sluzby.md#kontrakt), entita [`docs/09`](docs/09-databaze-a-entity.md#definice).
+Generátor kódu v prohlížeči engine nemá.
 
 ## 3. Minimální kostra stránky (zkopíruj a uprav)
 
+<!-- kompilace: plain Pages/mojeStranka/mojeStranka.pm -->
 ```perl
 package Pages::mojeStranka::mojeStranka;
 
@@ -119,10 +161,10 @@ sub Site_Default {                              # injektuje vzhled (render API)
 sub KOMODO {
     return;
     require Libs::Config; require Libs::Log; require Libs::Validate;
-    require Libs::DBI; require Libs::Entities; require Libs::User;
+    require Libs::MyDBI; require Libs::Entities; require Libs::User;
     require Sites::Default::Default;
     $CONF = new Libs::Config; $LOG = new Libs::Log; $VALIDATE = new Libs::Validate;
-    $DBI = new Libs::DBI; $ENTITIES = new Libs::Entities; $USER = new Libs::User;
+    $DBI = new Libs::MyDBI; $ENTITIES = new Libs::Entities; $USER = new Libs::User;
     $WEB = new Sites::Default::Default;
 }
 
@@ -132,42 +174,53 @@ sub default {
     $WEB->printHttpHeader();
     $WEB->printHtmlHeader();
     $WEB->printHtmlLayout(html_main => "Pages/mojeStranka/main.html");
+    return;
 }
 
 1;
 ```
 
 Ke stránce patří soubory ve stejném adresáři: `main.html`, `msg.html`,
-`rb.tmpl` a `rb_<LANG>.tmpl` pro každý další jazyk z `conf` `http.languages`.
+`rb.tmpl` a `rb_<LANG>.tmpl` pro každý další jazyk z `conf` `http.languages`. Kostra je zkrácená
+(bez POD a chybové metody) — úplná, jak ji vytvoří `make module`, je v
+[`docs/04-stranky.md`](docs/04-stranky.md#kostra); nový modul má mít POD podle oddílu 8.
 
 ## 4. Co která globální proměnná umí (cheat sheet)
 
 | Proměnná    | Třída              | Typické použití |
 |-------------|--------------------|-----------------|
-| `$USER`     | Libs::User         | `getParam($k,0,$def)`, `getSid()`, `setParameter()`, `getRequestMethod()`, `saveUploadFile()`, `setOpts/getOpts` |
-| `$WEB`      | Sites::*/Libs::Web | `setIDP()`, `printHttpHeader()`, `printHtmlLayout()`, `printAjaxLayout()`, `setMessenger()`, `genTmpl()` |
-| `$DBI`      | Libs::MyDBI        | `select($dbid,$sql,$bind)`, `insert`, `update`, `delete`, `commit`, `getDAO()` |
+| `$USER`     | Libs::User         | `getParam($k,0,$def)`, `getSid()`, `getUid()`, `setParameter()`, `getRequestMethod()`, `saveUploadFile()`, `setOpts/getOpts`, `csrfToken()`, `genToken()`, `regenerateSid()`, `destroySession()` |
+| `$WEB`      | Sites::*/Libs::Web | `setIDP()`, `printHttpHeader()`, `printHtmlLayout()`, `printAjaxLayout()`, `setMessenger()`, `genTmpl()`, `redirect()`, `url()`, `absUrl()`, `setMeta()` |
+| `$DBI`      | Libs::MyDBI        | `select($dbid,$sql,$bind)`, `insert`, `update`, `delete`, `commit`, `getDAO()`, `sessionLock()` |
 | `$ENTITIES` | Libs::Entities     | `createEntityObject('Name',$opts)`, `getEntityObject()` |
-| `$VALIDATE` | Libs::Validate     | `validate(['is_email','err',$v])`, `is_*()` |
-| `$CONF`     | Libs::Config       | `getValue('sekce','klic',$def)`, `getHome()`, `getCore()`, `resolveFile()` |
-| `$LOG`      | Libs::Log          | `error()`, `info()`, `debug()`, `delay()` |
+| `$VALIDATE` | Libs::Validate     | `validate(['is_email','err',$v])`, `is_*()`, `secure_compare($a,$b)`, `is_local_url()`, `escape_html()` |
+| `$CONF`     | Libs::Config       | `getValue('sekce','klic',$def)`, `getHome()`, `getCore()`, `resolveFile()`, `isDevelopment()` |
+| `$LOG`      | Libs::Log          | `error()`, `info()`, `debug()`, `delay()`, `mask($nazev,$hodnota)`, `getRequestId()` |
 
 Služby (`$TABLE`, `$EMAIL`, …) získáš deklarací `sub Service_DBTable { $TABLE = $_[1] }`.
 
 ## 5. Validace vstupu — deklarativně, ne ručně
 
 V `new()` nastav atributy a engine je spustí PŘED tvou funkcí; při chybě zavolá
-metodu z `$self->{'error'}->{func}`:
+metodu z `$self->{'error'}->{func}`. **Validuj každou hodnotu, kterou akce čte** (i skrytá pole, id
+v URL a hodnoty výběrů), a každé akci s validací dej atribut `error` — bez něj engine
+s `pwe.strict_validation => 1` (výchozí u webu z generátoru) vrátí při chybě 400 a akci nezavolá
+(bez klíče ji zavolá s polem chyb):
 
 ```perl
 $self->{'func'}->{'form'}  = [];
 $self->{'error'}->{'form'} = "error";
+$self->{'method'}->{'form'} = ['POST'];          # akce meni data: jen POST (jinak 405)
 $self->{'defined'} = { form => { parameters => ['email','fullname'] } };
 $self->{'rules'}->{'form'}->{'email'} = [ ['is_email','error_email','parameter'] ];
 ```
 
-Detaily: [`docs/05-validace.md`](docs/05-validace.md). Při POST musí být `page` a
-`func` v těle formuláře (CGI.pm na POST ignoruje query string).
+Detaily: [`docs/05-validace.md`](docs/05-validace.md). V regulárních výrazech pravidel piš kotvy
+`\A` a `\z` (ne `^` a `$` — `$` přijme koncový nový řádek). Při POST posílej `page` a `func` ve
+skrytých polích formuláře: CGI.pm na POST čte parametry jen z těla (engine si `page` a `func` od
+verze 2.2.0 doplní i z query stringu, ostatní parametry ne). Do formuláře patří i
+`[% INCLUDE templates/csrf.html %]` (pravidlo 9). Tajné hodnoty (klíč cronu, token) porovnávej
+`$VALIDATE->secure_compare($a, $b)`, ne `eq`.
 
 ## 6. Kontroly při změnách
 
@@ -197,9 +250,10 @@ Detaily: [`docs/05-validace.md`](docs/05-validace.md). Při POST musí být `pag
     `make new` běží na hostiteli).
   - **Image vzorových webů** (4, staví je přímo `Dockerfile` vzorového webu): `pwe-example-static` =
     `pwe-base` + engine + `webapps/example.web`; `pwe-example-mariadb|mysql|postgres` = `pwe-<profil>`
-    + engine + `webapps/example-db.web`. Jsou samy spustitelné, ale jen jako ukázka — každý návštěvník
-    vzorového webu je ve skupině `admin` včetně generátoru kódu `pweCreator`; pro veřejný provoz určené
-    nejsou (vstupní skript na to při startu serveru upozorní: `[entrypoint] VAROVANI: bezi vzorovy web …`).
+    + engine + `webapps/example-db.web`. Jsou samy spustitelné, ale jen jako ukázka — stránky
+    (formuláře, zakládání záznamů) jsou ve vzorovém webu dostupné komukoli, soubory smí nahrávat jen
+    přihlášený uživatel nebo kdokoli ve vývojovém režimu; pro veřejný provoz
+    určené nejsou (vstupní skript na to při startu serveru upozorní: `[entrypoint] VAROVANI: bezi vzorovy web …`).
   - Image `pwe` (samotný engine) a `pwe-static` z verze 2.2.0 byly zrušeny.
   - **Každý image má právě dva tagy: `<verze>`** (obsah `PWE/VERSION`, tvar `X.Y.Z`) **a `latest`.**
     Tagy podle větve gitu neexistují (žádné `master`, `pwe.ai`, `pr-N`). Oba tagy se přepisují každým
@@ -242,7 +296,8 @@ Detaily: [`docs/05-validace.md`](docs/05-validace.md). Při POST musí být `pag
     **jediný `FROM`** `pwe-<profil>:<tag>`, u webu bez databáze `pwe-base:<tag>` (výchozí
     `PWE_IMAGE_TAG=latest`; žádný image `pwe`, `COPY --from` ani `PWE_ENGINE_TAG`), engine zkopírovaný
     z kontextu sestavení (`COPY --link` položek `PWE/` kromě `PWE/t`, `PWE/docker` a `PWE/tools` do `/PWE/PWE`), web
-    do `/PWE/webapps/<web>`, zapečené `PWE_CONF_pwe_home` a `PWE_PROFILE`, vlastní `LABEL`,
+    do `/PWE/webapps/<web>`, zapečené `PWE_CONF_pwe_home`, `PWE_PROFILE` a `PWE_CONF_pwe_development=0`
+    (image webu je vždy v provozním režimu), vlastní `LABEL`,
     pracovní adresáře a `conf/database.conf` založené při sestavení (jediný `RUN`). **Sestavuje se vždy
     z kořene repozitáře**; verzi enginu v image určuje pracovní kopie, `PWE_IMAGE_TAG` vybírá jen
     závislostní image. `make check` na `Dockerfile` ze starší šablony upozorní (`WARN Dockerfile je ze
@@ -276,6 +331,13 @@ Detaily: [`docs/05-validace.md`](docs/05-validace.md). Při POST musí být `pag
   `PWE_CONF_pwe_home=$PWD/ PWE_CONF_pwe_core=/PWE/PWE/ SCRIPT_FILENAME=/pwe.fcgi REQUEST_METHOD=GET QUERY_STRING='page=X' perl /PWE/PWE/pwe.fcgi`.
 - Po vygenerování stránky ověř `make check WEB=<web>` a dostupnost na
   `http://127.0.0.1:7778/?page=<jmeno>&func=default` (změna `.pm` vyžaduje `make restart`).
+  Vývojový stack zveřejňuje porty (web, databáze, Mailpit) jen na `127.0.0.1`; jinou adresu určuje
+  `PWE_BIND_ADDR`. Nastavení webu (`pwe.assets_dir`, `pwe.save_opt_to`, …) stack nepřepisuje — platí
+  `conf/web.conf`; `make check` varuje na zapnutý `pwe.development`, ukázkovou stránku `formExamples`,
+  `Dockerfile` bez `PWE_CONF_pwe_development=0`, vypnutý nebo chybějící `http.csrf_check`, vypnutý
+  `http.cookie_httponly` a na formulář s `method="post"` bez tokenu proti CSRF (`soubor:řádek`).
+  `make cgi` s POST na web s `http.csrf_check` potřebuje cookie a `csrf_token` z předchozího GET
+  ([`docs/16`](docs/16-nastroje.md#pwetoolspwe-cgish--jeden-request-bez-serveru)).
   `make run` odmítne neznámý profil (`Neznamy profil nebo prikaz`) a varuje (`[run-webapp] POZOR`,
   `[entrypoint] VAROVANI`), když profil neodpovídá `conf/` webu — web bez databáze spouštěj
   s `PROFILE=static`.
@@ -298,7 +360,7 @@ Detaily: [`docs/05-validace.md`](docs/05-validace.md). Při POST musí být `pag
 
 | Smíš upravovat | Needitovat bez vyžádání |
 |----------------|--------------------------|
-| `webapps/<nazev>/` **nového** webu, na kterém pracuješ (Pages, Services, Entities, Sites, conf, static, README) | `PWE/Libs/`, `PWE/pwe.fcgi`, `PWE/templates/Http*.tmpl` (jádro enginu) |
+| `webapps/<nazev>/` **nového** webu, na kterém pracuješ (Pages, Services, Entities, Sites, conf, static, README) | `PWE/Libs/`, `PWE/pwe.fcgi`, `PWE/templates/` (jádro enginu; šablony `HttpHeader*.tmpl` engine od 3.0.0 nemá — HTTP hlavičky sestavuje `Libs::Web`) |
 | `PWE/Pages/`, `PWE/Sites/`, `PWE/Services/`, `PWE/Entities/` (sdílené moduly) — jen opravy chyb s testem | `webapps/example.web`, `webapps/example-db.web` (referenční vzory) |
 | `PWE/t/`, `PWE/tools/`, `docs/`, `AGENTS.md`, `Makefile`, `docker-compose.yml`, `docker-compose/` | `webapps-example/*` (historické weby, jen ukázky použití; nejsou v gitu) |
 | `PWE/docker/`, `docker-bake.hcl`, `.github/` (sestavení a publikace image) — jen změny, které platí pro všechny weby | `kubernetes/local.env`, `kubernetes/secrets-*.yml` (místní nastavení a hesla, mimo git — ani nečíst) |
@@ -315,7 +377,20 @@ Detaily: [`docs/05-validace.md`](docs/05-validace.md). Při POST musí být `pag
   jen `PWE/docker/entrypoint.sh` (dědí ho všechny image včetně image webu, web vlastní kopii nemá)
   a šablona `Dockerfile` webu je jen v `PWE/tools/new-webapp.pl` (funkce `gen_dockerfile`):
   `Dockerfile` vzorových webů (`webapps/example*.web/Dockerfile`) s výstupem generátoru musí zůstat
-  shodný a web nesmí mít `entrypoint.sh` — hlídá to `PWE/t/14-tools.t`. Šablona vyjmenovává položky
+  shodný a web nesmí mít `entrypoint.sh` — hlídá to `PWE/t/14-tools.t`. Stejně musí s výstupem
+  generátoru (`--examples --title "PWE <web>"`, u `example-db.web` `--db mariadb`) zůstat shodné
+  i ostatní generované soubory vzorových webů (`conf/web.conf`, `conf/<profil>.conf`, `Sites/Default`,
+  `Services/UserAccount`, `Pages/default/default.pm`, `.htaccess`, `.gitignore`, …) — hlídá to
+  `PWE/t/29-tools-security.t`; změna šablony generátoru tedy znamená vygenerovat je znovu. **Stránky
+  dokumentace** vzorových webů (`Pages/docs`, `Pages/doc*`, `Services/DocSource`, v `example-db.web`
+  i `Pages/docDao|docEntity|docDBTable|docSession`, `Services/DocNotes`, `Entities/DocNote`) mají zdroj
+  v `PWE/tools/templates/examples/{common,db}` — obyčejné soubory, které generátor s `--examples` kopíruje
+  beze změny (funkce `put_examples`; texty `rb*.tmpl` rozdělí podle `--lang`). Po změně zdroje přenes
+  soubory do obou vzorových webů; shodu zdroj = výstup generátoru = vzorové weby (i kroky migrace
+  `doc_peaks`/`doc_notes`: nový web MariaDB/MySQL 2–4, PostgreSQL 2–5; `example-db.web` 6–8, resp. 18–21)
+  hlídá `PWE/t/33-example-docs.t`. Kód zobrazený na stránce čte služba `Services::DocSource` ze souborů
+  webu podle značek `# doc:begin nazev` / `# doc:end nazev` (v šabloně `[% # doc:begin nazev %]`) — při
+  úpravě stránky značky zachovej. Šablona vyjmenovává položky
   adresáře `PWE/` (kromě `t`, `docker` a `tools`): nová položka přímo v `PWE/` znamená doplnit `COPY` do
   šablony a `Dockerfile` vzorových webů vygenerovat znovu (i to hlídá `PWE/t/14-tools.t`). Změna
   balíčků stage `base`

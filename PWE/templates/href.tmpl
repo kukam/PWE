@@ -1,8 +1,11 @@
 
+[%# Atributy odkazu: bezny odkaz, nebo AJAX (ajaxjson = replaceHTML, ajaxhtml = replaceHTMLSimple z pwe.js).
+    Adresa (href) se predava neescapovana - sablona ji escapuje sama a do JavaScriptu ji nevklada (pwe.js si ji
+    precte z atributu data-pwe-href). src a dst jsou vyrazy JavaScriptu (napr. "$('#cil')"), nikdy data od uzivatele. %]
 [% IF ajaxjson %]
-onclick="replaceHTML('[% href %]',[% IF src %][% src %][% ELSE %]$(this)[% END %]); return false;" href=""
+data-pwe-href="[% href | html %]" onclick="replaceHTML(this.getAttribute(&#39;data-pwe-href&#39;),[% IF src %][% src | html %][% ELSE %]$(this)[% END %]); return false;" href=""
 [% ELSIF ajaxhtml %]
-onclick="replaceHTMLSimple('[% href %]',[% IF src %][% src %][% ELSE %]$(this)[% END %],[% IF dst %][% dst %][% ELSE %]$(this)[% END %]); return false;" href=""
+data-pwe-href="[% href | html %]" onclick="replaceHTMLSimple(this.getAttribute(&#39;data-pwe-href&#39;),[% IF src %][% src | html %][% ELSE %]$(this)[% END %],[% IF dst %][% dst | html %][% ELSE %]$(this)[% END %]); return false;" href=""
 [% ELSE %]
-href="[% href %]"
+href="[% href | html %]"
 [% END %]

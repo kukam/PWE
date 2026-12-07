@@ -100,12 +100,12 @@ sub KOMODO {
     require Libs::Config;
     require Libs::Log;
     require Libs::Validate;
-    require Libs::DBI;
+    require Libs::MyDBI;
     require Libs::User;
     $CONF     = new Libs::Config;
     $LOG      = new Libs::Log;
     $VALIDATE = new Libs::Validate;
-    $DBI      = new Libs::DBI;
+    $DBI      = new Libs::MyDBI;
     $USER     = new Libs::User;
 }
 

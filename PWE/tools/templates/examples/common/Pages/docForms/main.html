@@ -1,0 +1,55 @@
+[% PROCESS templates/resource_bundle.tmpl %]
+[% WRAPPER Services/DocSource/page.html %]
+
+[% WRAPPER Services/DocSource/example.html title=rb.form_title text=rb.form_text code=[doc.source.form, doc.source.attributes] %]
+[% # doc:begin form %]
+<form action="[% script_name | html %]" method="POST">
+  [% INCLUDE templates/csrf.html %]
+  <input type="hidden" name="page" value="docForms" />
+  <input type="hidden" name="func" value="send" />
+  <div class="mb-3">
+    <label class="form-label" for="doc-form-name">[% rb.form_name %]</label>
+    <input type="text" class="form-control" id="doc-form-name" name="name" maxlength="60" required value="[% parameters.name | html %]" />
+  </div>
+  <div class="mb-3">
+    <label class="form-label" for="doc-form-email">[% rb.form_email %]</label>
+    <input type="email" class="form-control" id="doc-form-email" name="email" maxlength="254" required value="[% parameters.email | html %]" />
+  </div>
+  <div class="mb-3">
+    <label class="form-label" for="doc-form-topic">[% rb.form_topic %]</label>
+    <select class="form-select" id="doc-form-topic" name="topic">
+      [% FOREACH topic IN ['question', 'bug', 'praise'] %]
+      <option value="[% topic | html %]"[% IF parameters.topic == topic %] selected[% END %]>[% rb.topic.$topic %]</option>
+      [% END %]
+    </select>
+  </div>
+  <div class="mb-3">
+    <label class="form-label" for="doc-form-message">[% rb.form_message %]</label>
+    <textarea class="form-control" id="doc-form-message" name="message" rows="3" maxlength="500">[% parameters.message | html %]</textarea>
+  </div>
+  <div class="form-check mb-3">
+    <input type="checkbox" class="form-check-input" id="doc-form-copy" name="copy" value="1"[% IF parameters.copy %] checked[% END %] />
+    <label class="form-check-label" for="doc-form-copy">[% rb.form_copy %]</label>
+  </div>
+  <button type="submit" class="btn btn-primary">[% rb.form_submit %]</button>
+</form>
+[% # doc:end form %]
+[% END %]
+
+[% WRAPPER Services/DocSource/example.html title=rb.send_title text=rb.send_text code=[doc.source.send, doc.source.sent, doc.source.error] %]
+<p class="mb-0">[% rb.send_result %]</p>
+[% END %]
+
+[% WRAPPER Services/DocSource/example.html title=rb.reject_title text=rb.reject_text code=[doc.source.rejectTemplate] %]
+[% # doc:begin rejectTemplate %]
+<p><a class="btn btn-outline-secondary" href="[% pwe.url(page='docForms', func='send') | html %]">[% rb.reject_get %]</a></p>
+<form action="[% script_name | html %]" method="POST" class="mb-0">
+  <input type="hidden" name="csrf_token" value="neplatny-token" />
+  <input type="hidden" name="page" value="docForms" />
+  <input type="hidden" name="func" value="send" />
+  <button type="submit" class="btn btn-outline-secondary">[% rb.reject_token %]</button>
+</form>
+[% # doc:end rejectTemplate %]
+[% END %]
+
+[% END %]

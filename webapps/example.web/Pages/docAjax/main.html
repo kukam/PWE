@@ -1,0 +1,38 @@
+[% PROCESS templates/resource_bundle.tmpl %]
+[% WRAPPER Services/DocSource/page.html %]
+
+[% WRAPPER Services/DocSource/example.html title=rb.clock_title text=rb.clock_text code=[doc.source.clockLink, doc.source.clock, doc.source.clockTemplate] %]
+[% # doc:begin clockLink %]
+[% clock_url = pwe.url(page='docAjax', func='clock') %]
+<p><a id="doc-clock-link" class="btn btn-primary" [% INCLUDE templates/href.tmpl ajaxjson="1" href=clock_url %]>[% rb.clock_button %]</a></p>
+<div id="doc-clock">[% INCLUDE Pages/docAjax/clock.html %]</div>
+[% # doc:end clockLink %]
+[% END %]
+
+[% WRAPPER Services/DocSource/example.html title=rb.fragment_title text=rb.fragment_text code=[doc.source.fragmentLink, doc.source.fragment] %]
+[% # doc:begin fragmentLink %]
+[% fragment_url = pwe.url(page='docAjax', func='fragment') %]
+<p><a id="doc-fragment-link" class="btn btn-primary" [% INCLUDE templates/href.tmpl ajaxhtml="1" href=fragment_url dst="\$('#doc-fragment')" %]>[% rb.fragment_button %]</a></p>
+<div id="doc-fragment" class="text-body-secondary">[% rb.fragment_empty %]</div>
+[% # doc:end fragmentLink %]
+[% END %]
+
+[% WRAPPER Services/DocSource/example.html title=rb.echo_title text=rb.echo_text code=[doc.source.echoForm, doc.source.attributes, doc.source.echo, doc.source.echoTemplate, doc.source.error] %]
+[% # doc:begin echoForm %]
+<form id="doc-echo-form" action="[% script_name | html %]" method="POST" class="row g-2 mb-3">
+  [% INCLUDE templates/csrf.html %]
+  <input type="hidden" name="page" value="docAjax" />
+  <input type="hidden" name="func" value="echo" />
+  <div class="col"><input type="text" class="form-control" name="text" maxlength="80" aria-label="[% rb.echo_label %]" /></div>
+  <div class="col-auto"><button type="submit" class="btn btn-primary">[% rb.echo_submit %]</button></div>
+</form>
+<div id="doc-echo">[% INCLUDE Pages/docAjax/echo.html %]</div>
+<script>
+$(function () {
+    AjaxFormAppender($("#doc-echo-form"));
+});
+</script>
+[% # doc:end echoForm %]
+[% END %]
+
+[% END %]

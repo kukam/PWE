@@ -1,0 +1,69 @@
+package [% services_dir %]::[% servicename %]::[% servicename %];
+
+=head1 NAME
+
+[% services_dir %]::[% servicename %]::[% servicename %] - sluzba [% servicename %]
+
+=cut
+
+use strict;
+
+my ([% variables %]);
+
+=head2 B<[Public] new($conf,$log,$validate,$dbi,$entities,$user,$web)>
+
+    Konstruktor sluzby (vola ho loader pri startu enginu). Sluzba je jedna instance na proces;
+    stranky, vzhledy a jine sluzby ji dostanou metodou Service_[% servicename %].
+
+=cut
+
+sub new {
+    my ($class, $conf, $log, $validate, $dbi, $entities, $user, $web) = @_;
+
+    $DBI      = $dbi;
+    $LOG      = $log;
+    $WEB      = $web;
+    $CONF     = $conf;
+    $USER     = $user;
+    $VALIDATE = $validate;
+    $ENTITIES = $entities;
+
+    my $self = {};
+
+    bless $self, $class;
+    return $self;
+}
+[% FOREACH s = services %]
+=head2 B<[Private] Service_[% s %]($service)>
+
+    Injektaz sluzby [% s %] (vola loader).
+
+=cut
+
+sub Service_[% s %] {
+    my ($self, $input) = @_;
+    [% servicemap.$s %] = $input;
+}
+[% END %]
+# KOMODO-IDE/KOMODO-EDIT
+sub KOMODO {
+    return;
+    require Libs::Config;
+    require Libs::Log;
+    require Libs::Validate;
+    require Libs::MyDBI;
+    require Libs::Entities;
+    require Libs::User;
+    require Libs::Web;[% FOREACH s = services %]
+    require [% services_dir %]::[% s %]::[% s %];[% END %]
+    $CONF     = new Libs::Config;
+    $LOG      = new Libs::Log;
+    $VALIDATE = new Libs::Validate;
+    $DBI      = new Libs::MyDBI;
+    $ENTITIES = new Libs::Entities;
+    $USER     = new Libs::User;
+    $WEB      = new Libs::Web;[% FOREACH s = services %]
+    [% servicemap.$s %] = new [% services_dir %]::[% s %]::[% s %];[% END %]
+}
+
+1;

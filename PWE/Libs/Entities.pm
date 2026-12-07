@@ -13,6 +13,7 @@ Libs::Entities - loader entit (objektovych obalek DB tabulek) a jejich pouziti p
 =cut
 
 use strict;
+use Libs::MyDBI::DAO;    # logValue() pro texty do logu
 
 my ($CONF, $LOG, $VALIDATE, $DBI, $USER, $WEB);
 
@@ -81,18 +82,38 @@ sub findEntities {
     return @entities;
 }
 
+=head2 B<[Private] validName($entity)>
+
+    Vraci 1, pokud je $entity platny nazev entity - identifikator Perlu (pismena, cislice,
+    podtrzitko; nezacina cislici), jinak 0. Nazev se sklada do nazvu tridy a cesty k souboru
+    (Entities::<X>::<X>, Entities/<X>/<X>.pm); nic jineho se do nich dostat nesmi.
+
+=cut
+
+sub validName {
+    my ($self, $entity) = @_;
+    return ((defined($entity) and !ref($entity) and ($entity =~ /^[A-Za-z_][A-Za-z0-9_]*\z/)) ? 1 : 0);
+}
+
 =head2 B<[Private] loadEntity($entity)>
 
     Nacte modul Entities::<entity>::<entity> a vytvori sdilenou instanci (createEntityObject
     s {disable_db_pooler => 1}). Vraci 1/0. Bez databaze (nebo bez tabulky v DAO mape)
-    konstruktor entity selze a entita se nenacte - zaloguje se chyba.
+    konstruktor entity selze a entita se nenacte - zaloguje se chyba a entita v seznamu
+    nactenych (getLoadEntitiesList) neni. Neplatny nazev (viz validName) vraci 0.
 
 =cut
 
 sub loadEntity {
     my ($self, $entity) = @_;
 
-    eval "local \$SIG{__DIE__} = 'DEFAULT'; require Entities::${entity}::${entity};";
+    unless ($self->validName($entity)) {
+        $LOG->error("loading entity: invalid entity name");
+        return 0;
+    }
+
+    # require s cestou k souboru (bez retezcoveho eval - nazev entity se nevykonava jako kod)
+    eval { local $SIG{__DIE__} = 'DEFAULT'; require "Entities/$entity/$entity.pm"; };
 
     if ($@) {
         chomp($@);
@@ -101,13 +122,19 @@ sub loadEntity {
         return 0;
     }
 
-    $self->{'entities'}->{$entity} = $self->createEntityObject($entity, {disable_db_pooler => 1});
+    my $ENTITY = $self->createEntityObject($entity, {disable_db_pooler => 1});
 
-    if ($self->isExistEntity($entity)) {
-        $LOG->debug("Loading entity: $entity [ OK ]");
-        return 1;
+    unless ($ENTITY) {
+
+        # Sdilenou instanci se nepodarilo vytvorit: entita neni nactena (ani v seznamu).
+        $self->unloadEntity($entity);
+        return 0;
     }
-    return 0;
+
+    $self->{'entities'}->{$entity} = $ENTITY;
+
+    $LOG->debug("Loading entity: $entity [ OK ]");
+    return 1;
 }
 
 =head2 B<[Public] createEntityObject($entity,$opts)>
@@ -119,31 +146,32 @@ sub loadEntity {
       createEntityObject('User', {where => "sid = ?", conds => [$sid]}) - nacte radek podle podminky
       createEntityObject('User', {disable_db_pooler => 1})        - sdilene spojeni (pool 0)
 
-    Pri chybe konstruktoru vraci undef a zaloguje chybu. Objekt se po skonceni (DESTROY)
-    sam uvolni z poolu, drzte ho proto jen v lokalni promenne.
+    Pri chybe konstruktoru vraci undef a zaloguje chybu; nactena entita pritom zustava
+    registrovana (chyba jedne instance nesmi vyradit entitu pro cely proces). Objekt se po
+    skonceni (DESTROY) sam uvolni z poolu, drzte ho proto jen v lokalni promenne.
+
+    $entity musi byt nazev entity - identifikator (pismena, cislice, podtrzitko). Jiny retezec
+    vraci undef; nazev se nikdy nevykonava jako kod, presto do nej nepatri hodnota z requestu.
 
 =cut
 
 sub createEntityObject {
     my ($self, $entity, $opts) = @_;
 
-    my $ENTITY = undef;
+    unless ($self->validName($entity)) {
+        $LOG->error("loading entity: invalid entity name");
+        return undef;
+    }
 
-    # BEZ TOHOTO SE NEDAJI PREDAT GLOBALNI PROMENE
-    my $log      = $LOG;
-    my $dbi      = $DBI;
-    my $conf     = $CONF;
-    my $user     = $USER;
-    my $web      = $WEB;
-    my $validate = $VALIDATE;
+    my $ENTITY = undef;
+    my $class  = "Entities::${entity}::${entity}";
 
     $LOG->delay("create_entity_object_$entity");
-    eval "local \$SIG{__DIE__} = 'DEFAULT'; \$ENTITY = new Entities::${entity}::${entity}(\$conf,\$log,\$validate,\$dbi,\$user,\$web,\$opts);";
+    eval { local $SIG{__DIE__} = 'DEFAULT'; $ENTITY = $class->new($CONF, $LOG, $VALIDATE, $DBI, $USER, $WEB, $opts); };
     if ($@ or !$ENTITY) {
         chomp($@);
         $LOG->error("$@");
         $LOG->error("loading entity: failed construction of $entity [ FAILED ]");
-        $self->unloadEntity($entity);
         return undef;
     }
     $LOG->delay("create_entity_object_$entity", "Create entity : $entity");
@@ -160,20 +188,29 @@ sub createEntityObject {
 sub unloadEntity {
     my ($self, $entity) = @_;
 
-    eval "no Entities::${entity}::${entity};";
+    return unless (defined($entity));
 
     delete $self->{'entities'}->{$entity};
 
-    $LOG->info("Unloading entity: $entity [ OK ]");
+    $LOG->info("Unloading entity: " . ($self->validName($entity) ? $entity : "(invalid name)") . " [ OK ]");
 }
 
 =head2 B<[Private] validate([ 'Entities::<entity>::<sloupec>[::<primaryID>]', $error_key, $value ])>
 
     Validace hodnoty sloupcem entity (pouziva Libs::Pages pro atributy 'validate', 'unique'
     a 'rules'). Bez primaryID pouzije sdilenou instanci s vypnutou kontrolou unikatnosti;
-    s primaryID > 0 nacte dany radek (UPDATE), s primaryID = 0 vytvori prazdny (INSERT) -
-    v obou pripadech se kontroluje i unikatnost. Vraci undef (OK), "error_validate_unique__<key>"
-    pri duplicite, "error_validate__<key>" pri neplatne hodnote, nebo "Internal_error-...".
+    s primaryID (neprazdne, jine nez 0) nacte dany radek (UPDATE), s primaryID = 0 nebo prazdnym
+    vytvori prazdny (INSERT) - v obou pripadech se po uspesnem setteru kontroluje i unikatnost
+    hodnoty v tabulce (CheckUniqueValue; u nacteneho radku s vyjimkou jeho samotneho). Vraci
+    undef (OK), "error_validate_unique__<key>" pri duplicite, "error_validate__<key>" pri
+    neplatne hodnote, nebo "Internal_error-...".
+
+    Vyjimka v setteru entity proces neshodi: zaloguje se, odesle se hlaseni chyby a vraci se
+    "Internal_error-entity_crashed:<entity>:<sloupec>"; entita zustava nactena. Kdyz se instanci
+    nepodari vytvorit, vraci "Internal_error-entity_create_failed:<entity>".
+
+    U sdilene instance rozhoduje jen jeji vlastni seznam chyb (getErrorList) - chyba posledni
+    operace na sdilenem spojeni pool 0 (napr. z jineho dotazu) platnou hodnotu neznehodnoti.
 
 =cut
 
@@ -181,29 +218,39 @@ sub validate {
     my $self = shift;
     my @args = (@{$_[0]});
 
-    my ($root, $entity, $method, $primaryID) = split(/\:\:/, $args[0]);
+    # Limit 4: prazdny primarni klic na konci ("Entities::User::email::") zustava definovany (novy
+    # radek s kontrolou unikatnosti) - bez limitu ho split zahodil a kontrola se preskocila.
+    my ($root, $entity, $method, $primaryID) = split(/\:\:/, $args[0], 4);
 
     unless ($self->isExistEntity($entity)) {
-        $LOG->error("Entities:$entity not exists!");
+        $LOG->error("Entities:" . Libs::MyDBI::DAO::logValue($entity) . " not exists!");
         return "Internal_error-entity_not_exist:$entity";
     }
 
     my $ENTITY = undef;
+    my $shared = (defined($primaryID) ? 0 : 1);
 
-    if (!defined($primaryID)) {
+    if ($shared) {
         $ENTITY = $self->getEntityObject($entity);
         $ENTITY->clearAllMethod();
         $ENTITY->setUniqueCheckValue(0);
-    } elsif ($primaryID > 0) {
-        $ENTITY = $self->createEntityObject($entity, $primaryID);
-    } elsif ($primaryID == 0) {
-        $ENTITY = $self->createEntityObject($entity);
-    } else {
+    } elsif ($primaryID =~ /^-/) {
         return "Internal_error-unknown-primaryID";
+    } elsif (length($primaryID) and ($primaryID !~ /^0+$/)) {
+
+        # Primarni klic nemusi byt cislo (UUID, kod) - porovnava se jako retezec.
+        $ENTITY = $self->createEntityObject($entity, $primaryID);
+    } else {
+        $ENTITY = $self->createEntityObject($entity);
+    }
+
+    unless ($ENTITY) {
+        $LOG->error("Entities:$entity object was not created!");
+        return "Internal_error-entity_create_failed:$entity";
     }
 
     unless ($ENTITY->existsPublicMethodName($method)) {
-        $LOG->error("Entities:$entity method:$method not exists!");
+        $LOG->error("Entities:$entity method:" . Libs::MyDBI::DAO::logValue($method) . " not exists!");
         return "Internal_error-entity`s_name_not_exist:$entity:$method";
     }
 
@@ -218,14 +265,28 @@ sub validate {
         my $error = $@;
         $LOG->error($error);
         $LOG->error("ENTITY : $entity [ CRASHED ]");
-        $self->unloadEntity($entity);
-        $LOG->sendErrorReport("ENTITY", $entity, $method, $error);
-        die "Internal error, unknown method entity:$entity, method:$method";
-        exit;
+
+        # Entita zustava nactena (nikdo by ji znovu nenacetl) a vyjimka se dal nesiri: validace bezi
+        # mimo eval volani stranky a neodchycena vyjimka by ukoncila cely proces enginu.
+        eval { local $SIG{__DIE__} = 'DEFAULT'; $ENTITY->clearAllMethod(); };
+        eval { local $SIG{__DIE__} = 'DEFAULT'; $LOG->sendErrorReport("ENTITY", $entity, $method, $error); };
+        return "Internal_error-entity_crashed:$entity:$method";
+    }
+
+    # Atribut 'unique' (instance s primaryID): setter sam unikatnost nekontroluje, tu overuje az
+    # flush(). Validace nic nezapisuje, proto se kontrola vola primo.
+    if (!$shared and (@{$ENTITY->getErrorList()} == 0)) {
+        eval { local $SIG{__DIE__} = 'DEFAULT'; $ENTITY->CheckUniqueValue($method, "Libs::Entities::validate", $ENTITY->getValue($method, 'value')); };
+        if ($@) {
+            chomp($@);
+            $LOG->error("Entities:$entity method:$method unique check failed: $@");
+        }
     }
 
     my $unique_error = $ENTITY->existsUniqueError();
-    my $entity_error = $ENTITY->error();
+
+    # Sdilena instance sedi na spojeni pool 0: jeho chyba (error()) patri jinemu dotazu, ne teto hodnote.
+    my $entity_error = ($shared ? ((@{$ENTITY->getErrorList()} > 0) ? 1 : 0) : $ENTITY->error());
 
     $ENTITY->clearAllMethod();
 
@@ -272,7 +333,7 @@ sub getLoadEntitiesList {
 sub getEntitiesResourceBundleDir {
     my $self    = shift;
     my $result  = [];
-    my $ent_dir = $CONF->getValue("pwe", "entities_dir", undef);
+    my $ent_dir = $CONF->getValue("pwe", "entities_dir", "Entities/");    # stejna vychozi hodnota jako Libs::Config::getModuleRoots
     foreach my $ent_name (@{$self->getLoadEntitiesList()}) {
         push(@{$result}, "$ent_dir$ent_name/");
     }
@@ -303,13 +364,13 @@ sub KOMODO {
     return;
     require Libs::Config;
     require Libs::Log;
-    require Libs::DBI;
+    require Libs::MyDBI;
     require Libs::User;
     require Libs::Web;
     require Libs::Validate;
     $LOG      = new Libs::Log;
     $CONF     = new Libs::Config;
-    $DBI      = new Libs::DBI;
+    $DBI      = new Libs::MyDBI;
     $USER     = new Libs::User;
     $WEB      = new Libs::Web;
     $VALIDATE = new Libs::Validate;

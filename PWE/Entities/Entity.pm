@@ -96,7 +96,7 @@ sub autoUpdateTimestamp {
             and (!defined($self->DAORef->getValue($method1, 'def')))
             and (lc($self->DAORef->getValue($method1, 'type')) =~ /^timestamp/))
         {
-            $self->DAORef->setValue($method1, 'NOW()');
+            $self->DAORef->setValue($method1, \'NOW()');
         }
 
         # SETNEME SLOUPEC V DB POKUD SE JMENUJE created, JE NOVE VYTVAREN,
@@ -106,13 +106,13 @@ sub autoUpdateTimestamp {
             and (defined($self->DAORef->getValue($method1, 'def')))
             and (lc($self->DAORef->getValue($method1, 'type')) =~ /^timestamp/))
         {
-            $self->DAORef->setValue($method1, 'NOW()');
+            $self->DAORef->setValue($method1, \'NOW()');
         }
 
         # SETOVANI TIMESTAMP V MYSQL
         my $def = $self->DAORef->getValue($method1, 'def') || "";
         if (uc($def) eq "CURRENT_TIMESTAMP") {
-            $self->DAORef->setValue($method1, 'CURRENT_TIMESTAMP');
+            $self->DAORef->setValue($method1, \'CURRENT_TIMESTAMP');
         }
     }
 }
@@ -130,12 +130,12 @@ sub KOMODO {
     require Libs::Config;
     require Libs::Log;
     require Libs::Validate;
-    require Libs::DBI;
+    require Libs::MyDBI;
     require Libs::User;
     $CONF     = new Libs::Config;
     $LOG      = new Libs::Log;
     $VALIDATE = new Libs::Validate;
-    $DBI      = new Libs::DBI;
+    $DBI      = new Libs::MyDBI;
     $USER     = new Libs::User;
 }
 

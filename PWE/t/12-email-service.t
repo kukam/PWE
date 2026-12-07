@@ -32,6 +32,7 @@ sub createEntityObject {
     my $o = MockMailQueue->new;
     $o->{'entity'} = $entity;
     $o->{'opts'}   = $opts;
+    $o->{'set'}->{'mid'} = $opts if (defined($opts) and !ref($opts));    # radek nacteny podle mid existuje
     push(@{$self->{'created'}}, $o);
     return $o;
 }
@@ -58,7 +59,7 @@ is($Q->{'set'}->{'subject'},  'S',      'subject');
 is($Q->{'set'}->{'text'},     "\n\nT",  'text');
 is($Q->{'set'}->{'textalt'},  "\n\nALT", 'textalt se uklada (regrese: klic se ignoroval)');
 is($Q->{'set'}->{'cc'},       'c@d.cz', 'cc');
-is($Q->{'set'}->{'started'},  'NOW()',  'started default NOW()');
+is_deeply($Q->{'set'}->{'started'}, \'NOW()', 'started default NOW() - klicove slovo SQL zadane odkazem');
 ok(!exists($Q->{'set'}->{'attachment'}), 'bez attachments se priloha nenastavuje');
 is_deeply($Q->{'calls'}, ['flush', 'logit', 'commit'], 'flush, logit, commit');
 

@@ -1,0 +1,18 @@
+[% # RESOURCE BUNDLE (EN) - documentation: session %]
+
+[% SET rb.h1 = "Session" %]
+[% SET rb.intro = "A web with a database keeps the visitor's state in the <code>session</code> table (the <code>Session</code> service from the engine, <code>pwe.save_opt_to =&gt; &quot;db&quot;</code>). The browser carries only a random session id in a cookie; everything else is on the server." %]
+
+[% SET rb.values_title = "Session values" %]
+[% SET rb.values_text = "The service loads (or creates) the session row at the start of the request and writes it at the end. <code>getValue</code> and <code>setValue</code> work with the columns of the <code>session</code> table &ndash; you add a value of your own (the id of the logged-in user, for example) with a new column in the schema migration. The user's language and the message for the next page are stored in the session too. The <code>User-Agent</code> header is sent by the browser, so it is printed through <code>| html</code> as well; the session id is shown only shortened." %]
+
+[% SET rb.change_title = "A new session id and destroying the session" %]
+[% SET rb.change_text = "After a successful login replace the session id (<code>regenerateSid</code>): an id an attacker might have planted on the victim beforehand stops working. On logout destroy the session (<code>destroySession</code>). A new id also means a new CSRF token. The notes from the page about entities are tied to the session id, so you will not see them after either action." %]
+[% SET rb.change_regenerate = "Replace the session id" %]
+[% SET rb.change_destroy = "Destroy the session" %]
+
+[% SET rb.msg.ok_regenerated = "The session has a new id, the data stayed." %]
+[% SET rb.msg.ok_destroyed = "The session was destroyed, this is a new empty session." %]
+
+[% # POZOR: soubor rb*.tmpl musi koncit prazdnym radkem (bug parseru) %]
+

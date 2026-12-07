@@ -1,0 +1,43 @@
+[% PROCESS templates/resource_bundle.tmpl %]
+[% WRAPPER Services/DocSource/page.html %]
+
+[% WRAPPER Services/DocSource/example.html title=rb.rules_title text=rb.rules_text code=[doc.source.attributes, doc.source.check, doc.source.validator] %]
+[% # doc:begin form %]
+<form action="[% script_name | html %]" method="GET">
+  <input type="hidden" name="page" value="docValidation" />
+  <input type="hidden" name="func" value="check" />
+  [% FOREACH field IN ['email', 'age', 'zip', 'nick'] %]
+  <div class="mb-2">
+    <label class="form-label mb-0" for="doc-[% field | html %]">[% rb.field.$field %]</label>
+    <input type="text" class="form-control" id="doc-[% field | html %]" name="[% field | html %]" value="[% parameters.$field | html %]" />
+  </div>
+  [% END %]
+  <button type="submit" class="btn btn-primary">[% rb.form_submit %]</button>
+</form>
+[% # doc:end form %]
+[% IF checked %]
+<div class="alert alert-success mt-3 mb-0" role="alert">
+  [% rb.checked_ok %]
+  <ul class="mb-0">
+    [% FOREACH field IN ['email', 'age', 'zip', 'nick'] %]
+    [% IF checked.$field.length %]<li><code>[% field | html %]</code> = [% checked.$field | html %]</li>[% END %]
+    [% END %]
+  </ul>
+</div>
+[% END %]
+[% END %]
+
+[% WRAPPER Services/DocSource/example.html title=rb.error_title text=rb.error_text code=[doc.source.error, doc.source.messenger, doc.source.texts, doc.source.form] %]
+[% IF errors %]
+<p>[% rb.error_keys %]</p>
+<ul class="mb-0">
+  [% FOREACH key IN errors %]
+  <li><code>[% key | html %]</code></li>
+  [% END %]
+</ul>
+[% ELSE %]
+<p class="mb-0 text-body-secondary">[% rb.error_none %]</p>
+[% END %]
+[% END %]
+
+[% END %]

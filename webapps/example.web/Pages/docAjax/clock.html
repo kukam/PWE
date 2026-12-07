@@ -1,0 +1,5 @@
+[% PROCESS templates/resource_bundle.tmpl %]
+[% # doc:begin clockTemplate %]
+<span class="badge text-bg-primary">[% clock.time | html %]</span>
+<span class="text-body-secondary">[% rb.clock_requests %] <strong>[% clock.requests | html %]</strong></span>
+[% # doc:end clockTemplate %]

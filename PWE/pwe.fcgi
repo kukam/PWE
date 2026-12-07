@@ -19,12 +19,74 @@ pwe.fcgi - vstupni bod enginu PWE (FastCGI server)
 
     Postavi singletony enginu v poradi Config -> Log -> Validate -> MyDBI -> User -> Web
     -> Entities -> Services -> Sites -> Pages a pak v nekonecne smycce CGI::Fast obsluhuje
-    requesty: precte page/func/opt a session cookie, zavola $USER->newRequest, $SITES/$SERVICES
-    ->newRequest, zkopiruje CGI parametry do $USER a zavola $PAGES->callPageFunc. Ciselny
-    vysledek (404/401/500/400) presmeruje na errorPage. Na konci flush vsech vrstev.
+    requesty (handle_request): precte page/func a session cookie, zavola $USER->newRequest,
+    $SITES/$SERVICES->newRequest, zkopiruje CGI parametry do $USER a zavola
+    $PAGES->callPageFunc. Ciselny vysledek 400-599 presmeruje na errorPage. Na konci flush
+    vsech vrstev a $DBI->endRequest() (finish_request).
 
     Spusteni z prikazove radky (bez FastCGI socketu) funguje jako jednorazove CGI:
       SCRIPT_FILENAME=/pwe.fcgi REQUEST_METHOD=GET QUERY_STRING='page=default&func=default' perl pwe.fcgi
+    Bez SCRIPT_FILENAME se vola pozadovana stranka (page/func), bez REMOTE_ADDR plati 127.0.0.1.
+
+=head1 REQUEST
+
+    Vyjimka v kterekoli fazi requestu (session, sluzby, prava, validace, vzhled, stranka,
+    chybova stranka) proces neukonci: zaloguje se, klient dostane 500 a engine obsluhuje dal.
+    Kdyz akce spadne (nebo vrati chybovy kod) az po odeslani hlavicek odpovedi pres
+    $WEB->printHttpHeader, chybova stranka se za rozepsanou odpoved nepripojuje - odpoved skonci
+    tam, kde je, a chyba je v logu (viz render_error).
+
+    Id requestu: hlavicka X-Request-Id (jen znaky A-Z a-z 0-9 . _ -, nejvys 64), jinak
+    nahodnych 12 hex znaku; je v kazdem radku logu requestu ($LOG->setRequestId).
+
+    Metody HTTP: engine prijima metody z conf http.allowed_methods (vychozi GET HEAD POST PUT
+    PATCH DELETE OPTIONS), jinou odmitne 405 s hlavickou Allow driv, nez zalozi session.
+      HEAD     zpracuje se jako GET (jen akce dostupne pres GET), odpoved je bez tela
+      OPTIONS  204 s hlavickou Allow, stranka se nevola a session se nezaklada; akci, ktera
+               OPTIONS uvadi v atributu method, se request preda (CORS preflight)
+    Akce omezena atributem method vraci pro jinou metodu 405 + Allow.
+
+    Health endpoint: request na cestu z conf pwe.health_path (vychozi /healthz; prazdna hodnota
+    = vypnuto) dostane "200 ok", kdyz projde ping vsech databazovych spojeni nebo web databazi
+    nema, jinak 503. Bez cookie, session, sluzeb a stranek; do logu jen na urovni debug.
+
+    Konfigurace (vse volitelne, vychozi hodnota zachovava drivejsi chovani):
+      pwe.utf8_check          1 = parametr requestu, ktery neni platne UTF-8, znamena 400 (vychozi 0)
+      pwe.static_deny_status  kod pro soubor mimo pwe.assets_* a cestu s ".." (vychozi 401;
+                              404 = odpoved se nelisi od neexistujiciho souboru)
+      pwe.static_session      0 = staticky soubor a 404 mimo stranky bez session, sluzeb a vzhledu
+                              (newRequest/flush); jen kdyz systemPage::file nema omezeni skupin (vychozi 1).
+                              Odpoved takoveho requestu (ani chybova stranka 404/401) neposila session
+                              cookie ($WEB->setSessionCookie(0)).
+      http.csrf_check         viz Libs::Pages (token csrf_token)
+
+    Parametr requestu "opt" uz ukladani session neridi (jen conf pwe.enable_opt).
+
+=head1 UPLOAD
+
+    Telo requestu cte modul CGI.pm (4.x) pri vzniku objektu CGI (CGI::Fast->new); kazdy nahrany
+    soubor (multipart/form-data) uklada do docasneho souboru tridy File::Temp (prava 0600,
+    nahodny nazev, smaze se se zanikem objektu CGI na konci requestu).
+
+      pwe.cgi_disableupload  1 = nahrane soubory se zahazuji, docasne soubory nevznikaji
+      pwe.cgi_maxfilesize    nejvetsi telo requestu v bajtech (vychozi 5 MB), vetsi = 413
+      pwe.cgi_tmpdirectory   adresar docasnych souboru webu, relativne k pwe.home (weby
+                             z generatoru: "ramdisk/"). Docasne soubory uploadu jdou do jeho
+                             podadresare cgitemp/ (napr. <web>/ramdisk/cgitemp/), ktery engine
+                             zalozi pri prvnim uploadu s pravy 0700. Bez klice (nebo s prazdnou
+                             hodnotou) rozhoduje system: promenna prostredi TMPDIR, jinak /tmp.
+      pwe.cgi_maxopentries   NEMA UCINEK: byval to pocet pokusu o zalozeni docasneho souboru
+                             ve starem CGI.pm (CGITempFile); File::Temp si pokusy ridi sam.
+
+    Jak to funguje: CGI.pm od verze 4 adresar nenastavuje ($CGITempFile::TMPDIRECTORY uz
+    neexistuje) a File::Temp se ridi promennou TMPDIR. Engine ji proto pro requesty s telem
+    multipart/* nastavi jen na dobu cteni requestu (upload_tmpdir): u FastCGI az po prijeti
+    requestu (knihovna FastCGI pri nem cele prostredi nahradi prostredim requestu, hodnota
+    nastavena pri startu by se ztratila), u jednorazoveho CGI pred nim. Kod stranek tak TMPDIR
+    zmenenou nevidi. Adresar nesmi lezet v ceste, kterou web serviruje (pwe.assets_dir,
+    pwe.assets_browse_dir, pwe.upload_dir), ani obsahovat ".." - takovou hodnotu engine odmitne
+    (chyba v logu pri startu) a docasne soubory necha na systemu. Kdyz adresar nejde zalozit
+    nebo neni zapisovatelny, plati totez (chyba v logu, upload funguje dal pres /tmp).
 
 =head1 SOCKET
 
@@ -103,9 +165,14 @@ pwe.fcgi - vstupni bod enginu PWE (FastCGI server)
 
 # use Cwd qw( abs_path realpath cwd );
 use File::Basename qw( dirname basename );
+use File::Spec;
+use Cwd ();
 
-my $dirname = ((dirname($0) =~ /^\//) ? dirname($0)."/" : ((dirname($0) =~ /^\./) ? dirname($0)."/" : "./".dirname($0)."./" ));
-my $basename = basename($0); 
+my $dirname = ((dirname($0) =~ /^\//) ? dirname($0)."/" : ((dirname($0) =~ /^\./) ? dirname($0)."/" : "./".dirname($0)."/" ));
+my $basename = basename($0);
+
+# Absolutni cesta skriptu (webserver ji muze posilat v SCRIPT_FILENAME); zjistuje se pred pripadnym chdir.
+my %SCRIPT_ABS = map { $_ => 1 } grep { defined($_) and length($_) } ( File::Spec->rel2abs($0), Cwd::abs_path($0) );
 
 use lib dirname($0);
 
@@ -213,11 +280,15 @@ $LOG->delay( "create_object_pages", "Created object PAGES" );
 no warnings 'once';
 $CGI::DISABLE_UPLOADS = $CONF->getValue( "pwe", "cgi_disableupload", 0 );
 $CGI::POST_MAX = $CONF->getValue( "pwe", "cgi_maxfilesize", ( 5 * 1_048_576 ) );
-$CGITempFile::MAXTRIES     = $CONF->getValue( "pwe", "cgi_maxopentries", 50 );
-$CGITempFile::TMPDIRECTORY = $CONF->getValue( "pwe", "home", "/tmp/" )
-  . $CONF->getValue( "pwe", "cgi_tmpdirectory", "cgitemp/" );
 $CGI::LIST_CONTEXT_WARN = 0;
 use warnings 'once';
+
+# Docasne soubory uploadu (viz POD, oddil UPLOAD). Promenne $CGITempFile::TMPDIRECTORY a ::MAXTRIES, ktere se tu
+# drive nastavovaly, CGI.pm od verze 4 necte - klic pwe.cgi_tmpdirectory nemel ucinek (soubory koncily v /tmp)
+# a pwe.cgi_maxopentries ho nema ani ted.
+my $UPLOAD_TMP    = upload_tmp_conf();    # adresar docasnych souboru uploadu, undef = nechat na systemu
+my $UPLOAD_TMP_OK = 0;                    # 1 = adresar uz tento proces zalozil a zkontroloval
+my $TMPDIR_SAVED;                         # [puvodni TMPDIR] po dobu, kdy je TMPDIR prepsana (upload_tmpdir)
 
 # UNCOMENT FOR : stderr: CGI::param called in list context from package main line 89,
 # this can lead to vulnerabilities. See the warning in "Fetching the value or values of a single named parameter"
@@ -245,8 +316,10 @@ elsif ( !$ENV{FCGI_SOCKET_PATH} and !$STOP and FCGI::Request()->IsFastCGI() ) { 
 
 =head2 B<[Private] daemonize()>
 
-    Odpoji proces od terminalu (chdir /, fork, setsid, umask 0). Vola se jen kdyz je
-    nastavena promenna prostredi FCGI_DAEMONIZE. V Dockeru/Kubernetes se nepouziva.
+    Odpoji proces od terminalu (chdir /, fork, setsid). Masku prav procesu zachova a prida
+    k ni 022: soubory, ktere engine zaklada (session, uploady, zkompilovane sablony, log),
+    nikdy nejsou zapisovatelne pro skupinu a ostatni. Vola se jen kdyz je nastavena promenna
+    prostredi FCGI_DAEMONIZE. V Dockeru/Kubernetes se nepouziva.
 
 =cut
 
@@ -255,137 +328,26 @@ sub daemonize() {
     defined( my $pid = fork ) or die "Can't fork: $!";
     exit if $pid;
     setsid or die "Can't start a new session: $!";
-    umask 0;
+    umask( umask() | 022 );
 }
+
+# Jednorazove CGI: zadny socket FastCGI, engine obslouzi jeden request z prostredi procesu.
+my $ONESHOT = defined($CGI::Fast::Ext_Request) ? 0 : 1;
+
+# Stav databazovych spojeni ze startu (migrace, autostart modulu) se do prvniho requestu neprenasi.
+eval { $DBI->endRequest(); 1 } or $LOG->error("DBI endRequest pred prvnim requestem selhal: $@");
 
 while ( my $CGI = next_request() ) {
 
-    $DBI->testConnection();
+    # Stav requestu pro finish_request (co se ma uklidit a co zapsat do logu).
+    my $st = { 'page' => '-', 'func' => '-', 'script' => $basename, 'method' => '-' };
 
-    $LOG->delay("generate_page");
-
-    # SET CHARSET
-    $CGI->charset('UTF8');
-
-    # SET ENVS
-    my $env = \%ENV;
-
-    my $sid = $CGI->cookie(
-        $CONF->getValue( "http", "cookie_name", "UNKNOWN_SESSION_NAME" ) );
-    # page a func: z parametru requestu; pri POST bez nich v tele jeste z query stringu (CGI.pm ho pri POST
-    # v param() nema) - callbacky platebnich bran a webhooky tak mohou mit cil v URL a data v tele.
-    my $page = $CGI->param('page');
-    $page = $CGI->url_param('page') unless ( defined($page) and length($page) );
-    $page = $CONF->getValue( "pwe", "default_page", 'default' ) unless ( defined($page) and length($page) );
-    my $func = $CGI->param('func');
-    $func = $CGI->url_param('func') unless ( defined($func) and length($func) );
-    $func = $CONF->getValue( "pwe", "default_func", 'default' ) unless ( defined($func) and length($func) );
-    my $opt = (
-        defined( $CGI->param('opt') )
-        ? $CGI->param('opt')
-        : $CONF->getValue( "pwe", "enable_opt", 0 )
-    );
-
-    $USER->newRequest( $page, $func, $sid, $opt, $env, $CGI );
-    $SITES->newRequest();
-    $SERVICES->newRequest();
-
-    foreach my $p ( $CGI->param() ) {
-        my @params;
-        if ( exists(&CGI::multi_param) ) {
-            @params = $CGI->multi_param($p);
-        }
-        else {
-            @params = $CGI->param($p);
-        }
-        $USER->setParameter( $p, \@params );
+    # Vyjimka v kterekoli fazi requestu proces neukonci: 500 + log, engine obsluhuje dal.
+    unless ( eval { local $SIG{__DIE__} = 'DEFAULT'; handle_request( $CGI, $st ); 1 } ) {
+        request_failed( $@, $st );
     }
 
-    my ( $result, $result_info );
-
-    if ( $CGI->cgi_error() ) {
-        my $error = $CGI->cgi_error();
-        $result_info = $error;
-        $USER->setPage('errorPage');
-        $USER->setFunc('cgi_error');
-        $USER->setParameter( 'cgi_error', [$error] );
-        $result = $PAGES->callPageFunc( 'errorPage', 'cgi_error' );
-    }
-    elsif ( not defined( $env->{'SCRIPT_FILENAME'} ) ) {
-        $result = $PAGES->callPageFunc( 'default', 'default' );
-    }
-    elsif ( $env->{'SCRIPT_FILENAME'} =~ /\.\./ ) {
-        $result = 401;
-    }
-    elsif (( $basename eq $env->{'SCRIPT_FILENAME'} )
-        or ( "/" . $basename eq $env->{'SCRIPT_FILENAME'} )
-        or ( $basename eq "." . $env->{'SCRIPT_FILENAME'} )
-        or ( $env->{'SCRIPT_FILENAME'} eq "/" )
-        or ( !$env->{'SCRIPT_FILENAME'} ) )
-    {
-        $result = $PAGES->callPageFunc( $page, $func );
-    }
-    elsif ( defined( $CONF->resolveFile( $env->{'SCRIPT_FILENAME'} ) ) ) {
-        $USER->setPage('systemPage');
-        $USER->setFunc('file');
-        $result = $PAGES->callPageFunc( 'systemPage', 'file' );
-    }
-    elsif ( defined( $CONF->resolveDir( $env->{'SCRIPT_FILENAME'} ) ) ) {
-        $USER->setPage('systemPage');
-        $USER->setFunc('folder');
-        $result = $PAGES->callPageFunc( 'systemPage', 'folder' );
-    }
-    else {
-        $result = 404;
-    }
-
-    if ( !$result ) {
-        $result_info = "200, OK";
-    }
-    elsif ( $result eq 404 ) {
-        $USER->setPage('errorPage');
-        $USER->setFunc('e404');
-        $PAGES->callPageFunc( 'errorPage', 'e404' );
-        $result_info = "404, Page not found";
-    }
-    elsif ( $result eq 500 ) {
-        $USER->setPage('errorPage');
-        $USER->setFunc('e500');
-        $PAGES->callPageFunc( 'errorPage', 'e500' );
-        $result_info = "500, Error page";
-    }
-    elsif ( $result eq 401 ) {
-        $USER->setPage('errorPage');
-        $USER->setFunc('e401');
-        $PAGES->callPageFunc( 'errorPage', 'e401' );
-        $result_info = "401, No access";
-    }
-    elsif ( $result eq 400 ) {
-        $USER->setPage('errorPage');
-        $USER->setFunc('e400');
-        $PAGES->callPageFunc( 'errorPage', 'e400' );
-        $result_info = "400, Bad parameter";
-    }
-    else {
-        $result_info = "200, OK";
-    }
-
-    $page = $USER->getPage();
-    $func = $USER->getFunc();
-
-    $SITES->flush();
-    $SERVICES->flush();
-    $WEB->flush();
-    $USER->flush();
-
-    my $script = $USER->getEnv('SCRIPT_FILENAME',$basename);
-    $LOG->info("Page printed : PID:$$ page:$page func:$func result:'$result_info' script:'$script'");
-    $LOG->debug("Fastcgi cycle ended");
-
-    # CLEAR
-    undef @CGI::QUERY_PARAM;
-
-    $LOG->delay( "generate_page", "Generated page page:$page, func:$func" );
+    finish_request($st);
 }
 
 # Konec smycky: signal TERM, jednorazove CGI po svem jedinem requestu, nebo chyba cekani na request.
@@ -404,6 +366,530 @@ $LOG->error("PWE server konci: cekani na request FastCGI selhalo ($accept_error)
 &end();
 
 exit(1) if ( defined($accept_error) );
+
+=head2 B<[Private] handle_request($CGI,$stav)>
+
+    Obslouzi jeden request (viz POD, oddil REQUEST): id requestu, health endpoint, kontrola
+    metody, OPTIONS, session a sluzby, parametry, routing podle SCRIPT_FILENAME (stranka,
+    staticky soubor, vypis adresare) a chybova stranka pro vysledek 400-599. Do $stav zapisuje
+    udaje pro finish_request. Vyjimku odchyti smycka requestu (request_failed).
+
+=cut
+
+sub handle_request {
+    my ( $CGI, $st ) = @_;
+
+    $LOG->delay("generate_page");
+
+    # SET ENVS
+    my $env = \%ENV;
+
+    # jednorazove CGI spustene bez webserveru (cron, nastroje)
+    $env->{'REMOTE_ADDR'} = '127.0.0.1'
+      if ( $ONESHOT and !( defined( $env->{'REMOTE_ADDR'} ) and length( $env->{'REMOTE_ADDR'} ) ) );
+
+    # ID REQUESTU
+    my $rid = $env->{'HTTP_X_REQUEST_ID'};
+    $rid = '' unless ( defined($rid) and !ref($rid) );
+    $rid =~ s/[^A-Za-z0-9._\-]//g;
+    $rid = substr( $rid, 0, 64 );
+    $rid = ( eval { $USER->genToken(6) } || sprintf( "%08x%04x", time(), $$ & 0xffff ) ) unless ( length($rid) );
+    $LOG->setRequestId($rid);
+    $LOG->setIP( $env->{'REMOTE_ADDR'} ) if ( defined( $env->{'REMOTE_ADDR'} ) );
+
+    my $method = uc( defined( $env->{'REQUEST_METHOD'} ) ? $env->{'REQUEST_METHOD'} : '' );
+    $method = 'GET' unless ( length($method) );
+    $st->{'method'} = $method;
+    $st->{'script'} = $env->{'SCRIPT_FILENAME'} if ( defined( $env->{'SCRIPT_FILENAME'} ) and length( $env->{'SCRIPT_FILENAME'} ) );
+
+    # HEAD: odpoved bez tela
+    head_filter_on($st) if ( $method eq 'HEAD' );
+
+    # HEALTH (pred session, bez cookie)
+    if ( is_health_request($env) ) {
+        $st->{'quiet'} = 1;
+        health_response();
+        return;
+    }
+
+    # NEZNAMA METODA
+    unless ( $PAGES->isKnownMethod($method) ) {
+        plain_response( 405, 'Method Not Allowed', "Method Not Allowed\n", 'Allow' => join( ', ', @{ $PAGES->getKnownMethods() } ) );
+        $st->{'info'} = '405, Method not allowed';
+        return;
+    }
+
+    # page a func: z parametru requestu; pri POST bez nich v tele jeste z query stringu (CGI.pm ho pri POST
+    # v param() nema) - callbacky platebnich bran a webhooky tak mohou mit cil v URL a data v tele.
+    my $page = $CGI->param('page');
+    $page = $CGI->url_param('page') unless ( defined($page) and length($page) );
+    $page = $CONF->getValue( "pwe", "default_page", 'default' ) unless ( defined($page) and length($page) );
+    my $func = $CGI->param('func');
+    $func = $CGI->url_param('func') unless ( defined($func) and length($func) );
+    $func = $CONF->getValue( "pwe", "default_func", 'default' ) unless ( defined($func) and length($func) );
+    ( $page, $func ) = ( "$page", "$func" );    # parametr poslany jako upload je objekt
+    $st->{'page'} = $page;
+    $st->{'func'} = $func;
+
+    my $route = route( $env, $CGI );
+
+    # OPTIONS: odpovida engine, pokud si ji akce nevyzadala atributem method
+    if ( $method eq 'OPTIONS' and !( $route eq 'page' and $PAGES->isMethodDeclared( $page, $func, 'OPTIONS' ) ) ) {
+        my $allow = ( $route eq 'page' ) ? $PAGES->getAllowedMethods( $page, $func ) : [ 'GET', 'HEAD', 'OPTIONS' ];
+        plain_response( 204, 'No Content', undef, 'Allow' => join( ', ', @{$allow} ) );
+        $st->{'info'} = '204, Options';
+        return;
+    }
+
+    $DBI->testConnection();
+
+    # SET CHARSET
+    $CGI->charset('UTF8');
+
+    my $sid = $CGI->cookie( $CONF->getValue( "http", "cookie_name", "unknown_cookie_name" ) );
+
+    # Staticky soubor a 404 mimo stranky lze obslouzit bez session, sluzeb a vzhledu (pwe.static_session = 0).
+    my $light = static_is_light($route);
+    my $opt = $light ? 0 : $CONF->getValue( "pwe", "enable_opt", 0 );
+
+    $st->{'user'} = 1;
+    $USER->newRequest( $page, $func, $sid, $opt, $env, $CGI );
+
+    # Request bez session: sid se nikam neuklada, cookie s nim by byla zbytecna (i na chybove strance).
+    $WEB->setSessionCookie(0) if ($light);
+
+    unless ($light) {
+        $st->{'hooks'} = 1;
+        $SITES->newRequest();
+        $SERVICES->newRequest();
+    }
+
+    # PARAMETRY (pri pwe.utf8_check = 1 musi byt nazvy i hodnoty platne UTF-8)
+    my $utf8_check = $CONF->getValue( "pwe", "utf8_check", 0 );
+    my $bad_utf8;
+    foreach my $p ( $CGI->param() ) {
+        my @params;
+        if ( exists(&CGI::multi_param) ) {
+            @params = $CGI->multi_param($p);
+        }
+        else {
+            @params = $CGI->param($p);
+        }
+        if ( $utf8_check and grep { !defined( $VALIDATE->is_utf8($_) ) } ( $p, @params ) ) {
+            $bad_utf8 = $p;
+            next;
+        }
+        $USER->setParameter( $p, \@params );
+    }
+
+    my $deny = $CONF->getValue( "pwe", "static_deny_status", 401 );
+    $deny = 401 unless ( defined($deny) and !ref($deny) and $deny =~ /\A[45][0-9][0-9]\z/ );
+
+    my $result;
+
+    if ( defined($bad_utf8) ) {
+        $LOG->warning( "Request parameter is not valid UTF-8: " . $LOG->mask( undef, $bad_utf8 ) . " -> 400" );
+        $result = 400;
+    }
+    elsif ( $route eq 'cgi_error' ) {
+        my $error = $CGI->cgi_error();
+        $st->{'info'} = $LOG->mask( undef, $error );
+        $USER->setPage('errorPage');
+        $USER->setFunc('cgi_error');
+        $USER->setParameter( 'cgi_error', [$error] );
+        $result = $PAGES->callPageFunc( 'errorPage', 'cgi_error', 1 );
+
+        # chybova stranka chybu CGI nevykreslila: aspon stavovy kod z jejiho textu
+        $result = ( ( $error =~ /\A([45][0-9][0-9])\b/ ) ? $1 : 400 ) if ( is_error_code($result) );
+    }
+    elsif ( $route eq 'page' ) {
+        $result = $PAGES->callPageFunc( $page, $func );
+    }
+    elsif ( $route eq 'file' or $route eq 'folder' ) {
+        $USER->setPage('systemPage');
+        $USER->setFunc($route);
+        ( $st->{'page'}, $st->{'func'} ) = ( 'systemPage', $route );
+        $result = $PAGES->callPageFunc( 'systemPage', $route, 1 );
+        $result = $deny if ( defined($result) and !ref($result) and $result eq '401' );
+    }
+    elsif ( $route eq 'denied' ) {
+        $result = $deny;
+    }
+    else {
+        $result = 404;
+    }
+
+    if ( my $code = is_error_code($result) ) {
+        my $reason = ( $route eq 'page' ) ? ( $PAGES->getRejectReason() || '' ) : '';
+
+        my %opt;
+        $opt{'headers'} = { 'Allow' => join( ', ', @{ $PAGES->getAllowedMethods( $page, $func ) } ) } if ( $code == 405 and $reason eq 'method' );
+        $opt{'msg'} = 'error_csrf' if ( $code == 403 and $reason eq 'csrf' );
+
+        render_error( $code, %opt );
+        $st->{'info'} = "$code, " . status_text($code);
+    }
+    elsif ( !defined( $st->{'info'} ) ) {
+        $st->{'info'} = "200, OK";
+    }
+
+    return;
+}
+
+=head2 B<[Private] route($env,$CGI)>
+
+    Urci, co request chce, podle SCRIPT_FILENAME (poradi je zavazne): 'cgi_error' (chyba cteni
+    requestu, napr. 413), 'page' (SCRIPT_FILENAME chybi, je to "/" nebo nazev ci cesta tohoto
+    skriptu), 'denied' (cesta s ".."), 'file' / 'folder' (existujici soubor / adresar ve webu
+    nebo v enginu - o povoleni rozhoduje systemPage podle pwe.assets_*), jinak 'notfound'.
+
+=cut
+
+sub route {
+    my ( $env, $CGI ) = @_;
+
+    return 'cgi_error' if ( $CGI->cgi_error() );
+
+    my $script = $env->{'SCRIPT_FILENAME'};
+    return 'page'   unless ( defined($script) and length($script) );
+    return 'denied' if ( $script =~ /\.\./ );
+    return 'page'   if ( is_script($script) );
+    return 'file'   if ( defined( $CONF->resolveFile($script) ) );
+    return 'folder' if ( defined( $CONF->resolveDir($script) ) );
+    return 'notfound';
+}
+
+=head2 B<[Private] is_script($cesta)>
+
+    Vraci 1, kdyz SCRIPT_FILENAME oznacuje tento skript: jeho nazev ("pwe.fcgi", "/pwe.fcgi",
+    "./pwe.fcgi"), koren "/" nebo absolutni cestu skriptu (jak ji posila Apache nebo nginx
+    s $document_root). Jiny nazev skriptu se jako stranka nebere (viz debug.cgi).
+
+=cut
+
+sub is_script {
+    my ($script) = @_;
+    return 1 if ( $script eq $basename or $script eq "/$basename" or $script eq "./$basename" or $script eq "/" );
+    return 1 if ( $SCRIPT_ABS{$script} );
+    return 0;
+}
+
+=head2 B<[Private] is_error_code($vysledek)>
+
+    Vraci cislo, kdyz je navratova hodnota stranky chybovy kod HTTP (400-599), jinak 0.
+    Jine hodnoty (undef, 200, 302, text) znamenaji, ze stranka odpoved vypsala sama.
+
+=cut
+
+sub is_error_code {
+    my ($result) = @_;
+    return 0 unless ( defined($result) and !ref($result) and $result =~ /\A[45][0-9][0-9]\z/ );
+    return $result + 0;
+}
+
+=head2 B<[Private] status_text($kod)>
+
+    Kratky popis kodu odpovedi pro radek logu "Page printed" (text v odpovedi urcuje errorPage).
+
+=cut
+
+sub status_text {
+    my ($code) = @_;
+    my %text = (
+        400 => 'Bad parameter',
+        401 => 'No access',
+        403 => 'Forbidden',
+        404 => 'Page not found',
+        405 => 'Method not allowed',
+        429 => 'Too many requests',
+        500 => 'Error page',
+        503 => 'Service unavailable',
+    );
+    return $text{$code} || 'Error';
+}
+
+=head2 B<[Private] static_is_light($route)>
+
+    Vraci 1, kdyz lze request obslouzit bez session, sluzeb a vzhledu: conf pwe.static_session
+    = 0 a jde o neexistujici nebo zakazanou cestu (chybova stranka), nebo o staticky soubor
+    a systemPage::file nema omezeni skupin (jinak by pravo nebylo z ceho urcit). Vypis adresare
+    a stranky bezi vzdy se session.
+
+=cut
+
+sub static_is_light {
+    my ($route) = @_;
+    return 0 if ( $CONF->getValue( "pwe", "static_session", 1 ) );
+    return 1 if ( $route eq 'notfound' or $route eq 'denied' );
+    return 0 unless ( $route eq 'file' and $PAGES->isExistPage('systemPage') );
+    my $OBJ = $PAGES->getPageObject('systemPage');
+    foreach my $list ( $OBJ->{'access'}, ( ref( $OBJ->{'func'} ) eq 'HASH' ? $OBJ->{'func'}->{'file'} : undef ) ) {
+        next unless ( defined($list) );
+        return 0 unless ( ref($list) eq 'ARRAY' and @{$list} == 0 );
+    }
+    return 1;
+}
+
+=head2 B<[Private] is_health_request($env)>
+
+    Vraci 1, kdyz request miri na health endpoint: SCRIPT_FILENAME je cesta z conf
+    pwe.health_path (vychozi /healthz), nebo je SCRIPT_FILENAME tento skript a cesta
+    v REQUEST_URI se s ni shoduje. Prazdna hodnota pwe.health_path endpoint vypina.
+
+=cut
+
+sub is_health_request {
+    my ($env) = @_;
+    my $path = $CONF->getValue( "pwe", "health_path", "/healthz" );
+    return 0 unless ( defined($path) and !ref($path) and length($path) );
+    my $script = $env->{'SCRIPT_FILENAME'};
+    return 0 unless ( defined($script) and length($script) );
+    return 1 if ( $script eq $path );
+    my $uri = $env->{'REQUEST_URI'};
+    return 0 unless ( defined($uri) and is_script($script) );
+    $uri =~ s/[?#].*\z//s;
+    return ( $uri eq $path ) ? 1 : 0;
+}
+
+=head2 B<[Private] health_response()>
+
+    Odpoved health endpointu: "200 ok", kdyz projde ping vsech databazovych spojeni (nebo web
+    databazi nema), jinak 503 a zaznam v logu. Nezaklada session a nevola sluzby ani stranky.
+
+=cut
+
+sub health_response {
+    my $ok = eval {
+        local $SIG{__DIE__} = 'DEFAULT';
+        foreach my $dbid ( @{ $DBI->getDbidList() } ) {
+            foreach my $pool ( @{ $DBI->getDbIdPoolList($dbid) } ) {
+                die "database $dbid pool $pool is not connected\n" unless ( $DBI->ping( $dbid, $pool ) );
+            }
+        }
+        1;
+    };
+    if ($ok) {
+        plain_response( 200, 'OK', "ok\n" );
+        $LOG->debug("Health check: 200");
+    }
+    else {
+        my $error = $@;
+        chomp($error);
+        $LOG->error("Health check: 503 ($error)");
+        plain_response( 503, 'Service Unavailable', "unavailable\n" );
+    }
+}
+
+=head2 B<[Private] plain_response($kod,$text,$telo,%hlavicky)>
+
+    Vypise jednoduchou odpoved bez sablon, cookie a session (health, OPTIONS, neznama metoda,
+    nouzova odpoved, kdyz selze i chybova stranka). Bez $telo (undef) je odpoved bez tela.
+    Z hodnot hlavicek odstrani CR/LF.
+
+=cut
+
+sub plain_response {
+    my ( $code, $text, $body, %headers ) = @_;
+    my $out = "Status: $code $text\n";
+    foreach my $name ( sort keys %headers ) {
+        my $value = defined( $headers{$name} ) ? $headers{$name} : '';
+        $value =~ s/[\r\n\0]+/ /g;
+        $out .= "$name: $value\n";
+    }
+    $out .= "Cache-Control: no-store\nX-Content-Type-Options: nosniff\n";
+    if ( defined($body) ) {
+        $out .= "Content-Type: text/plain; charset=utf-8\n\n$body";
+    }
+    else {
+        $out .= "Content-Length: 0\n\n";
+    }
+    print $out;
+}
+
+=head2 B<[Private] render_error($kod, msg => $klic, headers => {...})>
+
+    Vykresli chybovou stranku pres stranku errorPage (bez kontroly metody, prav a CSRF):
+    400/401/404/500 metodami e400/e401/e404/e500, ostatni kody metodou status, pokud ji
+    errorPage ma - dostane kod, nebo { status => $kod, msg => $klic, headers => {...} }, kdyz
+    je co predat (msg = klic textu rb.msg.<klic>, napr. error_csrf; headers = dalsi hlavicky
+    odpovedi, napr. Allow). ErrorPage bez metody status (vlastni stranka webu): 403 se vykresli
+    jako e401, ostatni kody jako e500 a hlavicky vypise engine sam pred hlavickami stranky.
+    Kdyz errorPage neexistuje nebo spadne, vypise nouzovou textovou odpoved.
+
+    Rozepsana odpoved: kdyz uz v requestu render vrstva neco vytiskla ($WEB->isOutputStarted -
+    akce spadla nebo vratila chybovy kod az po odeslani hlavicek), chybova stranka se NEPRIPOJUJE:
+    druhe hlavicky (vcetne Set-Cookie) a dalsi dokument by skoncily v tele uz odeslane odpovedi
+    (v exportu CSV, ve stahovanem souboru, uprostred stranky). Odpoved se jen ukonci tam, kde
+    je, a do logu se zapise chyba. Vraci 0. Vystup, ktery stranka tiskla sama pres print
+    (bez $WEB->printHttpHeader), engine nevidi - tam plati puvodni chovani.
+
+=cut
+
+sub render_error {
+    my ( $code, %opt ) = @_;
+
+    if ( response_started() ) {
+        $LOG->error( "Response already started (page:" . $LOG->mask( undef, $USER->getPage() ) . " func:" . $LOG->mask( undef, $USER->getFunc() ) . "): error page $code is not appended, the client got a truncated response" );
+        return 0;
+    }
+
+    my %func = ( 400 => 'e400', 401 => 'e401', 404 => 'e404', 500 => 'e500' );
+    my $func = $func{$code};
+    my $headers = ( ref( $opt{'headers'} ) eq 'HASH' ) ? $opt{'headers'} : {};
+    my @args;
+    unless ($func) {
+        if ( $PAGES->isExistPageMethod( 'errorPage', 'status' ) ) {
+            $func = 'status';
+            my %arg = ( 'status' => $code );
+            $arg{'msg'}     = $opt{'msg'} if ( defined( $opt{'msg'} ) );
+            $arg{'headers'} = $headers    if ( keys %{$headers} );
+            @args = ( ( keys(%arg) > 1 ) ? \%arg : $code );
+        }
+        else {
+            $func = ( $code == 403 ) ? 'e401' : 'e500';
+        }
+    }
+
+    $USER->setPage('errorPage');
+    $USER->setFunc($func);
+
+    # Hlavicky, ktere chybova stranka neumi predat sama: radky pred jejimi hlavickami (poradi je volne).
+    if ( $func ne 'status' ) {
+        foreach my $name ( sort keys %{$headers} ) {
+            my $value = defined( $headers->{$name} ) ? $headers->{$name} : '';
+            $value =~ s/[\r\n\0]+/ /g;
+            print "$name: $value\n" if ( $name =~ /\A[A-Za-z][A-Za-z0-9\-]*\z/ );
+        }
+    }
+
+    my $r = $PAGES->callPageMethod( 'errorPage', $func, @args );
+    return 1 unless ( defined($r) and !ref($r) and ( $r eq '404' or $r eq '500' ) );
+
+    if ( response_started() ) {
+        $LOG->error("Error page errorPage::$func failed after it started the response (result $r), nothing more is sent");
+        return 0;
+    }
+
+    $LOG->error("Error page errorPage::$func is not available (result $r), sending plain $code");
+    plain_response( $code, status_text($code), status_text($code) . "\n", ( ( $func eq 'status' ) ? %{$headers} : () ) );
+    return 0;
+}
+
+=head2 B<[Private] response_started()>
+
+    Vraci 1, kdyz uz render vrstva v tomto requestu neco vytiskla ($WEB->isOutputStarted),
+    jinak 0. Nikdy nekonci vyjimkou.
+
+=cut
+
+sub response_started {
+    return ( eval { local $SIG{__DIE__} = 'DEFAULT'; $WEB->isOutputStarted() } ) ? 1 : 0;
+}
+
+=head2 B<[Private] request_failed($chyba,$stav)>
+
+    Zpracuje vyjimku, ktera unikla z obsluhy requestu (handle_request): zaloguje ji, posle
+    e-mail report (jeden klic pro vsechny requesty, aby ho omezeni poctu reportu neslo obejit)
+    a klientovi odpovi 500 - chybovou strankou, a kdyz selze i ta, nouzovym textem.
+    Sama vyjimkou nekonci.
+
+=cut
+
+sub request_failed {
+    my ( $error, $st ) = @_;
+
+    $error = 'unknown error' unless ( defined($error) and length($error) );
+    chomp($error);
+
+    eval { $LOG->error($error); $LOG->error( "REQUEST page:" . $LOG->mask( undef, $st->{'page'} ) . " func:" . $LOG->mask( undef, $st->{'func'} ) . " [ CRASHED ]" ); 1 };
+    eval { local $SIG{__DIE__} = 'DEFAULT'; $LOG->sendErrorReport( "REQUEST", $basename, "handle_request", $error ); 1 };
+
+    $st->{'info'} = "500, " . status_text(500);
+
+    return if ( eval { local $SIG{__DIE__} = 'DEFAULT'; render_error(500); 1 } );
+
+    my $second = $@;
+    chomp($second);
+    eval { $LOG->error("Error page failed too: $second"); 1 };
+    return if ( response_started() );
+    eval { plain_response( 500, 'Internal Server Error', "Internal Server Error\n" ); 1 };
+}
+
+=head2 B<[Private] finish_request($stav)>
+
+    Konec requestu, vzdy (i po vyjimce): flush vzhledu, sluzeb, $WEB a $USER, pak
+    $DBI->endRequest() (rozpracovana transakce se neprenasi do dalsiho requestu), radek logu
+    "Page printed". Kazdy krok bezi ve vlastnim eval - selhani jednoho nesmi zabranit ostatnim
+    (bez $USER->flush() by stav navstevnika presel do dalsiho requestu).
+
+=cut
+
+sub finish_request {
+    my ($st) = @_;
+
+    head_filter_off($st);
+
+    if ( $st->{'hooks'} ) {
+        eval { local $SIG{__DIE__} = 'DEFAULT'; $SITES->flush();    1 } or eval { $LOG->error("SITES flush failed: $@") };
+        eval { local $SIG{__DIE__} = 'DEFAULT'; $SERVICES->flush(); 1 } or eval { $LOG->error("SERVICES flush failed: $@") };
+    }
+    eval { local $SIG{__DIE__} = 'DEFAULT'; $WEB->flush(); 1 } or eval { $LOG->error("WEB flush failed: $@") };
+    if ( $st->{'user'} ) {
+        eval { local $SIG{__DIE__} = 'DEFAULT'; $USER->flush(); 1 } or eval { $LOG->error("USER flush failed: $@") };
+    }
+    eval { local $SIG{__DIE__} = 'DEFAULT'; $DBI->endRequest(); 1 } or eval { $LOG->error("DBI endRequest failed: $@") };
+
+    eval {
+        my ( $page, $func ) = ( $LOG->mask( undef, $st->{'page'} ), $LOG->mask( undef, $st->{'func'} ) );
+        unless ( $st->{'quiet'} ) {
+            my $info   = defined( $st->{'info'} ) ? $st->{'info'} : '200, OK';
+            my $script = $LOG->mask( undef, $st->{'script'} );
+            $LOG->info("Page printed : PID:$$ page:$page func:$func result:'$info' script:'$script' method:$st->{'method'}");
+        }
+        $LOG->debug("Fastcgi cycle ended");
+
+        # CLEAR
+        undef @CGI::QUERY_PARAM;
+
+        $LOG->delay( "generate_page", "Generated page page:$page, func:$func" );
+        1;
+    };
+}
+
+=head2 B<[Private] head_filter_on($stav)>
+
+    Request HEAD: presmeruje vychozi vystup (select) na filtr PWE::HeadFilter, ktery propusti
+    jen hlavicky odpovedi a telo zahodi. Stranka se zpracuje jako pri GET.
+
+=cut
+
+sub head_filter_on {
+    my ($st) = @_;
+    no warnings 'once';
+    my $old = select();
+    tie( *PWE::HEADOUT, 'PWE::HeadFilter', $old );
+    select(*PWE::HEADOUT);
+    $st->{'head'} = $old;
+}
+
+=head2 B<[Private] head_filter_off($stav)>
+
+    Vrati vychozi vystup po requestu HEAD (odesle hlavicky, pokud odpoved nemela telo ani
+    prazdny radek za hlavickami). Bez zapnuteho filtru nedela nic.
+
+=cut
+
+sub head_filter_off {
+    my ($st) = @_;
+    my $old = delete $st->{'head'};
+    return unless ( defined($old) );
+    no warnings 'once';
+    my $filter = tied(*PWE::HEADOUT);
+    eval { $filter->finish() if ($filter); 1 };
+    undef $filter;
+    select($old);
+    untie(*PWE::HEADOUT);
+}
 
 =head2 B<[Private] terminate($signal)>
 
@@ -572,6 +1058,24 @@ sub wait_connection {
     select( $rin, undef, undef, 1 );
 }
 
+=head2 B<[Private] read_failed($chyba)>
+
+    Request se nepodarilo nacist (vyjimka z CGI::Fast->new(), viz next_request): chyba jde do
+    logu a klient dostane textovou odpoved 500. Stranky, session ani sluzby se nevolaji - objekt
+    requestu neexistuje. Sama vyjimkou nekonci.
+
+=cut
+
+sub read_failed {
+    my ($error) = @_;
+
+    $error = 'unknown error' unless ( defined($error) and length($error) );
+    chomp($error);
+
+    eval { $LOG->error("Request se nepodarilo nacist: $error"); 1 };
+    eval { plain_response( 500, 'Internal Server Error', "Internal Server Error\n" ); 1 };
+}
+
 =head2 B<[Private] next_request()>
 
     Pocka na dalsi request a vrati jeho objekt CGI (CGI::Fast->new), nebo undef = konec smycky:
@@ -587,6 +1091,10 @@ sub wait_connection {
     spojeni, ktere si webserver drzi (fastcgi_keep_conn on) - ten na naslouchajici socket
     neprijde.
 
+    Vyjimka z CGI::Fast->new() (request je prijaty, ale jeho telo nejde precist - typicky nejde
+    zalozit docasny soubor uploadu) proces neukonci: klient dostane 500 (read_failed) a engine
+    ceka na dalsi request.
+
 =cut
 
 sub next_request {
@@ -598,8 +1106,18 @@ sub next_request {
             signal_restart(0);
             next;
         }
-        my $cgi = CGI::Fast->new();
+        # Jednorazove CGI: prostredi procesu uz je prostredi requestu (u FastCGI az v PWE::Request::Accept).
+        upload_tmpdir(1) unless ( defined($CGI::Fast::Ext_Request) );
+        # Vyjimka pri cteni requestu (napr. docasny soubor uploadu nejde zalozit) nesmi ukoncit proces.
+        my $cgi = eval { local $SIG{__DIE__} = 'DEFAULT'; CGI::Fast->new() };
+        my $error = $@;
+        upload_tmpdir(0);
         return $cgi if ( defined($cgi) );
+        if ( defined($error) and length($error) ) {
+            read_failed($error);
+            return undef unless ($IN_REQUEST);    # jednorazove CGI: dalsi request neni
+            next;                                 # FastCGI: request se dokonci (Finish) a ceka se na dalsi
+        }
         if ( $ACCEPT == -EINTR() ) {
             next;
         }
@@ -634,6 +1152,98 @@ sub signal_restart {
     $IN_REQUEST = $on ? 1 : 0;
 }
 
+=head2 B<[Private] upload_tmp_conf()>
+
+    Vraci adresar docasnych souboru uploadu podle conf pwe.cgi_tmpdirectory (viz POD, oddil
+    UPLOAD): <pwe.home><pwe.cgi_tmpdirectory>cgitemp/. undef = nechat na systemu (TMPDIR, /tmp):
+    klic chybi nebo je prazdny, uploady jsou vypnute (pwe.cgi_disableupload), nebo hodnota
+    obsahuje ".." ci lezi v ceste, kterou web serviruje (pwe.assets_dir, pwe.assets_browse_dir,
+    pwe.upload_dir) - to se zapise do logu jako chyba. Adresar nezaklada (az upload_tmpdir).
+
+=cut
+
+sub upload_tmp_conf {
+    return undef if ( $CONF->getValue( "pwe", "cgi_disableupload", 0 ) );
+
+    my $rel = $CONF->getValue( "pwe", "cgi_tmpdirectory", undef );
+    return undef unless ( defined($rel) and !ref($rel) and length($rel) );
+
+    my $norm = sub { my ($p) = @_; $p =~ s{\A\s+|\s+\z}{}g; $p =~ s{/+}{/}g; $p =~ s{\A(?:\./)+}{}; $p =~ s{\A/}{}; $p .= '/' if ( length($p) and $p !~ m{/\z} ); return $p; };
+
+    my $dir = $norm->($rel) . 'cgitemp/';
+    if ( $dir =~ m{(?:\A|/)\.\.(?:/|\z)} ) {
+        $LOG->error("pwe.cgi_tmpdirectory '$rel' obsahuje '..' - docasne soubory uploadu zustavaji v systemovem adresari");
+        return undef;
+    }
+    foreach my $key (qw(assets_dir assets_browse_dir upload_dir)) {
+        my $list = $CONF->getValue( "pwe", $key, '' );
+        next unless ( defined($list) and !ref($list) );
+        foreach my $served ( map { $norm->($_) } split( /,/, $list ) ) {
+            next unless ( length($served) and index( $dir, $served ) == 0 );
+            $LOG->error("pwe.cgi_tmpdirectory '$rel' lezi v ceste, kterou web serviruje (pwe.$key '$served') - docasne soubory uploadu zustavaji v systemovem adresari");
+            return undef;
+        }
+    }
+    return $CONF->getValue( "pwe", "home", "" ) . $dir;
+}
+
+=head2 B<[Private] upload_tmpdir($zapnout)>
+
+    1 = pred ctenim tela requestu: pro request s telem multipart/* (jen ten muze nest soubory)
+    nastavi promennou prostredi TMPDIR na adresar z upload_tmp_conf, do ktereho pak CGI.pm
+    (File::Temp) uklada docasne soubory uploadu. Adresar pri prvnim pouziti zalozi s pravy 0700
+    (a pri kazdem dalsim overi, ze existuje); symbolicky odkaz, adresar pristupny skupine nebo
+    ostatnim, ktery nejde zamknout, a adresar, do ktereho nejde psat, nepouzije - zapise chybu
+    a necha TMPDIR byt. 0 = po precteni requestu: vrati puvodni hodnotu TMPDIR. Bez nastaveneho
+    adresare nedela nic. Nikdy nekonci vyjimkou.
+
+=cut
+
+sub upload_tmpdir {
+    my ($on) = @_;
+
+    unless ($on) {
+        return unless ($TMPDIR_SAVED);
+        if   ( defined( $TMPDIR_SAVED->[0] ) ) { $ENV{'TMPDIR'} = $TMPDIR_SAVED->[0]; }
+        else                                   { delete $ENV{'TMPDIR'}; }
+        $TMPDIR_SAVED = undef;
+        return;
+    }
+
+    return unless ( defined($UPLOAD_TMP) and !$TMPDIR_SAVED );
+    return unless ( defined( $ENV{'CONTENT_TYPE'} ) and $ENV{'CONTENT_TYPE'} =~ m{\A\s*multipart/}i );
+
+    ( my $dir = $UPLOAD_TMP ) =~ s{/+\z}{};
+    unless ( $UPLOAD_TMP_OK and -d $dir ) {
+        $UPLOAD_TMP_OK = 0;
+        my $error;
+        if ( -l $dir ) {
+            $error = "je symbolicky odkaz";
+        }
+        else {
+            unless ( -d $dir ) {
+                require File::Path;
+                eval { local $SIG{__DIE__} = 'DEFAULT'; File::Path::make_path( $dir, { 'mode' => 0700 } ); 1 } or do { $error = $@; chomp($error); };
+            }
+            unless ( defined($error) ) {
+                my @stat = stat($dir);
+                if    ( !@stat or !-d _ ) { $error = "adresar nejde zalozit: $!"; }
+                elsif ( ( $stat[2] & 077 ) and !( chmod( 0700, $dir ) and !( ( stat($dir) )[2] & 077 ) ) ) { $error = "adresar je pristupny skupine nebo ostatnim a prava nejdou zmenit na 0700"; }
+                elsif ( !-w $dir )        { $error = "do adresare nejde zapisovat"; }
+            }
+        }
+        if ( defined($error) ) {
+            eval { $LOG->error("Docasny adresar uploadu $dir se nepouzije ($error) - docasne soubory jdou do systemoveho adresare"); 1 };
+            return;
+        }
+        $UPLOAD_TMP_OK = 1;
+    }
+
+    $TMPDIR_SAVED = [ $ENV{'TMPDIR'} ];
+    $ENV{'TMPDIR'} = $dir;
+    return;
+}
+
 =head2 B<[Private] end()>
 
     Ukonceni serveru: odpoji vsechna databazova spojeni (pro kazde dbid z $DBI->getDbidList).
@@ -652,12 +1262,79 @@ sub end {
     }
 }
 
+=head2 B<[Private] PWE::HeadFilter>
+
+    Svazany filehandle pro odpoved na request HEAD: propusti vse az po prvni prazdny radek
+    (hlavicky odpovedi) a zbytek (telo) zahodi. finish() odesle hlavicky, za kterymi prazdny
+    radek neprisel.
+
+=cut
+
+{
+
+    package PWE::HeadFilter;
+
+    sub TIEHANDLE {
+        my ( $class, $out ) = @_;
+        return bless { 'out' => $out, 'buf' => '', 'done' => 0 }, $class;
+    }
+
+    sub emit {
+        my ( $self, $text ) = @_;
+        no strict 'refs';
+        return print { $self->{'out'} } $text;
+    }
+
+    sub PRINT {
+        my $self = shift;
+        return 1 if ( $self->{'done'} );
+        $self->{'buf'} .= join( '', map { defined($_) ? $_ : '' } @_ );
+        if ( $self->{'buf'} =~ /\A(.*?\r?\n\r?\n)/s ) {
+            my $head = $1;
+            $self->{'done'} = 1;
+            $self->{'buf'}  = '';
+            return $self->emit($head);
+        }
+        return 1;
+    }
+
+    sub PRINTF {
+        my $self = shift;
+        my $fmt  = shift;
+        return $self->PRINT( sprintf( $fmt, @_ ) );
+    }
+
+    sub WRITE {
+        my ( $self, $buf, $len, $offset ) = @_;
+        $offset = 0 unless ( defined($offset) );
+        $len = length($buf) - $offset unless ( defined($len) );
+        $self->PRINT( substr( $buf, $offset, $len ) );
+        return $len;
+    }
+
+    sub finish {
+        my $self = shift;
+        return 1 if ( $self->{'done'} or !length( $self->{'buf'} ) );
+        $self->{'done'} = 1;
+        my $head = $self->{'buf'};
+        $self->{'buf'} = '';
+        $head =~ s/(?:\r?\n)*\z/\n\n/;
+        return $self->emit($head);
+    }
+
+    sub BINMODE { return 1; }
+    sub CLOSE   { return 1; }
+    sub FILENO  { return -1; }
+}
+
 =head2 B<[Private] PWE::Request::Accept()>
 
     Request FastCGI nad socketem enginu (listen_socket) je objekt tridy PWE::Request, potomka
     tridy FCGI. Lisi se jen tim, ze si vysledek Accept knihovny FastCGI (0 = prijaty request,
     zaporne cislo = -errno) uklada do $ACCEPT. CGI::Fast->new() ho zahazuje a vraci jen undef,
     next_request ale potrebuje rozlisit "zadne spojeni neceka" (EAGAIN) od skutecne chyby.
+    Po prijeti requestu zapne SA_RESTART (signal_restart) a pro request s uploadem nastavi
+    adresar docasnych souboru (upload_tmpdir) - CGI::Fast cte telo requestu hned po navratu.
 
 =cut
 
@@ -669,7 +1346,10 @@ sub end {
     sub Accept {
         my $self = shift;
         $ACCEPT = $self->SUPER::Accept();
-        main::signal_restart(1) if ( $ACCEPT >= 0 );
+        if ( $ACCEPT >= 0 ) {
+            main::signal_restart(1);
+            main::upload_tmpdir(1);    # prostredi requestu uz je v %ENV, telo se bude cist hned po navratu
+        }
         return $ACCEPT;
     }
 }

@@ -1,7 +1,3 @@
-[% PERL %]
-my $rounded = sprintf("%.".$stash->get('round')."f", $stash->get('price'));
-my $end  = (($stash->get('round') == 0) ? ',-' : '');
-my $point = ($stash->get('point') ? $stash->get('point') : ' ');
-while ($rounded =~ s/^(-?\d+)(\d\d\d)/$1$point$2/){};
-print "$rounded$end <span style=\"text-transform: none !important;\">".$stash->get('currency')."</span>";
-[% END %]
+[%# Cena s oddelenymi tisici a menou: INCLUDE templates/niceprice.tmpl price=1234.5 round=2 currency="Kc" point=" "
+    round = pocet desetinnych mist (0 = zakonceni ",-"), point = oddelovac tisicu (vychozi mezera), currency se vypisuje jako HTML. -%]
+[% price | niceprice(round, point) %] <span style="text-transform: none !important;">[% currency %]</span>

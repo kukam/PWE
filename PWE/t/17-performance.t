@@ -31,7 +31,12 @@ PWE::TestEnv::request($E, page => 'tPage2', func => 'default');
 
     # regrese 2.1.0: cache objektu Template + templates/DumpData.tmpl mazal z ziveho stashe _PARENT -> promenne
     # zustavaly ve sdilenem stashi a pretekaly do dalsich requestu (i jinych uzivatelu)
-    like($W->genTmpl('templates/DumpData.tmpl', tajne => 'UNIKAT123'), qr/UNIKAT123/, 'DumpData vypise promenne aktualniho renderu');
+    # (vypis dat sablon je jen ve vyvojovem rezimu - viz t/32-engine-followup.t)
+    {
+        local $C->{'pwe'}->{'development'} = 1;
+        like($W->genTmpl('templates/DumpData.tmpl', tajne => 'UNIKAT123'), qr/UNIKAT123/, 'DumpData vypise promenne aktualniho renderu (pwe.development = 1)');
+    }
+    unlike($W->genTmpl('templates/DumpData.tmpl', tajne => 'UNIKAT789'), qr/UNIKAT789|DATA_DUMPER/, 'DumpData v provoznim rezimu (pwe.development = 0) nevypise nic');
     is($W->genTmpl('x[% tajne %]x'), 'xx', 'po DumpData dalsi render promennou nevidi (lokalizace zustala)');
     $W->genTmpl('[% PERL %] delete $stash->{_PARENT}; [% END %][% tajne2 %]', tajne2 => 'UNIKAT456');
     is($W->genTmpl('y[% tajne2 %]y'), 'yy', 'pojistka resetTemplateStash: ani sablona mazajici _PARENT nepropusti promenne dal');

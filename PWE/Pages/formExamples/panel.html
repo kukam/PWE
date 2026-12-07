@@ -1,7 +1,7 @@
 [% # Jedna polozka akordeonu (Bootstrap 5) s formularem; parent = id akordeonu %]
 <div class="accordion-item">
     <h2 class="accordion-header" id="heading_[% formid %]">
-        <button class="accordion-button collapsed" type="button" data-bs-toggle="collapse" data-bs-target="#collapse_[% formid %]" aria-expanded="false" aria-controls="collapse_[% formid %]">[% formtitle %]</button>
+        <button class="accordion-button collapsed" type="button" data-bs-toggle="collapse" data-bs-target="#collapse_[% formid %]" aria-expanded="false" aria-controls="collapse_[% formid %]">[% formtitle | html %]</button>
     </h2>
     <div id="collapse_[% formid %]" class="accordion-collapse collapse" aria-labelledby="heading_[% formid %]" data-bs-parent="#[% parent %]">
         <div class="accordion-body">

@@ -1,0 +1,19 @@
+[% # RESOURCE BUNDLE (CZE) - rozcestnik dokumentace %]
+
+[% SET rb.h1 = "Dokumentace pro vývojáře" %]
+[% SET rb.intro = "Každá stránka vysvětluje jedno téma enginu PWE na příkladu: vlevo je zdrojový kód, vpravo jeho živý výsledek. Zobrazený kód se čte přímo ze souborů tohoto webu, je to tedy přesně ten kód, který na stránce běží." %]
+[% SET rb.examples_title = "Další ukázkové stránky" %]
+
+[% SET rb.how_title = "Jak tyto stránky fungují" %]
+[% SET rb.how_text = "Stránky dokumentace jsou běžné stránky webu v adresáři <code>Pages/</code> (název začíná <code>doc</code>) a jedna služba <code>Services/DocSource</code>. Vznikly volbou <code>--examples</code> generátoru webu; do veřejného provozu nepatří &ndash; před nasazením jejich adresáře smaž a odeber položku z menu v <code>Sites/Default/layout_body.html</code>." %]
+
+[% SET rb.how_page_title = "Stránka předá šabloně úseky svého kódu" %]
+[% SET rb.how_page_text = "Úsek souboru se označí řádky <code>doc:begin název</code> a <code>doc:end název</code> (v Perlu komentář, v šabloně komentář Template Toolkitu). Stránka zavolá <code>getDoc()</code> se seznamem svých souborů a šablona úsek vypíše." %]
+[% SET rb.how_sections = "Úseky, které má tato stránka k dispozici (název a soubor):" %]
+
+[% SET rb.how_service_title = "Služba čte jen soubory modulů webu a kód se tiskne přes filtr html" %]
+[% SET rb.how_service_text = "Cesta k souboru je vždy pevný řetězec v kódu stránky, nikdy hodnota z requestu; služba navíc odmítne cestu, která nemá tvar <code>Pages|Services|Sites|Entities/Modul/soubor.pm|html|tmpl</code>. Šablona <code>source.html</code> tiskne kód přes <code>| html</code>." %]
+[% SET rb.how_service_result = "Výsledkem jsou rámečky se zdrojovým kódem na všech stránkách dokumentace &ndash; včetně těch vlevo." %]
+
+[% # POZOR: soubor rb*.tmpl musi koncit prazdnym radkem (bug parseru) %]
+

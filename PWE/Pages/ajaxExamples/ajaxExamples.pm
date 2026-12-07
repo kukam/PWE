@@ -65,14 +65,14 @@ sub KOMODO {
     require Libs::Config;
     require Libs::Log;
     require Libs::Validate;
-    require Libs::DBI;
+    require Libs::MyDBI;
     require Libs::Entities;
     require Libs::User;
     require Sites::Default::Default;
     $CONF     = new Libs::Config;
     $LOG      = new Libs::Log;
     $VALIDATE = new Libs::Validate;
-    $DBI      = new Libs::DBI;
+    $DBI      = new Libs::MyDBI;
     $ENTITIES = new Libs::Entities;
     $USER     = new Libs::User;
     $WEB      = new Sites::Default::Default;
@@ -120,8 +120,8 @@ sub replaceHTML {
 
     $WEB->printHttpHeader('type' => 'ajax');
     $WEB->printAjaxLayout(
-        ajax_id => ['replaceHTML_I', 'replaceHTML_II'],
-        ajax_html => [$self->getRandomSpan(), $self->getRandomSpan(), $self->getRandomSpan(), $self->getRandomSpan()]
+        ajax_id   => ['replaceHTML_I', 'replaceHTML_II'],
+        ajax_html => [$self->getRandomSpan(), $self->getRandomSpan()]
     );
 }
 
@@ -150,7 +150,8 @@ sub redirectAjax2 {
 
 =head2 B<[Public] replaceHTMLSimpleError()>
 
-    Ukazka chyby: nastavi messenger a vrati 500 (pwe.fcgi zavola errorPage e500).
+    Ukazka chyby ve vstupu: nastavi messenger a vrati 400 (pwe.fcgi zavola errorPage e400, klient
+    z odpovedi zobrazi zpravu). Kod 500 je vyhrazeny pro pad metody, ne pro chybne hodnoty.
 
 =cut
 
@@ -159,12 +160,12 @@ sub replaceHTMLSimpleError {
 
     $WEB->setMessenger("Pages/ajaxExamples/msg.html", msg_error => ['error_replaceHtmlSimple']);
 
-    return 500;
+    return 400;
 }
 
 =head2 B<[Public] replaceHTMLError()>
 
-    Ukazka chyby pro plny AJAX: nastavi messenger a vrati 500.
+    Ukazka chyby ve vstupu pro plny AJAX: nastavi messenger a vrati 400.
 
 =cut
 
@@ -173,7 +174,7 @@ sub replaceHTMLError {
 
     $WEB->setMessenger("Pages/ajaxExamples/msg.html", msg_error => ['error_replaceHtml']);
 
-    return 500;
+    return 400;
 }
 
 =head2 B<[Private] getRandomSpan()>

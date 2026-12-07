@@ -1,17 +1,26 @@
 [% # RESOURCE BUNDLE %]
 
 [% SET rb.h1 = "Form examples" %]
-[% SET rb.h2 = "Form name" %]
+[% SET rb.h2 = "form" %]
 [% SET rb.form_checkbox = "Checkbox" %]
-[% SET rb.form_button = "Save" %]
 [% SET rb.form_fullname = "Name" %]
 [% SET rb.form_selectbox = "Select" %]
 [% SET rb.form_button = "Button" %]
-[% SET rb.msg_browser = "Browse upload file" %]
-[% SET rb.msg.error_file_is_exist = "File exists and rewrite atribute is disabled" %]
-[% SET rb.msg.error_parameter_is_empty = "You must upload file" %]
+[% SET rb.form_upload_hint = "Allowed types: jpg, png, gif, webp, pdf, txt, csv; up to 2 MB per file and 5 files." %]
+
+[% SET rb.msg_browser = "Browse uploaded files" %]
+[% SET rb.msg_files = "Saved files" %]
 [% SET rb.msg.correct_form = "OK" %]
-[% SET rb.msg.error_exist__email = "Required email " %]
-[% SET rb.msg.error_exist__fullname = "equired name" %]
+[% SET rb.msg.error_file_is_exist = "The file already exists and overwriting is disabled" %]
+[% SET rb.msg.error_parameter_is_empty = "You must upload a file" %]
+[% SET rb.msg.error_file_type = "This file type is not allowed (allowed: jpg, png, gif, webp, pdf, txt, csv)." %]
+[% SET rb.msg.error_file_size = "The file is too large (2 MB at most)." %]
+[% SET rb.msg.error_file_count = "Too many files at once (5 at most)." %]
+[% SET rb.msg.error_file_write = "The file could not be saved." %]
+[% SET rb.msg.error_upload_disabled = "File upload in this example is available only in development mode or after signing in." %]
+
+[% SET rb.msg.error_exist__email = "Email is required" %]
+[% SET rb.msg.error_exist__fullname = "Name is required" %]
 
 [% # POZOR soubor rb.tmpl musi koncit prazdnym radkem !!! (bug) %]
+

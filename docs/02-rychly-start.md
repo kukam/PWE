@@ -20,6 +20,8 @@ enginu se na hostitele neinstalují) se jen spouštějí skripty `PWE/tools/*.pl
   modulech samy spustí znovu v kontejneru. `make test`, `make compile`, `make cgi` a `make run` běží
   v kontejneru vždy.
 - Volné porty `7778` (web), `8025` (Mailpit – zachycené e-maily) a `7776`/`7777`/`7775` (databáze podle profilu).
+  Stack je zveřejňuje jen na `127.0.0.1` (databáze a pošta mají vývojová výchozí hesla); jinou adresu
+  určuje proměnná `PWE_BIND_ADDR` ([17 — Vývojový stack](17-nasazeni.md#vývojový-stack-docker-composeyml)).
 
 ## 1. Repozitář
 
@@ -53,7 +55,7 @@ make new WEB=mujweb.web ARGS='--title "Můj web" --lang CZE,EN --db mariadb'
 ```
 
 Vznikne `webapps/mujweb.web/` — úvodní stránka, vzhled s menu, služba účtu, konfigurace,
-migrace databáze (tabulky `dbtable` a `session`), `Dockerfile`, `README.md`. Bez `--db`
+migrace databáze (tabulka `session`), `Dockerfile`, `README.md`. Bez `--db`
 vznikne web bez databáze (stav uživatele se ukládá do souborů). Volby:
 
 | Volba | Význam |
@@ -61,9 +63,13 @@ vznikne web bez databáze (stav uživatele se ukládá do souborů). Volby:
 | `--db mariadb\|mysql\|postgres` | web s databází (bez volby: bez DB) |
 | `--title "…"` | název webu (titulek, `http.title`) |
 | `--lang CZE,EN` | jazyky; první je výchozí |
-| `--examples` | zapne ukázkové stránky enginu (`formExamples`, `ajaxExamples`, `responsive`) a přidá je do menu |
-| `--dir <cesta>` | jiný adresář než `webapps/` |
+| `--examples` | zapne ukázkové stránky enginu (`formExamples`, `ajaxExamples`, `responsive`), přidá je do menu a kvůli ukázce uploadu zapne nahrávání souborů; zkopíruje do webu i stránky dokumentace (menu **Dokumentace**: zdrojový kód vedle živého výsledku, [16 — Nástroje](16-nastroje.md#stránky-dokumentace---examples)) — jen pro vývoj |
+| `--dir <cesta>` | vytvořit web v této cestě místo `webapps/<název>` |
 | `--force` | přepíše existující soubory |
+
+Nový web má bezpečné výchozí hodnoty: vývojový režim vypnutý (`pwe.development => 0`), nahrávání
+souborů vypnuté, vlastní `.gitignore`. Výpis dat šablon (DataDump) a další pomůcky vývojového režimu si
+zapneš jen u sebe řádkem `PWE_CONF_pwe_development=1` v `webapps/<web>/conf/local.env`.
 
 Název webu je konvenčně krátký, bez diakritiky, s příponou `.web`. `WEB` je u `make new` (a `make module`)
 povinný — bez něj `make` skončí chybou `Zadej web vyslovne …`, protože výchozí `example-db.web` je
@@ -107,7 +113,7 @@ Uprav:
 2. `Pages/kontakt/rb.tmpl` a `rb_EN.tmpl` — texty v obou jazycích (soubor musí končit prázdným řádkem).
 3. `Sites/Default/layout_body.html` — položka menu:
    ```html
-   <li class="nav-item"><a class="nav-link[% IF idp == "kontakt" %] active[% END %]" href="[% script_name %]?page=kontakt&func=default">[% rb.menu_kontakt %]</a></li>
+   <li class="nav-item"><a class="nav-link[% IF idp == "kontakt" %] active[% END %]" href="[% script_name | html %]?page=kontakt&amp;func=default">[% rb.menu_kontakt %]</a></li>
    ```
    a text `rb.menu_kontakt` do `Sites/Default/rb*.tmpl`.
 4. `make restart …` a otevři `http://127.0.0.1:7778/?page=kontakt&func=default`.
@@ -146,9 +152,9 @@ sub Service_UserAccount {                       # engine sem vloží službu ú�
 # KOMODO-IDE/KOMODO-EDIT: mrtvý kód jen pro IDE (napovídání typů), nikdy se nevolá
 sub KOMODO {
     return;
-    require Libs::Config; require Libs::Log; require Libs::Validate; require Libs::DBI;
+    require Libs::Config; require Libs::Log; require Libs::Validate; require Libs::MyDBI;
     require Libs::Entities; require Services::UserAccount::UserAccount; require Sites::Default::Default;
-    $CONF = new Libs::Config; $LOG = new Libs::Log; $VALIDATE = new Libs::Validate; $DBI = new Libs::DBI;
+    $CONF = new Libs::Config; $LOG = new Libs::Log; $VALIDATE = new Libs::Validate; $DBI = new Libs::MyDBI;
     $ENTITIES = new Libs::Entities; $USER = new Services::UserAccount::UserAccount; $WEB = new Sites::Default::Default;
 }
 
@@ -158,6 +164,7 @@ sub default {
     $WEB->printHttpHeader();                                   # HTTP hlavička
     $WEB->printHtmlHeader();                                   # <html><head>…
     $WEB->printHtmlLayout(html_main => "Pages/kontakt/main.html");   # <body> z layoutu vzhledu + tvoje HTML
+    return;                                                    # akce konci return; (cislo 400-599 = chybova stranka)
 }
 
 1;

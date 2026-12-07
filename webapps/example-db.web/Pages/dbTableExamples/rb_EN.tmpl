@@ -1,2 +1,27 @@
+[% # RESOURCE BUNDLE (EN) %]
 
-[% # POZOR soubor rb.tmpl musi koncit prazdnym radkem !!! (bug) %]
+[% SET rb.h1 = "Working with the database" %]
+[% SET rb.h2_form = "Create a user" %]
+[% SET rb.h2_table = "List of users" %]
+[% SET rb.form_fullname_page = "Full name" %]
+[% SET rb.form_fullname_placeholder = "Enter the user's name" %]
+[% SET rb.form_button_page = "Create user" %]
+[% SET rb.active_yes = "active" %]
+[% SET rb.active_no = "inactive" %]
+[% SET rb.active_title_disable = "Click to deactivate the user" %]
+[% SET rb.active_title_enable = "Click to activate the user" %]
+
+[% SET rb.msg.error_exist__fullname = "Fill in the user's name" %]
+[% SET rb.msg.error_exist__uid = "The user identifier is missing" %]
+[% SET rb.msg.error_exist__active = "The requested user state is missing" %]
+[% SET rb.msg.error_fullname = "The name may have at most 128 characters and no control characters" %]
+[% SET rb.msg.error_uid = "Invalid user identifier" %]
+[% SET rb.msg.error_active_status = "The user state could not be changed" %]
+[% SET rb.msg.error_account_created = "The account could not be created" %]
+[% SET rb.msg.error_table = "Invalid table parameter" %]
+[% SET rb.msg.enable_active_status = "State changed to <b>active</b>" %]
+[% SET rb.msg.disable_active_status = "State changed to <b>inactive</b>" %]
+[% SET rb.msg.ok_account_created = "Account created" %]
+
+[% # POZOR: soubor rb*.tmpl musi koncit prazdnym radkem (bug parseru) %]
+

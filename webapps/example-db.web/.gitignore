@@ -1,0 +1,19 @@
+# Docasna data a mistni nastaveni webu - do repozitare nepatri.
+/ramdisk/
+/sessions/
+/uploadfile/
+/log/
+/temp/
+# mistni promenne prostredi (hesla k SMTP a databazi) a symlink na konfiguraci profilu
+/conf/local.env
+/conf/database.conf
+/conf/*_daomap.dump
+*.env
+# soukrome klice a uloziste klicu
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+.DS_Store

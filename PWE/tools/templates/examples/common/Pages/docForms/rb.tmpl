@@ -1,0 +1,39 @@
+[% # RESOURCE BUNDLE (CZE) - dokumentace: formulare %]
+
+[% SET rb.h1 = "Formuláře" %]
+[% SET rb.intro = "Akce, která něco mění (ukládá, maže, odesílá), přijímá jen metodu POST a změna se odesílá formulářem, ne odkazem. Formulář nese token proti CSRF, vstup kontrolují atributy stránky a po zápisu následuje přesměrování." %]
+
+[% SET rb.form_title = "Formulář a atributy akce" %]
+[% SET rb.form_text = "Formulář s <code>method=&quot;POST&quot;</code> vkládá token řádkem <code>INCLUDE templates/csrf.html</code> a posílá <code>page</code> a <code>func</code> ve skrytých polích. Atribut <code>method</code> akce povolí jen POST, <code>defined</code> a <code>rules</code> popíšou vstup. Hodnoty polí se po chybě vyplní znovu z proměnné <code>parameters</code> přes <code>| html</code>." %]
+[% SET rb.form_name = "Jméno" %]
+[% SET rb.form_email = "E-mail" %]
+[% SET rb.form_topic = "Téma" %]
+[% SET rb.topic.question = "Dotaz" %]
+[% SET rb.topic.bug = "Chyba" %]
+[% SET rb.topic.praise = "Pochvala" %]
+[% SET rb.form_message = "Zpráva (nepovinná, nejvýše 500 bajtů)" %]
+[% SET rb.form_copy = "Poslat mi kopii" %]
+[% SET rb.form_submit = "Odeslat" %]
+
+[% SET rb.send_title = "Zpracování, zpráva uživateli a přesměrování" %]
+[% SET rb.send_text = "Akce se zavolá jen s platným vstupem. Výsledek oznámí zprávou (<code>setMessenger</code>), která přežije přesměrování, a přesměruje (<code>\$WEB-&gt;redirect</code>, po POST stav 303) &ndash; obnovení stránky pak formulář neodešle znovu. Hodnoty z formuláře jsou proměnné šablony zprávy a ta je tiskne přes <code>| html</code>. Tato ukázka nic neukládá ani neodesílá." %]
+[% SET rb.send_result = "Odešli formulář nahoře: po úspěchu se nad stránkou objeví zelená zpráva s odeslanými hodnotami, po chybě červená zpráva s texty chyb a formulář zůstane vyplněný." %]
+[% SET rb.sent_title = "Formulář přijat (ukázka nic neodeslala):" %]
+[% SET rb.sent_copy = "kopie vyžádána" %]
+
+[% SET rb.reject_title = "Co engine odmítne sám" %]
+[% SET rb.reject_text = "Request jinou metodou, než povoluje atribut <code>method</code>, skončí odpovědí 405 s hlavičkou <code>Allow</code>. Request metodou POST bez platného tokenu skončí odpovědí 403. Akce se v obou případech vůbec nezavolá." %]
+[% SET rb.reject_get = "GET na akci send &rarr; 405" %]
+[% SET rb.reject_token = "POST s neplatným tokenem &rarr; 403" %]
+
+[% SET rb.msg.error_exist__name = "Vyplň jméno." %]
+[% SET rb.msg.error_exist__email = "Vyplň e-mail." %]
+[% SET rb.msg.error_exist__topic = "Vyber téma." %]
+[% SET rb.msg.error_name = "Jméno má mít 2 až 60 bajtů bez řídicích znaků." %]
+[% SET rb.msg.error_email = "E-mail nemá platný tvar." %]
+[% SET rb.msg.error_topic = "Neznámé téma." %]
+[% SET rb.msg.error_message = "Zpráva smí mít nejvýše 500 bajtů a nesmí obsahovat řídicí znaky." %]
+[% SET rb.msg.error_copy = "Neplatná hodnota zaškrtávacího pole." %]
+
+[% # POZOR: soubor rb*.tmpl musi koncit prazdnym radkem (bug parseru) %]
+

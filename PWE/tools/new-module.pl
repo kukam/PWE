@@ -2,7 +2,7 @@
 
 =head1 NAME
 
-PWE/tools/new-module.pl - vytvori kostru stranky / sluzby / vzhledu / entity ve webappu (CLI obdoba stranky pweCreator)
+PWE/tools/new-module.pl - vytvori kostru stranky / sluzby / vzhledu / entity ve webappu
 
 =head1 POUZITI
 
@@ -11,7 +11,7 @@ PWE/tools/new-module.pl - vytvori kostru stranky / sluzby / vzhledu / entity ve 
     PWE/tools/new-module.pl page    <webapp> <Nazev> [--site Default] [--services UserAccount,DBTable]
     PWE/tools/new-module.pl service <webapp> <Nazev> [--services Session]
     PWE/tools/new-module.pl site    <webapp> <Nazev> [--parent Default] [--services Session]
-    PWE/tools/new-module.pl entity  <webapp> <Nazev> --table <db_tabulka>
+    PWE/tools/new-module.pl entity  <webapp> <Nazev> --table <db_tabulka> [--dbid db1]
 
     PWE/tools/new-module.pl page mujweb.web kontakt --site Default --services UserAccount
     PWE/tools/new-module.pl entity eshop.web Product --table products
@@ -23,9 +23,14 @@ PWE/tools/new-module.pl - vytvori kostru stranky / sluzby / vzhledu / entity ve 
       site    Sites/<Nazev>/<Nazev>.pm + rb*.tmpl (proxy metody podle rodicovskeho vzhledu / Libs::Web)
       entity  Entities/<Nazev>/<Nazev>.pm + rb*.tmpl (nad tabulkou --table, dbid db1)
 
-    Kostry .pm vznikaji ze stejnych sablon jako ve strance pweCreator (PWE/Pages/pweCreator/*.tmpl),
-    takze maji spravne injektory Site_*/Service_*, promenne i blok KOMODO. Jazyky pro rb soubory
-    se berou z conf/web.conf webappu (http.languages). Volba --force prepise existujici soubory.
+    Kostry .pm vznikaji ze sablon PWE/tools/templates/{page,service,site,entity}.tmpl (jediny zdroj
+    koster; tytez kostry jsou vypsane v docs/04, 07, 08 a 09 pro rucni zalozeni modulu), takze maji
+    spravne injektory Site_*/Service_*, promenne, POD i blok KOMODO. Jazyky pro rb soubory se berou
+    z conf/web.conf webappu (http.languages). Volba --force prepise existujici soubory.
+
+    Nazev modulu i hodnoty voleb --site, --services, --parent a --table se vkladaji do kodu Perlu:
+    smi to byt jen identifikator (pismeno a dale pismena, cislice, podtrzitko), --dbid ma tvar db<cislo>.
+    Cokoli jineho skript odmitne a nic nevytvori.
 
     Skript potrebuje Template Toolkit a Class::Inspector; pokud na hostiteli chybi, spusti se sam
     znovu v kontejneru s image nastroju (docker; vychozi ghcr.io/kukam/pwe-debugger:<verze enginu>,
@@ -40,7 +45,7 @@ use FindBin;
 use lib "$FindBin::Bin/lib";
 use Getopt::Long qw(GetOptions);
 use File::Path qw(make_path);
-use PWE::ToolEnv qw(engine_root resolve_webapp webapp_name ensure_modules write_file read_conf conf_languages);
+use PWE::ToolEnv qw(engine_root repo_root resolve_webapp webapp_name ensure_modules write_file read_conf conf_languages module_dirs core_allowed is_identifier);
 
 my %opt;
 GetOptions(\%opt, 'site=s', 'services=s', 'parent=s', 'table=s', 'dbid=s', 'force', 'help|h') or usage(1);
@@ -49,8 +54,20 @@ usage(0) if ($opt{'help'});
 my ($type, $webapp_arg, $name) = @ARGV;
 usage(1) unless (defined($type) and defined($webapp_arg) and defined($name));
 die "Neznamy typ '$type' (page|service|site|entity)\n" unless ($type =~ /^(page|service|site|entity)$/);
-die "Nazev modulu smi obsahovat jen pismena, cislice a podtrzitko a musi zacinat pismenem: '$name'\n" unless ($name =~ /^[A-Za-z][A-Za-z0-9_]*$/);
+die "Nazev modulu smi obsahovat jen pismena, cislice a podtrzitko a musi zacinat pismenem: '$name'\n" unless (is_identifier($name));
 die "Entita potrebuje --table <nazev_tabulky>\n" if ($type eq 'entity' and !defined($opt{'table'}));
+
+# Hodnoty voleb se vkladaji do generovaneho kodu Perlu (sub Service_<X>, require <Y>, "<tabulka>"):
+# smi to byt jen identifikatory, jinak by vznikl modul, ktery se nezkompiluje - nebo cizi kod v nem.
+my @services = grep { length } split(/\s*,\s*/, (defined($opt{'services'}) ? $opt{'services'} : ''));
+foreach my $s (@services) {
+    die "--services: '$s' neni platny nazev sluzby (jen pismena, cislice a podtrzitko, zacina pismenem)\n" unless (is_identifier($s));
+}
+foreach my $o (qw(site parent table)) {
+    next unless (defined($opt{$o}) and length($opt{$o}));
+    die "--$o: '$opt{$o}' neni platny nazev (jen pismena, cislice a podtrzitko, zacina pismenem)\n" unless (is_identifier($opt{$o}));
+}
+die "--dbid: '$opt{'dbid'}' neni platne id databaze (db1, db2, ...)\n" if (defined($opt{'dbid'}) and $opt{'dbid'} !~ /\Adb[0-9]{1,3}\z/);
 
 ensure_modules('Template', 'Class::Inspector');
 require Template;
@@ -63,8 +80,8 @@ die "Webapp $APP neexistuje nebo nema conf/web.conf (vytvor ho: PWE/tools/new-we
 my $conf  = read_conf($APP);
 my @langs = conf_languages($conf);
 
-# adresare podle conf (bez lomitka), stejne jako pweCreator
-my %dir = map { $_ => dir_name($conf->{'pwe'}->{"${_}_dir"} || ucfirst($_) . "s/") } qw(pages sites services entities);
+# adresare modulu podle conf (bez lomitka); vychozi hodnoty stejne jako v enginu (Pages, Sites, Services, Entities)
+my %dir = module_dirs($conf);
 
 my %target = ('page' => $dir{'pages'}, 'service' => $dir{'services'}, 'site' => $dir{'sites'}, 'entity' => $dir{'entities'});
 my $moddir = "$APP/$target{$type}/$name";
@@ -72,8 +89,7 @@ if (-e "$moddir/$name.pm" and !$opt{'force'}) {
     die "Modul $target{$type}/$name/$name.pm uz existuje (pouzij --force pro prepsani).\n";
 }
 
-# sluzby a vzhled
-my @services = grep { length } split(/\s*,\s*/, ($opt{'services'} || ''));
+# vzhled stranky / rodic vzhledu
 my $site     = ($type eq 'page') ? (defined($opt{'site'}) ? $opt{'site'} : 'Default') : undef;
 my $parent   = ($type eq 'site') ? $opt{'parent'} : undef;
 
@@ -82,9 +98,8 @@ my $parent   = ($type eq 'site') ? $opt{'parent'} : undef;
 sub has_module {
     my ($kind, $mod) = @_;
     return 1 if (-f "$APP/$dir{$kind}/$mod/$mod.pm");
-    my $allowed = $conf->{'pwe'}->{"core_$kind"};
-    $allowed = [] unless (ref($allowed) eq 'ARRAY');
-    return 1 if (-f "$ROOT/$dir{$kind}/$mod/$mod.pm" and grep { $_ eq $mod } @{$allowed});
+    my $allowed = core_allowed($conf, $kind);    # undef = vse ("*"), jinak hash povolenych nazvu
+    return 1 if (-f "$ROOT/$dir{$kind}/$mod/$mod.pm" and (!defined($allowed) or $allowed->{$mod}));
     return 0;
 }
 
@@ -94,7 +109,7 @@ foreach my $s (@services) {
 warn "VAROVANI: vzhled $site ve webappu neexistuje ($dir{'sites'}/$site/$site.pm) ani neni povolen v pwe.core_sites.\n" if (defined($site) and length($site) and !has_module('sites', $site));
 warn "VAROVANI: rodicovsky vzhled $parent ve webappu neexistuje ani neni povolen v pwe.core_sites.\n" if (defined($parent) and !has_module('sites', $parent));
 
-# promenne modulu (stejna logika jako pweCreator::get_service_map)
+# promenne modulu: sluzba X dostane promennou $X; koliduje-li s promennou enginu ($LOG, $USER, ...), dostane $CX
 my @def_vars = ('$CONF', '$LOG', '$VALIDATE', '$DBI', '$ENTITIES', '$USER', '$WEB');
 my %servicemap;
 foreach my $s (@services) {
@@ -102,10 +117,11 @@ foreach my $s (@services) {
     $var = '$' . uc("C$s") if (grep { $_ eq $var } @def_vars);
     $servicemap{$s} = $var;
 }
-my $variables = join(",", @def_vars, map { $servicemap{$_} } @services);
+my $variables = join(", ", @def_vars, map { $servicemap{$_} } @services);
 
-# Template Toolkit nad sablonami pweCreator (pres webapp, nebo primo z enginu)
-my $tt = Template->new({INCLUDE_PATH => [$APP, $ROOT], ABSOLUTE => 1, RELATIVE => 1}) or die Template->error();
+# Template Toolkit nad sablonami koster (PWE/tools/templates/ - vedle tohoto skriptu)
+my $TEMPLATES = "$FindBin::Bin/templates";
+my $tt = Template->new({INCLUDE_PATH => [$TEMPLATES], ABSOLUTE => 0, RELATIVE => 0}) or die Template->error();
 
 my %vars = (
     'servicemap'   => \%servicemap,
@@ -119,23 +135,22 @@ my %vars = (
 
 my ($tmpl, @extra);
 if ($type eq 'page') {
-    $tmpl = 'Pages/pweCreator/page.tmpl';
+    $tmpl = 'page.tmpl';
     @vars{qw(pagename defsitename)} = ($name, $site);
 } elsif ($type eq 'service') {
-    $tmpl = 'Pages/pweCreator/service.tmpl';
+    $tmpl = 'service.tmpl';
     $vars{'servicename'} = $name;
 } elsif ($type eq 'site') {
-    $tmpl = 'Pages/pweCreator/site.tmpl';
+    $tmpl = 'site.tmpl';
     @vars{qw(sitename defsitename)} = ($name, $parent);
     $vars{'methods'} = site_methods($parent);
 } else {
-    $tmpl = 'Pages/pweCreator/entity.tmpl';
-    @vars{qw(entityname dbtable)} = ($name, $opt{'table'});
+    $tmpl = 'entity.tmpl';
+    @vars{qw(entityname dbtable dbid)} = ($name, $opt{'table'}, (defined($opt{'dbid'}) ? $opt{'dbid'} : 'db1'));
 }
 
 my $code = '';
 $tt->process($tmpl, \%vars, \$code) or die "Sablona $tmpl: " . $tt->error() . "\n";
-$code =~ s/"db1"/"$opt{'dbid'}"/ if ($type eq 'entity' and defined($opt{'dbid'}));
 
 make_path($moddir) unless (-d $moddir);
 my @created;
@@ -154,7 +169,8 @@ foreach my $lang (@langs) {
     put($file, $body);
 }
 
-(my $rel = $moddir) =~ s{^\Q$ROOT\E/}{};
+my $REPO = repo_root();
+(my $rel = $moddir) =~ s{^\Q$REPO\E/}{};
 print "Vytvoren $type $name v $rel/\n";
 print "  $_\n" foreach (@created);
 print "\nDalsi kroky:\n";
@@ -188,13 +204,6 @@ USAGE
     exit($code);
 }
 
-sub dir_name {
-    my ($d) = @_;
-    $d =~ s{/+$}{};
-    $d =~ s{^/+}{};
-    return $d;
-}
-
 sub put {
     my ($file, $content) = @_;
     write_file("$moddir/$file", $content);
@@ -202,7 +211,8 @@ sub put {
 }
 
 # Seznam verejnych metod rodicovskeho vzhledu (nebo Libs::Web), pro ktere site.tmpl vygeneruje
-# proxy metody - stejny filtr jako pweCreator::get_list_methods_for_class.
+# proxy metody. Vynechava konstruktor, injektory a hooky zivotniho cyklu (newRequest, flush, autostart):
+# ty vola loader na kazdem vzhledu sam - proxy by je u rodice spustila podruhe.
 sub site_methods {
     my ($parent_site) = @_;
     my $class = (defined($parent_site) and length($parent_site)) ? "$dir{'sites'}::${parent_site}::${parent_site}" : 'Libs::Web';
@@ -211,7 +221,7 @@ sub site_methods {
     require B;
     my @methods;
     foreach my $m (@{Class::Inspector->methods($class, 'public') || []}) {
-        next if ($m =~ /^(new|flush|KOMODO|AUTOLOAD|DESTROY|import|can|isa)$/);
+        next if ($m =~ /^(new|newRequest|flush|autostart|KOMODO|AUTOLOAD|DESTROY|import|can|isa)$/);
         next if ($m =~ /^(Site|Service)_/);
         no strict 'refs';
         my $cv = *{"${class}::$m"}{CODE} or next;

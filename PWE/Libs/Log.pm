@@ -6,24 +6,46 @@ Libs::Log - logovani s urovnemi, filtry podle paketu a merenim casu (delay)
 
 =head1 POPIS
 
-    Zaznam: "[cas] ip [E|W|I|D|d] Paket:radek :: text". Cil (STDOUT/STDERR/soubor) a uroven
-    z conf sekce log. Metoda sendErrorReport posila e-mailem report o padu modulu (vyuziva Libs::Send
-    a conf pwe.smtp_servers).
+    Zaznam: "[cas] ip [pid:id requestu] [E|W|I|D|d] Paket:radek :: text". Cil (STDOUT/STDERR/soubor)
+    a uroven z conf sekce log. Jeden zaznam je vzdy jeden radek: znaky konce radku a ostatni ridici
+    znaky v textu se zapisuji jako \n, \r, \xNN (hodnota z requestu tak nemuze podvrhnout radek logu).
+    Hodnoty parametru typu heslo/token se nahrazuji "***" (conf log.mask_params), prilis dlouhy
+    zaznam se zkrati (conf log.max_line_length).
+    Metoda sendErrorReport posila e-mailem report o padu modulu (vyuziva Libs::Send
+    a conf pwe.smtp_servers) - bez tajnych udaju z prostredi.
 
 =cut
 
 use strict;
 use IO::Handle;
-use Libs::Send;
 use Time::HiRes;
 
 my ($CONF);
 
+# Casti nazvu parametru, jejichz hodnoty se do logu ani do reportu nezapisuji (regularni vyrazy,
+# bez ohledu na velikost pismen). Seznam rozsiruje conf log.mask_params.
+my @MASK_DEFAULT = ('pass', 'pwd', 'heslo', 'secret', 'token', 'csrf', 'authpw', 'api_?key', 'cookie', 'authorization');
+
+# Promenne prostredi, ktere se v reportu o chybe uvadeji v plnem zneni (popis requestu, ne tajemstvi).
+my %ENV_PLAIN = map { $_ => 1 } qw(
+    REQUEST_METHOD REQUEST_SCHEME SCRIPT_FILENAME SCRIPT_NAME DOCUMENT_URI DOCUMENT_ROOT GATEWAY_INTERFACE
+    SERVER_NAME SERVER_PORT SERVER_PROTOCOL SERVER_SOFTWARE HTTPS HTTP_HOST HTTP_USER_AGENT HTTP_ACCEPT
+    HTTP_ACCEPT_LANGUAGE HTTP_ACCEPT_ENCODING HTTP_X_FORWARDED_FOR HTTP_X_FORWARDED_PROTO HTTP_X_REAL_IP
+    HTTP_X_REQUEST_ID REMOTE_ADDR REMOTE_PORT CONTENT_TYPE CONTENT_LENGTH HOSTNAME TZ
+    PWE_PROFILE PWE_CONF_pwe_home PWE_CONF_pwe_core
+);
+
 =head2 B<[Public] new($conf)>
 
     Konstruktor logovaciho objektu. Cil zapisu (log.logout): "STDOUT", "STDERR", relativni
-    cesta k souboru od pwe.home, nebo undef = /dev/null. Uroven log.loglevel:
-    0=vypnuto, 1=error, 2=warning, 3=info, 4=debug. IP se doplnuje az v requestu (setIP).
+    cesta k souboru od pwe.home, nebo undef = nikam. Uroven log.loglevel:
+    0=vypnuto, 1=error, 2=warning, 3=info, 4=debug. IP se doplnuje az v requestu (setIP),
+    id requestu pres setRequestId.
+
+    "STDOUT" znamena standardni vystup PROCESU, jak vypadal pri vytvoreni objektu - nikdy odpoved
+    requestu (FastCGI po dobu requestu STDOUT presmerovava do odpovedi). V jednorazovem CGI rezimu
+    (v prostredi je GATEWAY_INTERFACE nebo REQUEST_METHOD) je standardni vystup sam odpovedi,
+    proto se "STDOUT" chova jako "STDERR".
 
 =cut
 
@@ -32,14 +54,34 @@ sub new {
 
     $CONF = $conf;
 
+    my $logout = $CONF->getValue("log", "logout", undef);
+
     my $self = {
-        'logout' => ($CONF->getValue("log", "logout", undef) ? $CONF->getValue("pwe", "home", "") . $CONF->getValue("log", "logout", undef) : "/dev/null"),
+        'logout'     => ($logout ? $CONF->getValue("pwe", "home", "") . $logout : "/dev/null"),
         'loglevel'   => $CONF->getValue("log", "loglevel", 0),
         'delayqueue' => {},
         'ip'         => '127.0.0.1',
-        'pid'        => $$,
-        'output'     => undef,
+        'rid'        => '-',
+        'sink'       => 'file',
     };
+
+    if (!$logout) {
+        $self->{'sink'} = 'null';
+    } elsif ($logout eq "STDERR") {
+        $self->{'sink'} = 'stderr';
+    } elsif ($logout eq "STDOUT") {
+        $self->{'sink'} = 'stderr';
+        unless (defined($ENV{'GATEWAY_INTERFACE'}) or defined($ENV{'REQUEST_METHOD'})) {
+
+            # vlastni kopie standardniho vystupu procesu - na presmerovani STDOUT do odpovedi nezavisi
+            if (open(my $fh, '>&', \*STDOUT)) {
+                $fh->autoflush(1);
+                $self->{'stdout'} = $fh;
+                $self->{'sink'}   = 'stdout';
+            }
+        }
+    }
+
     bless $self, $class;
     return $self;
 }
@@ -64,7 +106,7 @@ sub getLogLevel {
 
 sub setLogLevel {
     my ($self, $level) = @_;
-    return if ($level !~ /^\d+$/);
+    return if (!defined($level) or $level !~ /^\d+$/);
     $self->{'loglevel'} = $level;
 }
 
@@ -77,7 +119,36 @@ sub setLogLevel {
 
 sub setIP {
     my ($self, $ip) = @_;
+    $ip = '-' unless (defined($ip) and length($ip));
+    $ip =~ s/[^A-Za-z0-9:._\-]/_/g;
     $self->{'ip'} = $ip;
+}
+
+=head2 B<[Public] setRequestId($id)>
+
+    Nastavi id requestu, ktere se spolu s cislem procesu vypisuje v kazdem radku logu
+    ("[pid:id]"), aby sly radky jednoho requestu dohledat. Vola pwe.fcgi na zacatku requestu.
+    Z hodnoty se pouziji jen znaky A-Z a-z 0-9 . _ - (nejvys 64); undef nebo prazdna hodnota = "-".
+
+=cut
+
+sub setRequestId {
+    my ($self, $id) = @_;
+    $id = '' unless (defined($id));
+    $id =~ s/[^A-Za-z0-9._\-]//g;
+    $id = substr($id, 0, 64);
+    $self->{'rid'} = (length($id) ? $id : '-');
+}
+
+=head2 B<[Public] getRequestId()>
+
+    Vraci id requestu nastavene pres setRequestId ("-" pokud zadne neni).
+
+=cut
+
+sub getRequestId {
+    my $self = shift;
+    return $self->{'rid'};
 }
 
 =head2 B<[Public] error($msg)>
@@ -89,8 +160,7 @@ sub setIP {
 
 sub error {
     my ($self, $msg) = @_;
-    my $who = sprintf("%s:%d", (caller)[0, 2]);
-    $self->write("[E]", "$who :: $msg") if ($self->getLogLevel() > 0 and $self->filterLog('error', $who));
+    return $self->_log(1, "[E]", 'error', $msg);
 }
 
 =head2 B<[Public] warning($msg)>
@@ -101,8 +171,7 @@ sub error {
 
 sub warning {
     my ($self, $msg) = @_;
-    my $who = sprintf("%s:%d", (caller)[0, 2]);
-    $self->write("[W]", "$who :: $msg") if ($self->getLogLevel() > 1 and $self->filterLog('warning', $who));
+    return $self->_log(2, "[W]", 'warning', $msg);
 }
 
 =head2 B<[Public] info($msg)>
@@ -113,8 +182,7 @@ sub warning {
 
 sub info {
     my ($self, $msg) = @_;
-    my $who = sprintf("%s:%d", (caller)[0, 2]);
-    $self->write("[I]", "$who :: $msg") if ($self->getLogLevel() > 2 and $self->filterLog('info', $who));
+    return $self->_log(3, "[I]", 'info', $msg);
 }
 
 =head2 B<[Public] debug($msg)>
@@ -125,8 +193,30 @@ sub info {
 
 sub debug {
     my ($self, $msg) = @_;
-    my $who = sprintf("%s:%d", (caller)[0, 2]);
-    $self->write("[D]", "$who :: $msg") if ($self->getLogLevel() > 3 and $self->filterLog('debug', $who));
+    return $self->_log(4, "[D]", 'debug', $msg);
+}
+
+=head2 B<[Private] _log($level,$tag,$method,$msg)>
+
+    Spolecne telo metod error/warning/info/debug. Nejdriv overi uroven a cil zapisu, teprve potom
+    zjistuje volajiciho (caller) a filtry - potlaceny zaznam tak nestoji skoro nic.
+    Vola se jen primo z uvedenych metod (volajici se bere o jednu uroven vys). Vraci 1, pokud se
+    zaznam zapsal, jinak 0.
+
+=cut
+
+sub _log {
+    my ($self, $level, $tag, $method, $msg) = @_;
+
+    return 0 if ($self->{'loglevel'} < $level or $self->{'sink'} eq 'null');
+
+    my @caller = caller(1);
+    my $who    = sprintf("%s:%d", $caller[0], $caller[2]);
+
+    return 0 unless ($self->filterLog($method, $who));
+
+    $self->write($tag, "$who :: " . $self->_maskText(defined($msg) ? $msg : ''));
+    return 1;
 }
 
 =head2 B<[Private] filterLog($method,$who)>
@@ -152,21 +242,9 @@ sub filterLog {
 
 sub acceptLog {
     my ($self, $method, $who) = @_;
-
-    $who =~ s/\:\d+$//;
-
-    my @filter1 = @{$CONF->getValue("log", $method . "_filter_list", [])};
-    my @filter2 = @{$CONF->getValue("log", "filter_list",            [])};
-
-    if (@filter1 > 0) {
-        foreach (@filter1) { return 1 if ($_ eq $who); }
-        return 0;
-    } elsif (@filter2 > 0) {
-        foreach (@filter2) { return 1 if ($_ eq $who); }
-        return 0;
-    } else {
-        return 1;
-    }
+    my $list = $self->_filterList($method, "filter_list");
+    return 1 unless ($list);
+    return $self->_inList($list, $who);
 }
 
 =head2 B<[Private] excludeLog($method,$who)>
@@ -178,21 +256,54 @@ sub acceptLog {
 
 sub excludeLog {
     my ($self, $method, $who) = @_;
+    my $list = $self->_filterList($method, "exclude_list");
+    return 1 unless ($list);
+    return ($self->_inList($list, $who) ? 0 : 1);
+}
 
-    $who =~ s/\:\d+$//;
+=head2 B<[Private] _filterList($method,$suffix)>
 
-    my @filter1 = @{$CONF->getValue("log", $method . "_exclude_list", [])};
-    my @filter2 = @{$CONF->getValue("log", "exclude_list",            [])};
+    Vraci prvni neprazdny seznam z conf log.<method>_<suffix> a log.<suffix> (reference na pole),
+    nebo undef. Hodnotu zadanou retezcem (prepis pres PWE_CONF_*) rozdeli podle carek.
 
-    if (@filter1 > 0) {
-        foreach (@filter1) { return 0 if ($_ eq $who); }
-        return 1;
-    } elsif (@filter2 > 0) {
-        foreach (@filter2) { return 0 if ($_ eq $who); }
-        return 1;
-    } else {
-        return 1;
+=cut
+
+sub _filterList {
+    my ($self, $method, $suffix) = @_;
+    foreach my $key ($method . "_" . $suffix, $suffix) {
+        my $list = $self->_confList("log", $key);
+        return $list if (@{$list});
     }
+    return undef;
+}
+
+=head2 B<[Private] _inList($list,$who)>
+
+    Vraci 1, pokud je paket volajiciho $who ("Paket:radek", cislo radku se odstrani) v seznamu, jinak 0.
+
+=cut
+
+sub _inList {
+    my ($self, $list, $who) = @_;
+    $who =~ s/\:\d+$//;
+    foreach (@{$list}) { return 1 if ($_ eq $who); }
+    return 0;
+}
+
+=head2 B<[Private] _confList($section,$key,$def)>
+
+    Vraci hodnotu konfigurace jako referenci na pole: pole vraci tak, jak je, retezec (hodnota
+    prepsana promennou PWE_CONF_*) rozdeli podle carek, chybejici klic = $def nebo prazdne pole.
+
+=cut
+
+sub _confList {
+    my ($self, $section, $key, $def) = @_;
+    my $value = $CONF->getValue($section, $key, undef);
+    return ($def || []) unless (defined($value));
+    return $value if (ref($value) eq 'ARRAY');
+    return [] if (ref($value));
+    return [grep { length($_) } split(/\s*,\s*/, $value)];
 }
 
 =head2 B<[Public] delay($key,$text)>
@@ -200,15 +311,20 @@ sub excludeLog {
     Mereni casu mezi dvema misty v kodu. Funguje jen pri zapnute volbe log.log_delay,
     jinak metoda nic nedela a vraci undef.
 
-    Prvni volani s danym $key si zapamatuje aktualni cas a vraci 0. Druhe volani se stejnym
-    $key spocita uplynuly cas v sekundach (5 desetinnych mist), zapise ho do logu s prefixem [d]
-    ("Paket:radek :: $key :: $text [ delay : 0.01234/s ]"), mereni pro $key smaze a uplynuly cas
-    vraci. Zaznam se zapise jen tehdy, kdyz je cas >= log.log_delay_minimum a projde
+    Volani jen s $key mereni zahaji (zapamatuje si aktualni cas) a vraci 0. Volani s $key a $text
+    mereni ukonci: spocita uplynuly cas v sekundach (5 desetinnych mist), zapise ho do logu
+    s prefixem [d] ("Paket:radek :: $key :: $text [ delay : 0.01234/s ]"), mereni pro $key smaze
+    a uplynuly cas vraci. Zaznam se zapise jen tehdy, kdyz je cas >= log.log_delay_minimum a projde
     filterLog('delay', ...).
 
     $LOG->delay("moje_mereni");
     ... mereny kod ...
     my $sec = $LOG->delay("moje_mereni", "popis mereneho useku");
+
+    Kdyz se mezi startem a koncem kod predcasne vrati, dalsi start ze stejneho mista mereni zahaji
+    znovu (nezmeri cas od minuleho volani). Konec bez zahajeneho mereni vraci undef a nic nezapise.
+    Kvuli zpetne kompatibilite ukonci mereni i druhe volani jen s $key, pokud prijde z jineho
+    mista kodu nez start.
 
 =cut
 
@@ -217,56 +333,201 @@ sub delay {
 
     return unless ($CONF->getValue("log", "log_delay", 0));
 
+    my $queue  = $self->{'delayqueue'};
+    my @caller = caller;
+    my $who    = sprintf("%s:%d", $caller[0], $caller[2]);
+
+    if (@_ < 3) {
+
+        # START: nove mereni, nebo opakovany start ze stejneho mista (predchozi beh se vratil driv)
+        if (!defined($queue->{$key}) or $queue->{$key}->[1] eq $who) {
+            $queue->{$key} = [Time::HiRes::time(), $who];
+            return 0;
+        }
+    } elsif (!defined($queue->{$key})) {
+        return undef;
+    }
+
     $text = "" unless ($text);
 
-    unless (defined($self->{'delayqueue'}->{$key})) {
-        $self->{'delayqueue'}->{$key} = Time::HiRes::time();
-        return 0;
-    } else {
-        my $start = $self->{'delayqueue'}->{$key};
-        my $stop  = Time::HiRes::time();
-        my $delay = sprintf "%.5f", ($stop - $start);
-        my $who   = sprintf("%s:%d", (caller)[0, 2]);
-        $self->write("[d]", "$who :: $key :: $text [ delay : $delay/s ]") if ($delay >= $CONF->getValue("log", "log_delay_minimum", 0) and $self->filterLog('delay', $who));
-        delete $self->{'delayqueue'}->{$key};
-        return $delay;
+    my $start = $queue->{$key}->[0];
+    my $stop  = Time::HiRes::time();
+    my $delay = sprintf "%.5f", ($stop - $start);
+    $self->write("[d]", "$who :: " . $self->_maskText("$key :: $text") . " [ delay : $delay/s ]") if ($self->{'sink'} ne 'null' and $delay >= $CONF->getValue("log", "log_delay_minimum", 0) and $self->filterLog('delay', $who));
+    delete $queue->{$key};
+    return $delay;
+}
+
+=head2 B<[Public] mask($name,$value)>
+
+    Vraci hodnotu parametru $name v podobe vhodne pro log: "***" u parametru, jehoz nazev obsahuje
+    nektery ze vzoru hesel a tokenu (pass, pwd, heslo, secret, token, csrf, ... a conf
+    log.mask_params), jinak hodnotu na jednom radku zkracenou na 120 znaku. Pouzij ji vsude,
+    kde se do logu pise hodnota z requestu:
+
+    $LOG->error("Neplatny parametr $name: " . $LOG->mask($name, $value));
+
+=cut
+
+sub mask {
+    my ($self, $name, $value) = @_;
+
+    return '' unless (defined($value));
+
+    my $pattern = $self->_maskPattern();
+    return '***' if (defined($name) and $name =~ /$pattern/);
+
+    $value = $self->_oneLine($value);
+    $value = substr($value, 0, 120) . '...' if (length($value) > 120);
+    return $value;
+}
+
+=head2 B<[Private] _maskPattern()>
+
+    Vraci regularni vyraz, kteremu vyhovuji nazvy parametru s tajnou hodnotou (vychozi seznam
+    + conf log.mask_params). Neplatny vzor z konfigurace se preskoci.
+
+=cut
+
+sub _maskPattern {
+    my $self = shift;
+
+    my $extra = $self->_confList("log", "mask_params");
+    my $key   = join("\n", @{$extra});
+
+    unless (defined($self->{'mask_key'}) and $self->{'mask_key'} eq $key) {
+        my @parts = @MASK_DEFAULT;
+        foreach my $part (@{$extra}) {
+            next unless (defined($part) and length($part));
+            push(@parts, $part) if (eval { qr/$part/; 1 });
+        }
+        my $alt = join('|', @parts);
+        $self->{'mask_re'}  = qr/(?:$alt)/i;
+        $self->{'mask_key'} = $key;
     }
+
+    return $self->{'mask_re'};
+}
+
+=head2 B<[Private] _maskText($text)>
+
+    V textu zaznamu nahradi "***" hodnoty, ktere nasleduji za nazvem parametru typu heslo/token:
+    tvar "nazev:hodnota" a "nazev=hodnota" (i v query stringu) a tvar hlaseni validace enginu
+    "parameter:nazev, value:'hodnota'". Nazvy zustavaji citelne. Nazvy paketu a metod
+    (Pages::resetPassword::metoda) se za parametr nepovazuji.
+
+=cut
+
+sub _maskText {
+    my ($self, $text) = @_;
+
+    my $pattern = $self->_maskPattern();
+    return $text unless ($text =~ /$pattern/);
+
+    my $bare = qr/[A-Za-z0-9_.\-\[\]]*$pattern[A-Za-z0-9_.\-\[\]]*/;
+    my $name = qr/(?<![A-Za-z0-9_.\-\[\]:])$bare/;
+
+    # hlaseni Libs::Pages: "... parameter:<nazev>, value:'<hodnota>' validate_result:'...'"
+    $text =~ s/(parameter:\s*$bare,\s*value:)(?:'.*'(?=\s+validate_result:)|'[^']*'|\S+)/$1'***'/gs;
+
+    # obecne "nazev:hodnota" / "nazev=hodnota" / "nazev : hodnota"
+    $text =~ s/($name[ \t]*(?:=|:(?!:))[ \t]*)(?:'[^']*'|"[^"]*"|[^\s&;,'"]+)/$1***/g;
+
+    return $text;
+}
+
+=head2 B<[Private] _oneLine($text)>
+
+    Vraci text na jednom radku: LF jako \n, CR jako \r, ostatni ridici znaky (krome tabulatoru)
+    jako \xNN. Znakovy retezec Perlu prevede na bajty UTF-8.
+
+=cut
+
+sub _oneLine {
+    my ($self, $text) = @_;
+    return '' unless (defined($text));
+    utf8::encode($text) if ($text =~ /[^\x00-\xff]/);
+    return $text unless ($text =~ /[\x00-\x08\x0a-\x1f\x7f]/);
+    $text =~ s/\n/\\n/g;
+    $text =~ s/\r/\\r/g;
+    $text =~ s/([\x00-\x08\x0b-\x1f\x7f])/sprintf('\\x%02X', ord($1))/ge;
+    return $text;
 }
 
 =head2 B<[Private] write($who,$text)>
 
-    Fyzicky zapis jednoho radku "[cas] ip [X] text" na STDOUT/STDERR nebo do souboru
-    (soubor se pro kazdy zaznam otevre v rezimu append a zavre). Pri chybe zapisu die.
+    Fyzicky zapis jednoho radku "[cas] ip [pid:id requestu] [X] text" na standardni vystup procesu,
+    STDERR nebo do souboru (soubor zustava otevreny; po smazani nebo rotaci prejmenovanim se otevre
+    znovu). Text se pred zapisem prevede na jeden radek (_oneLine) a zkrati na conf
+    log.max_line_length znaku (vychozi 16384, 0 = bez omezeni); tajne hodnoty nahrazuji uz volajici
+    metody (_maskText nad textem zpravy, ne nad oznacenim volajiciho).
+    Nikdy die: kdyz zapis selze, zaznam jde na STDERR a soubor se zkusi znovu pri dalsim zaznamu.
 
 =cut
 
 sub write {
     my ($self, $who, $text) = @_;
 
-    $text = "$who $text";
-    $who =~ s/\s//g;
+    $text = $self->_oneLine("$who " . (defined($text) ? $text : ''));
 
-    my $ip     = $self->{'ip'};
-    my $pid    = $self->{'pid'};
-    my $logout = $self->{'logout'};
-    my $output = $self->{'output'};
-    my $time   = scalar localtime(time);
-
-    if ($logout eq $CONF->getValue("pwe", "home", "") . "STDOUT") {
-        print STDOUT "[$time] $ip $text\n";
-    } elsif ($logout eq $CONF->getValue("pwe", "home", "") . "STDERR") {
-        print STDERR "[$time] $ip $text\n";
-    } else {
-        # soubor drzime otevreny (autoflush); kdyz zmizi (rotace logu), otevreme ho znovu
-        my $fh = $self->{'fh'};
-        unless ($fh and -e $logout) {
-            close($fh) if ($fh);
-            open($fh, '>>', $logout) or die "Error Open log:'$logout'";
-            $fh->autoflush(1);
-            $self->{'fh'} = $fh;
-        }
-        print $fh "[$time] $ip $text\n" or die "Error Write log:'$logout'";
+    my $max = $CONF->getValue("log", "max_line_length", 16384);
+    if ($max and $max =~ /^\d+$/ and length($text) > $max) {
+        $text = substr($text, 0, $max) . "...[+" . (length($text) - $max) . "]";
     }
+
+    my $line = "[" . scalar(localtime(time)) . "] $self->{'ip'} [$$:$self->{'rid'}] $text\n";
+    my $sink = $self->{'sink'};
+
+    if ($sink eq 'stdout') {
+        return 1 if (print {$self->{'stdout'}} $line);
+    } elsif ($sink eq 'file') {
+        my $fh = $self->_fileHandle();
+        if ($fh and print {$fh} $line) {
+            $self->{'write_failed'} = 0;
+            return 1;
+        }
+
+        # zapis selhal (plny disk, chybejici adresar, prava): handle zahodime a priste zkusime znovu
+        my $error = $!;
+        close($self->{'fh'}) if ($self->{'fh'});
+        delete $self->{'fh'};
+        delete $self->{'fhid'};
+        print STDERR "[" . scalar(localtime(time)) . "] $self->{'ip'} [$$:$self->{'rid'}] [E] Libs::Log :: nelze zapsat do logu '$self->{'logout'}': $error\n" unless ($self->{'write_failed'}++);
+    } elsif ($sink eq 'null') {
+        return 1;
+    }
+
+    print STDERR $line;
+    return 1;
+}
+
+=head2 B<[Private] _fileHandle()>
+
+    Vraci otevreny handle souboru logu (append, autoflush). Soubor otevre znovu, kdyz na jeho ceste
+    lezi jiny soubor nez ten otevreny (smazani, rotace prejmenovanim). Pri chybe vraci undef.
+
+=cut
+
+sub _fileHandle {
+    my $self = shift;
+
+    my $logout = $self->{'logout'};
+    my $fh     = $self->{'fh'};
+    my @stat   = stat($logout);
+
+    return $fh if ($fh and @stat and defined($self->{'fhid'}) and $self->{'fhid'} eq "$stat[0]:$stat[1]");
+
+    close($fh) if ($fh);
+    delete $self->{'fh'};
+    delete $self->{'fhid'};
+
+    open($fh, '>>', $logout) or return undef;
+    $fh->autoflush(1);
+    @stat = stat($fh);
+    $self->{'fh'}   = $fh;
+    $self->{'fhid'} = (@stat ? "$stat[0]:$stat[1]" : undef);
+
+    return $fh;
 }
 
 =head2 B<[Private] sendErrorReport($name,$who,$method,$error)>
@@ -276,22 +537,31 @@ sub write {
     $name je typ modulu ("PAGE", "SERVICE", "SITE", "ENTITY", "VALIDATE", "DAO"), $who nazev
     modulu (napr. nazev stranky), $method spadla metoda a $error text chyby.
 
-    Report obsahuje $name : $who, METHOD, WHERE (paket:radek volajiciho), DATE, text chyby
-    po radcich a vypis vsech promennych prostredi (SERVER INFO). Odesilatel i prijemce je
-    web.email_admin (vychozi root@localhost), predmet web.email_subtitle + ": PWE error report".
-    Zkousi postupne SMTP servery z pwe.smtp_servers (vychozi ["smtp_primary"]; kazdy nazev je
-    sekce v conf) a skonci u prvniho, pres ktery se odeslani podari. Vysledek loguje pres info().
+    Report obsahuje $name : $who, METHOD, WHERE (paket:radek volajiciho), DATE, REQUEST (id requestu),
+    text chyby po radcich a vypis promennych prostredi (SERVER INFO) serazeny podle nazvu. V plnem
+    zneni se uvadeji jen promenne popisujici request (metoda, host, user agent, adresa klienta...
+    a promenne z conf log.error_report_env_allow); z QUERY_STRING, REQUEST_URI a HTTP_REFERER
+    zustavaji nazvy parametru a hodnoty page a func, z HTTP_COOKIE jen nazvy cookie. Hodnoty
+    vsech ostatnich promennych (PWE_CONF_*, hesla k databazi a SMTP, Authorization...) se nahradi
+    textem "[skryto, N znaku]". Hodnoty parametru typu heslo/token v textu chyby se nahradi "***".
 
+    Odesilatel i prijemce je web.email_admin (vychozi root@localhost), predmet web.email_subtitle
+    + ": PWE error report". Zkousi postupne SMTP servery z pwe.smtp_servers (vychozi
+    ["smtp_primary"]; kazdy nazev je sekce v conf) a skonci u prvniho, pres ktery se odeslani
+    podari. Neuspech loguje pres error(), uspech pres info(). Metoda nikdy neskonci vyjimkou.
 
     Stejna chyba (kombinace $name:$who:$method) se posila nejvyse jednou za conf
     log.error_report_interval sekund (vychozi 300, 0 = vzdy); potlacene reporty se spocitaji a
     pocet se uvede v dalsim e-mailu. Vraci 1 (report se odeslal nebo se o to pokusil) nebo 0 (potlacen).
+
 =cut
 
 sub sendErrorReport {
     my ($self, $name, $who, $method, $error) = @_;
 
     my $where = sprintf("%s:%d", (caller)[0, 2]);
+
+    foreach ($name, $who, $method, $error) { $_ = '' unless (defined($_)); }
 
     # Stejna chyba se hlasi nejvyse jednou za conf log.error_report_interval sekund (vychozi 300),
     # jinak by rozbita stranka poslala e-mail pri kazdem requestu.
@@ -306,6 +576,30 @@ sub sendErrorReport {
     my $suppressed = delete($self->{'report_suppressed'}->{$key}) || 0;
     $self->{'report_sent'}->{$key} = $now;
 
+    # Report je jen doplnek k zaznamu v logu: jeho sestaveni ani odeslani nesmi shodit volajiciho
+    # (bezi v obsluze chyby, mimo eval loaderu).
+    my $ok = eval {
+        local $SIG{__DIE__} = 'DEFAULT';
+        $self->_sendErrorReport($name, $who, $method, $error, $where, $suppressed);
+        1;
+    };
+    unless ($ok) {
+        my $failure = $@;
+        $self->error("Trying send error report '$key' FAIL, msg:$failure");
+    }
+
+    return 1;
+}
+
+=head2 B<[Private] _sendErrorReport($name,$who,$method,$error,$where,$suppressed)>
+
+    Sestavi text reportu a odesle ho pres prvni funkcni SMTP server (viz sendErrorReport).
+
+=cut
+
+sub _sendErrorReport {
+    my ($self, $name, $who, $method, $error, $where, $suppressed) = @_;
+
     my $from = $CONF->getValue("web", "email_admin",    "root\@localhost");
     my $to   = $CONF->getValue("web", "email_admin",    "root\@localhost");
     my $sub  = $CONF->getValue("web", "email_subtitle", "") . ": PWE error report";
@@ -315,30 +609,37 @@ sub sendErrorReport {
 
     $text .= "+--- PWE DUMP -----------------\n";
     $text .= "| \n";
-    $text .= "| $name : $who \n";
-    $text .= "| METHOD : $method \n";
+    $text .= "| " . $self->_oneLine("$name : $who") . " \n";
+    $text .= "| METHOD : " . $self->_oneLine($method) . " \n";
     $text .= "| WHERE : $where \n";
     $text .= "| DATE : $date \n";
+    $text .= "| REQUEST : $$:$self->{'rid'} \n";
     $text .= "| SUPPRESSED : $suppressed same errors since last report \n" if ($suppressed);
     $text .= "| \n";
     $text .= "| ERROR  \n";
     $text .= "| ===== \n";
 
     foreach (split(/\n/, $error)) {
-        $text .= "| $_ \n";
+        $text .= "| " . $self->_oneLine($self->_maskText($_)) . " \n";
     }
 
     $text .= "| \n";
     $text .= "| SERVER INFO \n";
     $text .= "| =========== \n";
 
-    while (my ($key, $value) = each(%ENV)) {
-        $text .= "| $key : $value \n";
+    foreach my $key (sort keys %ENV) {
+        $text .= "| " . $self->_oneLine($key) . " : " . $self->_reportEnvValue($key, $ENV{$key}) . " \n";
     }
 
     $text .= "+------------------------------\n";
 
-    foreach my $smtp_server (@{$CONF->getValue("pwe", "smtp_servers", ["smtp_primary"])}) {
+    my @servers = @{$self->_confList("pwe", "smtp_servers", ["smtp_primary"])};
+
+    $self->warning("Error report is not sent: no SMTP server in pwe.smtp_servers") unless (@servers);
+
+    require Libs::Send;
+
+    foreach my $smtp_server (@servers) {
 
         my $config = $CONF->getValue($smtp_server, undef, undef);
 
@@ -357,13 +658,67 @@ sub sendErrorReport {
         my $result = $send->send();
 
         if ($result) {
-            $self->info("Trying send email to:$to FAIL, msg:$result");
+            $self->error("Trying send email to:$to FAIL, msg:$result");
         } else {
             $self->info("Send error report mail to:$to is completed.");
             last;
         }
     }
-    return 1;
+}
+
+=head2 B<[Private] _reportEnvValue($key,$value)>
+
+    Vraci hodnotu promenne prostredi v podobe pro report o chybe: v plnem zneni jen promenne
+    popisujici request (viz sendErrorReport) a promenne z conf log.error_report_env_allow,
+    u adres jen nazvy parametru (hodnoty page a func zustavaji), u cookie jen nazvy,
+    u vseho ostatniho "[skryto, N znaku]".
+
+=cut
+
+sub _reportEnvValue {
+    my ($self, $key, $value) = @_;
+
+    $value = '' unless (defined($value));
+
+    return $self->_oneLine($value) if ($ENV_PLAIN{$key} or grep { $_ eq $key } @{$self->_confList("log", "error_report_env_allow")});
+
+    return $self->_oneLine($self->_reportQuery($value)) if ($key eq 'QUERY_STRING');
+
+    if ($key eq 'REQUEST_URI' or $key eq 'HTTP_REFERER') {
+        my ($path, $query) = split(/\?/, $value, 2);
+        return $self->_oneLine($path . (defined($query) ? '?' . $self->_reportQuery($query) : ''));
+    }
+
+    if ($key eq 'HTTP_COOKIE') {
+        return $self->_oneLine(join('; ', map { ((split(/=/, $_, 2))[0] || '') . '=***' } grep { length($_) } split(/\s*;\s*/, $value)));
+    }
+
+    return "[skryto, " . length($value) . " znaku]";
+}
+
+=head2 B<[Private] _reportQuery($query)>
+
+    Vraci query string pro report o chybe: nazvy parametru zustavaji, hodnoty se nahradi "***"
+    (krome parametru page a func, pokud jsou to bezne nazvy).
+
+=cut
+
+sub _reportQuery {
+    my ($self, $query) = @_;
+
+    my @out;
+    foreach my $pair (split(/[&;]/, $query)) {
+        next unless (length($pair));
+        my ($name, $value) = split(/=/, $pair, 2);
+        if (!defined($value)) {
+            push(@out, '***');
+        } elsif (($name eq 'page' or $name eq 'func') and $value =~ /\A[A-Za-z0-9_.\-]*\z/) {
+            push(@out, "$name=$value");
+        } else {
+            push(@out, "$name=***");
+        }
+    }
+    return join('&', @out);
 }
 
 =head2 B<[Private] KOMODO()>
@@ -377,6 +732,7 @@ sub sendErrorReport {
 sub KOMODO {
     return;
     require Libs::Config;
+    require Libs::Send;
     $CONF = new Libs::Config;
 }
 

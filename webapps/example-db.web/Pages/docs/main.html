@@ -1,0 +1,44 @@
+[% PROCESS templates/resource_bundle.tmpl %]
+[% WRAPPER Services/DocSource/page.html %]
+
+<div class="row row-cols-1 row-cols-md-2 row-cols-xl-3 g-3 mb-4">
+  [% FOREACH topic IN doc.topics %]
+  <div class="col">
+    <div class="card h-100">
+      <div class="card-body">
+        <h2 class="card-title h5"><a class="stretched-link text-decoration-none" href="[% pwe.url(page=topic) | html %]">[% rb.doc_topic.$topic %]</a></h2>
+        <p class="card-text">[% rb.doc_about.$topic %]</p>
+      </div>
+    </div>
+  </div>
+  [% END %]
+</div>
+
+[% IF examples.size %]
+<h2 class="h4">[% rb.examples_title %]</h2>
+<ul class="mb-4">
+  [% FOREACH example IN examples %]
+  <li><a href="[% pwe.url(page=example) | html %]"><code>[% example | html %]</code></a> &ndash; [% rb.doc_example.$example %]</li>
+  [% END %]
+</ul>
+[% END %]
+
+<h2 class="h4">[% rb.how_title %]</h2>
+<p>[% rb.how_text %]</p>
+
+[% WRAPPER Services/DocSource/example.html title=rb.how_page_title text=rb.how_page_text code=[doc.source.default, doc.source.sections] %]
+[% # doc:begin sections %]
+<p>[% rb.how_sections %]</p>
+<ul class="mb-0">
+  [% FOREACH name IN doc.source.keys.sort %]
+  <li><code>[% name | html %]</code> <span class="text-body-secondary">([% doc.source.$name.file | html %])</span></li>
+  [% END %]
+</ul>
+[% # doc:end sections %]
+[% END %]
+
+[% WRAPPER Services/DocSource/example.html title=rb.how_service_title text=rb.how_service_text code=[doc.source.getSource, doc.source.readLines, doc.source.sourceTemplate] %]
+<p class="mb-0">[% rb.how_service_result %]</p>
+[% END %]
+
+[% END %]

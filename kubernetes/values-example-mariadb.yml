@@ -77,12 +77,18 @@ configMaps:
             https   on;
         }
 
+        # Nahrane soubory (location /uploadfile/): obrazky se zobrazi, vse ostatni se nabidne ke stazeni.
+        map $uri $pwe_upload_disposition {
+            default                                  attachment;
+            ~*\.(?:png|jpe?g|gif|webp|avif)$         '';
+        }
+
         server {
             listen 80;
             server_tokens off;
 
-            # nahravane soubory: stejny limit jako pwe.cgi_maxfilesize webu (100 MB)
-            client_max_body_size 100m;
+            # nejvetsi telo requestu: stejne jako pwe.cgi_maxfilesize webu (vzorove weby 10 MB)
+            client_max_body_size 10m;
 
             # skutecna adresa klienta z hlavicky ingressu (engine ji cte z REMOTE_ADDR)
             set_real_ip_from 0.0.0.0/0;
@@ -95,16 +101,49 @@ configMaps:
                 return 200 "ok\n";
             }
 
-            # Statika primo z disku: nejdrive static/, assets/ a uploadfile/ webu, pak assets/ enginu.
-            location ~ ^/(assets|static|uploadfile)/ {
+            # Soubory a adresare zacinajici teckou (.git, .htaccess, .env) se neserviruji odnikud - krome
+            # .well-known (ACME). Musi byt pred lokaci statiky: z regularnich lokaci plati prvni, ktera odpovida.
+            location ~ /\.(?!well-known/) {
+                return 404;
+            }
+
+            # Nahrane soubory (pwe.upload_dir) jsou cizi obsah na puvodu webu: nginx je nikdy neposila jako
+            # HTML, SVG, XML ani JavaScript. Typ dostanou jen pasivni formaty, vse ostatni se stahuje jako
+            # priloha (stejne jako ve vyvojovem stacku, docker-compose/docker-compose_nginx.conf).
+            location ^~ /uploadfile/ {
+                root /srv/web;
+                location ~ /\. {
+                    return 404;
+                }
+                types {
+                    image/png       png;
+                    image/jpeg      jpg jpeg;
+                    image/gif       gif;
+                    image/webp      webp;
+                    image/avif      avif;
+                    application/pdf pdf;
+                }
+                default_type application/octet-stream;
+                add_header X-Content-Type-Options nosniff always;
+                add_header Content-Security-Policy "default-src 'none'; sandbox" always;
+                add_header Content-Disposition $pwe_upload_disposition always;
+                try_files $uri =404;
+                expires 7d;
+                access_log off;
+            }
+
+            # Statika primo z disku: nejdrive static/ a assets/ webu, pak assets/ enginu.
+            location ~ ^/(assets|static)/ {
                 root /srv/web;
                 try_files $uri @engine_assets;
+                add_header X-Content-Type-Options nosniff always;
                 expires 7d;
                 access_log off;
             }
 
             location @engine_assets {
                 root /srv/engine;
+                add_header X-Content-Type-Options nosniff always;
                 expires 7d;
                 access_log off;
             }
@@ -115,6 +154,8 @@ configMaps:
                 include fastcgi_params;
                 fastcgi_param SCRIPT_FILENAME $fastcgi_script_name;
                 fastcgi_param HTTPS $pwe_https if_not_empty;
+                # hlavicka Proxy: od klienta nesmi do prostredi enginu jako HTTP_PROXY (httpoxy)
+                fastcgi_param HTTP_PROXY "";
                 # Casove pasmo pro requesty: FastCGI pri kazdem requestu nahradi prostredi enginu
                 # parametry od nginx, takze promenna TZ kontejneru plati jen pri startu enginu.
                 fastcgi_param TZ "{{ .Values.generic.pweTimezone }}";

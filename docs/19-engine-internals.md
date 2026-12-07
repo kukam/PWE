@@ -19,8 +19,12 @@ jsou kontrakt a s názvem adresáře nesouvisejí.
   (odstranění a `unshift`).
 - `Libs::Config::checkCoreVersion` ověří `pwe.require_core` proti `PWE/VERSION`; při nesplnění
   skript skončí s chybou.
-- Limity uploadu z conf (`cgi_disableupload`, `cgi_maxfilesize`, `cgi_maxopentries`,
-  `cgi_tmpdirectory`); `FCGI_DAEMONIZE` → `daemonize()` (fork + `setsid`).
+- Limity uploadu z conf (`cgi_disableupload` → `$CGI::DISABLE_UPLOADS`, `cgi_maxfilesize` →
+  `$CGI::POST_MAX`); `FCGI_DAEMONIZE` → `daemonize()` (fork + `setsid`). Dočasné soubory uploadu
+  zakládá CGI.pm 4.x přes `File::Temp`, který se řídí proměnnou `TMPDIR` — engine ji proto pro request
+  s tělem `multipart/*` na dobu čtení requestu nastaví na `<pwe.home><pwe.cgi_tmpdirectory>cgitemp/`
+  (`upload_tmp_conf`, `upload_tmpdir`; adresář 0700, ne v servírované cestě) a pak vrátí.
+  `pwe.cgi_maxopentries` nemá účinek (`$CGITempFile::*` nové CGI.pm nečte).
 - **Socket** otevírá engine sám, až po startu všech singletonů (`listen_socket`): `FCGI::OpenSocket`
   nad hodnotou `FCGI_SOCKET_PATH`, `chmod` jen unix socketu (`FCGI_SOCKET_PERM` čtená osmičkově,
   výchozí 0770; socket vzniká s maskou 0177) a request FastCGI předá do `$CGI::Fast::Ext_Request`.
@@ -58,6 +62,38 @@ jménem `debug.cgi` — slouží k ladění ve VS Code přes nginx location `/de
 
 Singletony se staví jednou a žijí po celou dobu procesu — proto stav requestu patří do `$USER`.
 
+### Obsluha requestu (`handle_request`)
+
+Výjimka už při **čtení requestu** (`CGI::Fast->new` v `next_request` — typicky nejde založit dočasný
+soubor uploadu: souborový systém jen pro čtení, plný disk) proces neukončí: `read_failed` zapíše
+`[E] Request se nepodarilo nacist: …`, klient dostane textovou odpověď 500 a smyčka pokračuje.
+
+Tělo smyčky je funkce `handle_request` volaná v `eval`: výjimka, která z ní unikne (hook služby
+nebo vzhledu, session, chybová stránka), proces neukončí — `request_failed` ji zaloguje
+(`REQUEST page:… func:… [ CRASHED ]`), pošle report a odpoví 500 (chybovou stránkou, případně
+nouzovým textem `plain_response`). Pořadí kroků:
+
+1. **id requestu** z hlavičky `X-Request-Id` (znaky `A-Za-z0-9._-`, nejvýš 64), jinak
+   `$USER->genToken(6)`; `$LOG->setRequestId`;
+2. **metoda**: `HEAD` se zpracuje jako `GET` a tělo odpovědi se zahodí; metoda mimo
+   `http.allowed_methods` → prostá odpověď 405 s `Allow` ještě před session;
+3. **sonda** (`is_health_request` → `health_response`): `200 ok` / `503 unavailable` podle pingu
+   databázových spojení, bez session;
+4. `page`/`func` z těla, jinak z query stringu (`url_param`), jinak výchozí; `OPTIONS` → 204
+   s `Allow`, pokud akce `OPTIONS` sama nedeklaruje v atributu `method`;
+5. `pwe.utf8_check` (400), routing podle `SCRIPT_FILENAME` (stránka / soubor / adresář / zakázaná
+   cesta `pwe.static_deny_status` / 404); statický soubor a 404 mimo stránky s
+   `pwe.static_session => 0` bez session, služeb a vzhledu (`static_is_light`,
+   `$WEB->setSessionCookie(0)`);
+6. `$USER->newRequest`, `$SITES`/`$SERVICES->newRequest`, `$PAGES->callPageFunc`;
+7. číselný výsledek 400–599 → `render_error`: 400/401/404/500 metodami `e400`…`e500` stránky
+   `errorPage`, ostatní její metodou `status` (vlastní `errorPage` bez `status`: 403 → `e401`, jinak
+   `e500`); k 405 přidá `Allow`, k 403 z kontroly tokenu text `error_csrf`. Když už render vrstva
+   v requestu něco vytiskla (`$WEB->isOutputStarted()`), chybová stránka se nepřipojuje a do logu jde
+   `Response already started …`;
+8. `finish_request`: `flush` vzhledů, služeb, `$WEB`, `$USER`, pak **`$DBI->endRequest()`** (rollback
+   rozpracovaných transakcí, nepotvrzený zápis = `[E]`) a řádek `Page printed : …`.
+
 ## Loadery (Pages / Sites / Services / Entities)
 
 Společný vzor (`Libs::Pages::loadPages` apod.):
@@ -81,21 +117,35 @@ proměnné modulů (`my ($CONF, …)`) se nastavují v `new()`; blok `KOMODO` je
 
 ## Routing a volání stránky
 
-`Libs::Pages::callPageFunc($page, $func)`:
+`Libs::Pages::callPageFunc($page, $func, $internal)` (`$internal` = volání enginem, např. chybová
+stránka: přeskočí kontrolu `internal`, metody a tokenu):
 
 ```
 isExistPage / isExistPageFunc     ne → 404
-accessFunc                         ne → 401   (func->{f} neprázdný ? func->{f} : access; prázdné = každý)
-checkInputData                     chyby → error->{f}($errors) nebo f($errors)
+checkRequest:
+  internal->{f}                    akce jen pro engine → 404
+  method->{f}                      metoda requestu není povolena → 405 (+ Allow; log info)
+  accessFunc                       ne → 401 host / 403 přihlášený ($USER->getUid)
+                                   (func->{f} neprázdný ? func->{f} : access; prázdné = každý)
+  CSRF (http.csrf_check,           metoda mimo GET/HEAD/OPTIONS bez platného tokenu
+        csrf->{f} = 0 vypíná)      (csrf_token / X-CSRF-Token) → 403 (log warning)
+checkInputData                     chyby → error->{f}($errors); bez atributu error:
+                                   pwe.strict_validation ? 400 : f($errors)
 callPageMethod                     eval { local $SIG{__DIE__}='DEFAULT'; $obj->$f($arg) }
                                    die → log, unloadPage, sendErrorReport, reloadPage → 500
                                    návrat 1 → 200; jiné číslo se propaguje
 ```
 
+Důvod, proč se akce nezavolala, drží `getRejectReason()` (`method`, `access`, `csrf`, `internal`,
+`validation`, `crash`) — `pwe.fcgi` podle něj doplní hlavičku `Allow` a text chybové stránky. Výjimka
+už při kontrole práv nebo validaci (např. neznámý validátor) se zaloguje jako
+`PAGE : … FUNC: … access/validation [ CRASHED ]` a končí 500. Při načtení stránky loader varuje na akci
+s validací bez atributu `error`. Hodnoty parametrů v záznamech validace prochází `$LOG->mask`.
+
 `checkInputData`: `replace → defined → validate → rules → exist → unique`, každá další fáze jen
 bez chyb předchozí. Metody `checkDefined`, `checkParameters` (validate), `checkRules`,
 `checkExist`, `checkUnique`, `replaceInputParameters`; zápis `param#sloupec` řeší `getPnameCname`.
-Validační chyby se logují jako `[E]`.
+Validační chyby vstupu návštěvníka se logují přes `logInputError` úrovní z `log.validation_level` (výchozí `[W]`).
 
 `reloadPage` po pádu znovu vytvoří objekt **a** zopakuje injektáž i registraci rb (bez toho by
 stránka přišla o služby a texty). `require` už načteného modulu (`%INC`) kód nerekompiluje —
@@ -103,26 +153,38 @@ reload znamená jen novou instanci; oprava zdrojáku vyžaduje restart procesu.
 
 ## Samoléčení a reporty
 
-Pád metody stránky/služby/vzhledu/entity/validátoru: `chomp $@` → `$LOG->error` → `unloadX` →
-`$LOG->sendErrorReport(TYP, $name, $method, $error)` → reload → 500. Report (dump prostředí,
-místo, chyba) jde e-mailem přes `Libs::Send` na `web.email_admin` přes servery z `pwe.smtp_servers`;
+Pád metody **stránky**: `chomp $@` → `$LOG->error` → `unloadPage` →
+`$LOG->sendErrorReport(TYP, $name, $method, $error)` → `reloadPage` (nová instance, injektáž, rb
+a znovu `autostart`) → 500. Pád metody **služby nebo vzhledu** (hook i metoda volaná loaderem) se
+zaloguje (`SERVICE : X METHOD: m [ CRASHED ]`) a pošle report, ale **instance zůstává** — stránky,
+které ji mají injektovanou, by po jejím znovuvytvoření držely starý objekt. Report (místo, chyba,
+prostředí requestu — z něj v plném znění jen proměnné popisující request, ostatní
+`[skryto, N znaku]`, výjimky `log.error_report_env_allow`) jde e-mailem přes `Libs::Send` na
+`web.email_admin` přes servery z `pwe.smtp_servers`;
 stejná chyba (`TYP:název:metoda`) nejvýše jednou za `log.error_report_interval` s, potlačené se
 počítají do dalšího reportu.
 
 ## `Libs::User`
 
 - `newRequest`: session id musí mít přesně tvar prefix `C0` (HTTP) / `C1` (HTTPS) + 32 hex znaků,
-  jinak se vygeneruje `uc("C0|C1" . md5_hex(time . rand))` (`generateSid`). Do 2.2.0 stačil
-  libovolný hex (`is_md5hex`), takže šla podstrčit cookie typu `C0ABC`. Nastaví IP do logu,
-  skupinu `guest`, načte opts (`pwe.enable_opt`, `save_opt_to = file`: `Storable::retrieve`
-  z `opts_dir/<3 znaky>/<sid>.bin`).
+  jinak se vygeneruje nové (`generateSid`: prefix + 16 bajtů z `/dev/urandom`, `randomBytes`; při
+  selhání zdroje náhody `die`). Do 2.2.0 stačil libovolný hex (`is_md5hex`), do 2.2.2 se sid počítalo
+  z času a `rand`. Nastaví IP do logu, skupinu `guest`, načte opts (`pwe.enable_opt`,
+  `save_opt_to = file`: `opts_dir/<3 znaky>/<sid>.bin`; soubor starší než `pwe.expire_opts_time`
+  se nenačte a smaže). Parametr requestu `opt` ukládání neřídí.
 - `regenerateSid`: nové sid stejným postupem, uloží do objektu a vrátí; `printHttpHeader` bere
   `cookie_id` z `getSid()` při každém volání, takže novou cookie pošle sám. Opts se ve `flush`
-  zapíší už pod nové sid (starý soubor zůstane do úklidu podle `pwe.expire_opts_time`).
-- Opts: `lastpage`, `lastfunc`, `language`, `lastenv`, `lastparameters`, `options`, messenger.
-  `flush` ukládá atomicky (`.tmp` + `rename`); hodnoty uploadů (`Fh`) se ukládají jen jako název
+  zapíší už pod nové sid a soubor starého sid se smaže. `destroySession` navíc vymaže opts a uid.
+- Token proti CSRF (`csrfToken`) je `HMAC-SHA256` ze sid zkrácený na 32 hex znaků — nikam se
+  neukládá, platí, dokud platí sid; `checkCsrfToken` porovnává v konstantním čase.
+- Opts: `language`, `options`, messenger; `lastpage`, `lastfunc`, `lastenv` a `lastparameters` jen
+  s `pwe.opts_save_last => 1`. `flush` ukládá atomicky (`.tmp` + `rename`, práva 0600) a jen tehdy,
+  když je co uložit — návštěvník bez stavu soubor nemá; při každém `pwe.opts_cleanup_every`-tém novém
+  souboru uklidí expirované (`cleanupOpts`). Hodnoty uploadů (`Fh`) se ukládají jen jako název
   (`exportParameters`). `save_opt_to = db` → perzistenci dělá `Services::Session`.
-- `saveUploadFile` ořízne jméno od klienta na `basename`.
+- `saveUploadFile` očistí jméno od klienta (`cleanFileName`), odmítne skryté soubory a spustitelné
+  přípony kdekoli ve jméně (+ `pwe.upload_deny_ext`), hlídá volby `ext`, `max_size`, `max_files`,
+  `rename` (`checkUploadType`) a zapisuje bez přepsání existujícího souboru, pokud ho volající nepovolí.
 - `flush` na konci kompletně vynuluje stav requestu.
 
 ## `Libs::Web`
@@ -135,17 +197,31 @@ počítají do dalšího reportu.
   `DumpData.tmpl` mazal `_PARENT`) a proměnné by zůstaly ve sdíleném objektu pro další requesty.
 - `genTemplateObject`: `INCLUDE_PATH` = kořeny (web, engine), `COMPILE_DIR` = `pwe.home + tmpl.croot`,
   `COMPILE_EXT c` při `tmpl.cache`, `EVAL_PERL`/`RECURSION` z conf.
-- `printHttpHeader`: mapa `type` → `templates/HttpHeader*.tmpl`, GMT datum, expirace cookie
-  (`http.cookie_expire_day`, jinak `cookie_expire_guest`, jinak 100 dní). Typ `static` bez cookie
-  s cache hlavičkou.
+- `printHttpHeader`: hlavičky se skládají v Perlu z tabulky typů (`%HEADER_TYPE`: stav, typ obsahu,
+  cache, povinný argument); hodnoty od volajícího se oříznou na prvním řídicím znaku, takže přes ně
+  nejde vložit další hlavička. Jedna řádka `Set-Cookie` session s atributy z `http.cookie_*`
+  (cacheovatelné typy `css`, `js`, `font`, `image`, `static` cookie neposílají), expirace
+  `http.cookie_expire_day`, jinak `cookie_expire_guest`, jinak 100 dní; bezpečnostní hlavičky
+  z `http.security_headers`. Šablona `templates/HttpHeader<Typ>.tmpl` ve webu má přednost (určuje
+  stav, typ a cache; cookie a bezpečnostní hlavičky doplní engine). První tisk nastaví příznak
+  `isOutputStarted()`.
+- `redirect` ověřuje cíl (`isLocalUrl`), `url`/`absUrl` skládají adresy se zakódovanými parametry
+  (kořen `baseUrl`); filtry šablon `js`, `json`, `attr`, `niceprice` registruje `genTemplateObject`.
+- Inline šablony (`genTmpl` s textem) se překládají bez `EVAL_PERL`, dokud to web nepovolí
+  (`tmpl.evalperl_inline`); přípona cache přeložených šablon nese volby (`.ttc<evalperl><prechomp>…`).
 - `printAjaxLayout` → `setAjax` → `renderReplaceJSON` (`{"REPLACE":[{ID,HTML}]}`), messenger pod `messenger`.
 - `flush`: nuluje AJAX buffer a `idp` (cache šablon zůstává).
 
 ## `Libs::MyDBI`
 
-- Pro každé `dbid` `db_pool + 1` spojení (`createConnection`); pool 0 zamčený (`setPoolLock(1)`)
-  jako sdílený pro nízkoúrovňové dotazy; DAO si přes `createDAO` najde odemčený pool (jinak pool 0
-  s varováním), zamkne ho a v `DESTROY` uvolní; `disable_db_pooler` = sdílený pool 0 (sdílené entity).
+- Pro každé `dbid` až `db_pool + 1` spojení (`createConnection`); pool 0 se otevírá při startu a je
+  zamčený (`setPoolLock(1)`) jako sdílený pro nízkoúrovňové dotazy. Spojení 1..`db_pool` otevírá až
+  `createDAO` přes `openPoolConnection`, když DAO nenajde žádné odemčené (`db_pool_lazy => 0` je
+  otevře konstruktor); neúspěšné otevření záznam z poolu odstraní a další pokus odloží o
+  `$POOL_RETRY` sekund. DAO spojení zamkne a v `DESTROY` uvolní; při plném poolu nebo neúspěchu
+  dostane pool 0 s varováním; `disable_db_pooler` = sdílený pool 0 (sdílené entity).
+  `getDbIdPoolList`, `ping`, `reconnect`, `endRequest` i sonda `/healthz` pracují jen s otevřenými
+  spojeními.
 - `createConnection` loguje neúspěch včetně chyby DBI z `getError()` ovladače
   (`… connect_status:0 error:<kód> <text>`). Ovladač MySQL otevírá každé spojení přes `dbiConnect`:
   nejdřív DSN z `getDsn()` (klíče `database`, `host`, `port` a `dsn_options`), po chybě 2061 ještě
@@ -160,6 +236,12 @@ počítají do dalšího reportu.
 - `checkDbversion`: tabulka `dbversion(dbversion, lockid)`, příkazy s číslem > uložená verze
   vzestupně, commit po každém, při chybě rollback + die. Proti souběžné migraci chrání dva zámky —
   viz [Zámek migrace](#zámek-migrace-checkdbversion) níže.
+- `endRequest()` (volá `finish_request` v `pwe.fcgi`): na každém spojení poolu ukončí rozpracovanou
+  transakci rollbackem — nepotvrzený zápis zaloguje jako chybu (`Uncommitted write rolled back …`),
+  otevřenou transakci bez zápisu jen na úrovni debug —, smaže chybu poslední operace a vynuluje
+  sdílené DAO objekty, takže stav spojení nepřeteče do dalšího requestu (dřív ho mohl potvrdit
+  `commit` jiného requestu). Veřejné `sessionLock($dbid, $name, $wait)` / `sessionUnlock` zpřístupňují
+  zámek spojení ovladače kódu webu a službám (`Services::Email` jím hlídá frontu).
 - `requestStop()` / `stopRequested()` (funkce paketu, jdou volat i jako metody třídy): příznak
   „engine má při startu skončit“, který nastavuje handler `SIGTERM` v `pwe.fcgi`. Konstruktor ho
   kontroluje před každým pokusem o připojení (i opakovaným, mezi pokusy pak už nečeká),
@@ -225,7 +307,13 @@ testy `PWE/t/23-dbversion-lock.t` (falešná databáze) a `PWE/t/10-drivers.t` (
   odmítne sloupec pojmenovaný jako interní metoda.
 - `AUTOLOAD`: getter / setter (`CheckValue` podle typu přes `Libs::Validate::is_sql_*`; `setValue`
   eviduje změnu jen při rozdílu, boolean normalizuje).
-- `flush`: bez PK INSERT (`createInsertQuery`; `NULL`/`NOW()` speciální hodnoty), s PK UPDATE;
+- `flush`: bez PK INSERT (`createInsertQuery`), s PK UPDATE (`createUpdateQuery`). Speciální hodnoty:
+  `undef` a `''` = `NULL` nebo výchozí hodnota sloupce; klíčové slovo SQL (`NULL`, `NOW()`,
+  `CURRENT_TIMESTAMP`, `current_timestamp()`) se do textu příkazu vloží jen tehdy, když ho zadal kód
+  odkazem na skalár (`setValue` si sloupec označí, rozhoduje `sqlKeyword`), je to výchozí hodnota
+  sloupce ze schématu, nebo jde o řetězec `'NOW()'` / `'CURRENT_TIMESTAMP'` ve sloupci typu datum
+  a čas. Každý jiný řetězec — i `'NULL'` — se váže jako hodnota (do verze 2.x se jako klíčové slovo
+  zapsal v každém sloupci, tedy i z hodnoty requestu);
   před zápisem `CheckUniqueValue` nad UNIQUE sloupci. `commit` vyprázdní seznam změn (objekt lze
   držet přes request), `flush` ho nechává kvůli `logit`. `rollback` → `clearAllMethod`.
 - `Entities::Entity`: `flush` doplní razítka (`autoUpdateTimestamp`), `AUTOLOAD` deleguje na DAO a
@@ -252,16 +340,33 @@ mazala expirovaný řádek jen při návratu stejného sid.
 
 Úrovně 0–4, `who` = balíček:řádek volajícího, filtry whitelist/blacklist podle balíčku,
 `delay` měření, výstup STDOUT/STDERR/soubor (handle drží otevřený, znovu otevře po rotaci).
+Záznam `[čas] ip [pid:id requestu] [X] Balíček:řádek :: text` je vždy jeden řádek (konce řádků
+a řídicí znaky se zapisují escapované, délku omezuje `log.max_line_length`); `mask($nazev, $hodnota)`
+skrývá hodnoty citlivých parametrů (`log.mask_params`), SQL hodnoty se logují jen
+s `log.sql_values`. Selhání zápisu do souboru logu ohlásí jednou na STDERR.
 
 ## Bezpečnostní pojistky
 
-- session cookie jen přesně `C0`/`C1` + 32 hex s prefixem vázaným na HTTP/HTTPS; výměnu sid po
+- session cookie jen přesně `C0`/`C1` + 32 hex z `/dev/urandom` s prefixem vázaným na HTTP/HTTPS,
+  atributy `HttpOnly`, `SameSite`, `Secure`; výměnu sid po
   přihlášení (session fixation) musí zavolat služba účtu webu (`Services::Session::regenerate`,
-  `Libs::User::regenerateSid`) — engine neví, kdy k přihlášení došlo;
-- `pweCreator` zapisuje soubory jen při `pwe.development` (jinak 401) a jen s názvy-identifikátory
-  (`rules`), takže z parametru nejde složit cesta mimo adresář modulů;
-- routing odmítne `..` v `SCRIPT_FILENAME` (401), statiku servíruje jen z `pwe.assets_dir`/`assets_file`;
-- `escape_jsinjection` přes `replace`, TT filtr `| html`;
+  `Libs::User::regenerateSid`) a při odhlášení `destroySession` — engine neví, kdy k přihlášení došlo;
+- token proti CSRF (`http.csrf_check`), omezení metody akce (`method`), akce jen pro engine
+  (`internal`), přísná validace (`pwe.strict_validation`), kontrola UTF-8 vstupu (`pwe.utf8_check`);
+- HTTP hlavičky bez šablon a bez řídicích znaků v hodnotách, bezpečnostní hlavičky
+  (`http.security_headers`), přesměrování jen na místní adresu (`$WEB->redirect`);
+- nepotvrzená transakce se na konci requestu zahodí (`endRequest`);
+- nahrané soubory: omezení typu při ukládání (`saveUploadFile`) i při vydávání (`systemPage`
+  posílá aktivní typy z `pwe.assets_untrusted_dir` jen ke stažení);
+- log na jednom řádku, maskování citlivých hodnot, report bez tajných proměnných prostředí;
+- engine nemá žádnou stránku, která by zapisovala kód: kostry modulů zakládá jen nástroj
+  `PWE/tools/new-module.pl` (do image webu se nekopíruje) a názvy z příkazové řádky přijme jen jako
+  identifikátory;
+- vývojový režim (`pwe.development`) se čte přísně (`Libs::Config::isDevelopment`: jen `1`, `true`,
+  `yes`, `on`) a image webu ho má vypnutý proměnnou prostředí;
+- routing odmítne `..` v `SCRIPT_FILENAME` (401, `pwe.static_deny_status`), statiku servíruje jen
+  z `pwe.assets_dir`/`assets_file`, skryté soubory nikdy;
+- `escape_jsinjection` přes `replace`, TT filtry `| html`, `| uri`, `| js`, `| json`, `| attr`;
 - konfigurace přepsatelná jen pro existující klíče (`PWE_CONF_*`), tajné hodnoty mimo soubory;
 - pád modulu izolován, report s omezením četnosti.
 

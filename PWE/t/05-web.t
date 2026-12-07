@@ -52,7 +52,15 @@ is_deeply($W->getResourceBundleList('zz', 'CZE'), [], 'delResourceBundlePagePath
 
 # --- printHttpHeader ---------------------------------------------------------
 my $h = PWE::TestEnv::capture(sub { $W->printHttpHeader() });
-like($h, qr/^Set-Cookie: PWE-TEST=C0[0-9A-F]{32}; domain=test\.local; path=\/; expires=\w{3}, \d{2}-\w{3}-\d{4} \d\d:\d\d:\d\d GMT/m, 'Set-Cookie');
+# cookie relace: bez atributu domain (jen pro aktualni host), s HttpOnly a SameSite=Lax (vychozi hodnoty http.cookie_*)
+like($h, qr/^Set-Cookie: PWE-TEST=C0[0-9A-F]{32}; path=\/; expires=\w{3}, \d{2}-\w{3}-\d{4} \d\d:\d\d:\d\d GMT; HttpOnly; SameSite=Lax$/m, 'Set-Cookie');
+unlike($h, qr/^Set-Cookie:[^\n]*domain=/m, 'Set-Cookie bez atributu domain (http.cookie_domain neni nastaveno)');
+{
+    local $E->{'CONF'}->{'http'}->{'cookie_domain'} = 'host';
+    my $hd = PWE::TestEnv::capture(sub { $W->printHttpHeader() });
+    like($hd, qr/^Set-Cookie: PWE-TEST=C0[0-9A-F]{32}; domain=test\.local; path=\//m, 'Set-Cookie s domenou z hlavicky Host (http.cookie_domain = host, puvodni chovani)');
+}
+like($h, qr/^X-Content-Type-Options: nosniff$/m, 'bezpecnostni hlavicky v odpovedi');
 like($h, qr/^Content-Type: text\/html; charset=UTF-8/m, 'standardni Content-Type');
 like($h, qr/^Date: \w{3}, \d{2} \w{3} \d{4} \d\d:\d\d:\d\d GMT/m, 'Date');
 like($h, qr/\n\n$/, 'hlavicka konci prazdnym radkem');
@@ -102,7 +110,7 @@ $h = PWE::TestEnv::capture(sub { $W->printAjaxLayout(ajax_id => ['a', 'b'], ajax
 is_deeply(from_json($h), {REPLACE => [{ID => 'a', HTML => '<b>A</b>'}, {ID => 'b', HTML => 'B'}]}, 'printAjaxLayout ajax_html');
 $W->flush();
 is($W->getIDP(), 'unknownidp', 'flush vynuluje idp');
-is($W->renderReplaceJSON(), 'null', 'renderReplaceJSON bez dat');
+is($W->renderReplaceJSON(), '{"REPLACE":[]}', 'renderReplaceJSON bez dat: platny prazdny objekt (drive null)');
 
 $W->setIDP('p1');
 $h = PWE::TestEnv::capture(sub { $W->printAjaxLayout(ajax_id => ['x', 'y'], ajax_tmpl => ['[% v %]-[% idp %]'], ajax_data => {v => 'V'}) });

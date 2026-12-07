@@ -56,9 +56,11 @@ require Libs::MyDBI::DRIVER::Postgre;
     $d->setError();
     ok(!$d->error(), 'setError() bez chyby na handlech smaze predchozi chybu (regrese: chyba visela)');
 
+    # Bez statementu se stav bere jen ze zapisoveho handle: cteci handle drzi chybu sveho posledniho
+    # neuspesneho dotazu a uspesny commit by ji ohlasil znovu (regrese - viz t/28-db-security.t).
     $d->{'DBI_R'} = MockDBH->new(err => 2006, errstr => 'gone');
     $d->setError();
-    is($d->getError()->{'err'}, 2006, 'chyba z R handle');
+    ok(!$d->error(), 'setError() bez statementu nebere starou chybu cteciho handle');
     $d->{'DBI_R'} = MockDBH->new();
 
     $d->setError(MockDBH->new(err => 1, errstr => 'q'));

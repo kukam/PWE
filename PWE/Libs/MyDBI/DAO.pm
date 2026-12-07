@@ -13,9 +13,81 @@ Libs::MyDBI::DAO - objektova obalka jednoho radku tabulky (dynamicke metody slou
 
 use strict;
 use Class::Inspector;
+use Scalar::Util ();
 
 my ($LOG, $VALIDATE);
 our $AUTOLOAD;    # it's a package global
+
+# 1 = bind hodnoty SQL se vypisuji i do zaznamu urovne error/info (zkracene). Nastavuje
+# Libs::MyDBI::new z conf log.sql_values (vychozi 0: do techto zaznamu jde jen pocet hodnot,
+# hodnoty samotne jen do zaznamu urovne debug).
+our $LOG_SQL_VALUES = 0;
+
+# Nejvyssi delka jedne hodnoty vypsane do logu nebo do textu chyby.
+our $LOG_VALUE_MAX = 64;
+
+# Klicova slova SQL, ktera DAO umi zapsat misto vazane hodnoty (viz sqlKeyword a setValue).
+our $SQL_KEYWORD_RE = qr/\A(?:NULL|NOW\(\)|CURRENT_TIMESTAMP|current_timestamp\(\))\z/;
+
+=head2 B<[Public] logValue($value)>
+
+    Funkce paketu (ne metoda): vrati hodnotu upravenou pro zapis do logu nebo do textu chyby -
+    undef jako "NULL", nejvys $LOG_VALUE_MAX (64) znaku (delsi se zkrati a doplni "..."), ridici
+    znaky vcetne konce radku nahradi mezerou (hodnota z requestu nesmi zalozit vlastni radek logu).
+
+=cut
+
+sub logValue {
+    my ($value) = @_;
+    return "NULL" unless (defined($value));
+    $value = "$value";
+    my $cut = ((length($value) > $LOG_VALUE_MAX) ? 1 : 0);
+    $value = substr($value, 0, $LOG_VALUE_MAX) if ($cut);
+    $value =~ s/[\x00-\x1F\x7F]/ /g;
+    return $value . ($cut ? "..." : "");
+}
+
+=head2 B<[Public] logColumn($name,$value)>
+
+    Funkce paketu (ne metoda): hodnota sloupce $name v podobe pro zaznam o zmene dat (logit).
+    Id session (sloupec sid) se zkrati na prvnich 8 znaku - cela hodnota v logu by komukoli
+    s pristupem k logu umoznila prevzit session. Sloupec, jehoz nazev vypada jako heslo nebo
+    token (pass, pwd, heslo, secret, token a vzory z conf log.mask_params pres $LOG->mask), se
+    zapise jako "***". Ostatni hodnoty upravi logValue().
+
+=cut
+
+sub logColumn {
+    my ($name, $value) = @_;
+
+    return logValue($value) unless (defined($name) and defined($value));
+
+    if ($name =~ /\Asid\z/i) {
+        my $text = "$value";
+        return ((length($text) > 8) ? substr($text, 0, 8) . "..." : "***");
+    }
+
+    return "***" if ($name =~ /pass|pwd|heslo|secret|token/i);
+    return "***" if (ref($LOG) and $LOG->can('mask') and ($LOG->mask($name, 'x') eq '***'));
+
+    return logValue($value);
+}
+
+=head2 B<[Public] bindLog($values,$level)>
+
+    Funkce paketu (ne metoda): vrati text bind hodnot SQL pro zapis do logu. Pro zaznam urovne
+    'debug' (nebo se zapnutym conf log.sql_values) hodnoty oddelene carkou, kazdou upravenou pres
+    logValue(); pro ostatni urovne (error, info) jen jejich pocet ("3 values") - v hodnotach
+    byvaji hesla, tokeny a session id a chybovy log se pise i v produkci.
+
+=cut
+
+sub bindLog {
+    my ($values, $level) = @_;
+    my @list = ((ref($values) eq "ARRAY") ? @{$values} : ());
+    return join(',', map { logValue($_) } @list) if ($LOG_SQL_VALUES or (defined($level) and ($level eq "debug")));
+    return scalar(@list) . " values";
+}
 
 =head2 B<[Public] new($dbdriver,$dbc,$log,$validate,$tablename,$columns,$rewrite,$is_share_dbpool)>
 
@@ -63,12 +135,15 @@ sub new {
         $self->DB->setPoolLock(1);
     }
 
-    while (my ($name, $options) = each(%{$columns})) {
+    # Pevne poradi sloupcu (ne each() nad sdilenou mapou: po die uprostred smycky by dalsi konstrukce
+    # pokracovala od mista preruseni a vratila objekt jen s casti sloupcu).
+    foreach my $name (sort keys %{$columns}) {
+        my $options = $columns->{$name};
 
         if ($self->existsInternalMethodName($name)) {
+
+            # Spojeni se neodpojuje ani nevraci: u sdileneho objektu je to pool 0 celeho procesu.
             $LOG->error("JMENO SLOUPCE '$tablename.$name' SE NESMI SHODOVAT S INTERNIMI NAZVY METOD, PREJMENUJTE NAZEV SLOUPCE V DB!!!!");
-            $self->rollback;
-            $self->DB->disconnect;
             die 'DAO ERROR! (Read the log).';
         }
 
@@ -100,7 +175,7 @@ sub new {
         $self->DAO->{$name}->{'unique'} = $unique;
         $self->DAO->{$name}->{'enumv'}  = $enumv if ($enumv);
 
-        $self->setValue($name, $def);
+        $self->setValue($name, $self->defaultValue($name));
 
         push(@{$self->{'methodlist'}}, $name);
     }
@@ -111,9 +186,11 @@ sub new {
 =head2 B<[Public] flush()>
 
     Zapise zmenene sloupce do DB: bez primarniho klice INSERT (vraci nove id a nastavi ho
-    jako primarni hodnotu), s primarnim klicem UPDATE (vraci primarni hodnotu). Pred zapisem
-    zkontroluje unikatnost zmenenych UNIQUE sloupcu (CheckUniqueValue) - pri duplicite vraci
-    undef a nastavi chybu. Bez zmen vraci primarni hodnotu. U VIEW vraci undef.
+    jako primarni hodnotu), s primarnim klicem UPDATE (vraci primarni hodnotu; primarni klic 0
+    je platna hodnota). Pred zapisem zkontroluje unikatnost zmenenych UNIQUE sloupcu
+    (CheckUniqueValue) - pri duplicite vraci undef a nastavi chybu. Bez zmen vraci primarni
+    hodnotu. U VIEW vraci undef. Kdyz ma objekt chybu z validace (setter odmitl hodnotu,
+    errorlist neni prazdny), nezapise nic a vraci undef - jinak by se ulozila jen cast dat.
     Po flush je potreba zavolat commit (nebo rollback pri error()).
 
 =cut
@@ -126,6 +203,9 @@ sub flush {
         return undef;
     }
 
+    # S chybou z validace se nezapisuje (drive se ulozily jen sloupce, ktere validaci prosly).
+    return undef if (@{$self->getErrorList()} > 0);
+
     return $self->getPrimaryValue() if (@{$self->getChangeList()} == 0);
 
     my $who = $self->getWhoCallingMe();
@@ -135,7 +215,7 @@ sub flush {
         return unless ($self->CheckUniqueValue($name, $who, $self->getValue($name, 'value')));
     }
 
-    if ($self->getPrimaryValue()) {
+    if ($self->hasPrimaryValue()) {
         my ($query, $value) = $self->createUpdateQuery($who);
         my $change_count = $self->update($query, $value);
         return $self->getPrimaryValue();
@@ -175,7 +255,7 @@ sub logit {
     my $run = $self->getRunDBMethod();
     my $prn = $self->getPrimaryColumnName();
     my $prv = $self->getPrimaryValue();
-    my $txt = ($prv ? "$prn:$prv " : "");
+    my $txt = ($prv ? "$prn:" . logColumn($prn, $prv) . " " : "");
     my $add = ($add_string ? "$add_string " : "");
 
     if ($self->error) {
@@ -186,12 +266,18 @@ sub logit {
             my $type = uc($self->getValue($method, "type"));
             if($type eq "BYTEA" or $type eq "BLOB" or $type eq "TINYBLOB" or $type eq "MEDIUMBLOB" or $type eq "LONGBLOB") {
                 $value = "[<binaryData>]";
+            } elsif (defined($value) and (logColumn($method, $value) ne logValue($value))) {
+                # id session, hesla a tokeny se do logu nepisou cele
+                $value = logColumn($method, $value);
             } elsif ($type eq "TEXT") {
                 if(length($value) > 50) {
-                    $value = "[".substr($value,0,50)."....]";    
+                    $value = "[".logValue(substr($value,0,50))."....]";
                 } else {
-                    $value = "[$value]";
+                    $value = "[".logValue($value)."]";
                 }
+            } else {
+                # zkracene a na jednom radku (hodnota z requestu nesmi zalozit vlastni radek logu)
+                $value = (defined($value) ? logValue($value) : $value);
             }
             $txt .= "$method:$value($type) ";
         }
@@ -218,7 +304,7 @@ sub DELETE_ROW {
     my $who = $self->getWhoCallingMe();
     $who = ($who ? $who : sprintf("%s line %d", (caller)[1, 2]));
 
-    if ($self->getPrimaryValue()) {
+    if ($self->hasPrimaryValue()) {
         my ($query, $value) = $self->createDeleteQuery($who);
         $self->delete($query, $value);
     } else {
@@ -229,8 +315,11 @@ sub DELETE_ROW {
 =head2 B<[Public] refreshTABLE($where,$conds)>
 
     Nacte do objektu prvni radek odpovidajici podmince (SELECT * FROM tabulka WHERE $where,
-    bind hodnoty $conds), nastavi primarni hodnotu a vycisti seznam zmen. Pokud radek neexistuje,
-    objekt zustane prazdny (loguje se info) - lze ho pak pouzit pro INSERT ("nacti nebo zaloz").
+    bind hodnoty $conds), nastavi primarni hodnotu a vycisti seznam zmen. Odpovida-li podmince
+    vic radku, pouzije se prvni vraceny a zaloguje se warning. Tabulka ani pohled nemusi mit
+    primarni klic. Pokud radek neexistuje, objekt zustane prazdny (loguje se info) - lze ho pak
+    pouzit pro INSERT ("nacti nebo zaloz"); objekt, ktery uz mel nacteny jiny radek, se pritom
+    vrati do stavu po konstrukci (resetRow), aby dalsi flush neprepsal puvodni radek.
 
 =cut
 
@@ -244,35 +333,33 @@ sub refreshTABLE {
     my $prim  = $self->getPrimaryColumnName();
     my $SQL   = $self->select("/* DAO:refreshTABLE:$table $who */ * FROM $table WHERE $where", $conds);
 
-    my $data = {};
-
-    my $c          = 0;
-    my $resultdata = $SQL->fetchall_hashref($prim);
-    while (my ($pv, $hash) = each(%{$resultdata})) {
-        if ($c > 0) {
-            $LOG->warning("DAO Refrest Table: data is duplicated $table:$prim:$pv !!!");
-        } else {
-            $LOG->debug("DAO Refresh Table: refreshing data $table:$prim:$pv");
-        }
-        $data = $hash;
-        $c++;
-    }
+    my $data = $SQL->fetchrow_hashref();
+    my $more = ($data ? $SQL->fetchrow_hashref() : undef);
 
     $SQL->finish;
 
-    if ($c > 0) {
-        while (my ($key, $value) = each(%{$data})) {
+    if ($data) {
 
-            # SETUJEME DATA A IGNORUJEME VOLBU REWRIRE. HODNOTU REWRITE KONTROLUJEME AZ PRI FLUSHI
-            $self->setValue($key, $value);
-            $self->setChangeList({});
-            if ($key eq $prim) {
-                $self->setPrimaryValue($value);
-            }
+        if ($more) {
+            $LOG->warning("DAO Refrest Table: data is duplicated $table" . (defined($prim) ? ":$prim:" . logValue($data->{$prim}) : "") . " !!!");
+        } else {
+            $LOG->debug("DAO Refresh Table: refreshing data $table" . (defined($prim) ? ":$prim:" . logValue($data->{$prim}) : ""));
         }
+
+        # SETUJEME DATA A IGNORUJEME VOLBU REWRIRE. HODNOTU REWRITE KONTROLUJEME AZ PRI FLUSHI
+        foreach my $key (sort keys %{$data}) {
+            $self->setValue($key, $data->{$key});
+        }
+        $self->setPrimaryValue($data->{$prim}) if (defined($prim));
+        $self->setChangeList({});
     } else {
+
+        # Objekt s drive nactenym radkem se vrati do stavu po konstrukci - jinak by si nechal jeho
+        # primarni klic i hodnoty a dalsi flush by prepsal puvodni radek.
+        $self->resetRow() if (defined($self->getPrimaryValue()));
+
         # Bezny stav pri "nacti nebo zaloz" (session, dbtable) - proto jen info, ne warning.
-        $LOG->info("Couldn't load any row (CREATE NEW EMPTY ROW) DAO:$table who:$who SELECT * FROM $table WHERE $where, [@{$conds}]");
+        $LOG->info("Couldn't load any row (CREATE NEW EMPTY ROW) DAO:$table who:$who SELECT * FROM $table WHERE $where, [" . bindLog($conds, "info") . "]");
     }
 }
 
@@ -289,10 +376,7 @@ sub select {
     my ($self, $select, $value) = @_;
     $LOG->delay("selectdb");
     my $SQL = $self->DB->select($select, $value);
-    $LOG->debug("SELECT $select,[@{$value}]") if (!$self->error());
-    $LOG->error("SELECT $select,[@{$value}]") if ($self->error());
-    $LOG->error("SELECT error: " . join("\n\t", @{$self->getErrorList()})) if ($self->error());
-    $LOG->error($self->getError->{'errstr'}) if ($self->DB->error());
+    $self->logQuery("SELECT", "debug", $select, $value);
     $LOG->delay("selectdb", "SELECT $select");
     return $SQL;
 }
@@ -301,8 +385,9 @@ sub select {
 
     Provede INSERT nad spojenim tohoto DAO objektu ($insert je cast prikazu za slovem INSERT,
     $value reference na pole bind hodnot), nastavi RunDBMethod na "INSERT" a zjisti nove id pres
-    getLastInsertID (pokud ho DB nevrati, pouzije aktualni hodnotu primarniho sloupce - PK zadany
-    rucne). Toto id ulozi jako primarni hodnotu objektu a vrati ho; pri chybe DB vraci undef.
+    getLastInsertID. Primarni klic zadany rucne (primarni sloupec je mezi zmenenymi) ma prednost
+    a driveru se na id neptame. Toto id ulozi jako primarni hodnotu objektu a vrati ho; pri chybe
+    DB vraci undef.
     Vola se z flush() - primo se bezne nepouziva, hodnoty se nastavuji settery sloupcu a flush.
 
 =cut
@@ -312,17 +397,21 @@ sub insert {
     $LOG->delay("insertdb");
     $self->setRunDBMethod("INSERT");
     $self->DB->insert($insert, $value);
-    my $lid = $self->getLastInsertID();
 
-    unless(defined($lid)) {
-       $lid = $self->getValue($self->getPrimaryColumnName(),'value');
+    # Primarni klic zadany rucne (je mezi zmenenymi sloupci) plati; driveru se na posledni id
+    # ptame jen u klice prideleneho databazi. Drive mel prednost driver a u tabulky se sekvenci
+    # vratil id jineho, drive vlozeneho radku.
+    my $primc    = $self->getPrimaryColumnName();
+    my $explicit = ((defined($primc) and exists($self->{'changelist'}->{$primc})) ? $self->getValue($primc, 'value') : undef);
+    $explicit = undef if (defined($explicit) and (ref($explicit) or ($explicit eq '') or $self->{'sqlkeyword'}->{$primc}));
+
+    my $lid = (defined($explicit) ? $explicit : $self->getLastInsertID());
+
+    if (!defined($lid) and defined($primc)) {
+       $lid = $self->getValue($primc,'value');
     }
 
-    my $log_newid = (defined($lid) ? "[NEWID: $lid]" : "");
-    $LOG->debug("INSERT $insert,[@{$value}] $log_newid") if (!$self->error());
-    $LOG->error("INSERT $insert,[@{$value}] $log_newid") if ($self->error());
-    $LOG->error("INSERT error: " . join("\n\t", @{$self->getErrorList()})) if ($self->error());
-    $LOG->error($self->getError->{'errstr'}) if ($self->DB->error());
+    $self->logQuery("INSERT", "debug", $insert, $value, (defined($lid) ? " [NEWID: " . logValue($lid) . "]" : ""));
     $LOG->delay("insertdb", "INSERT $insert");
     
     $self->setPrimaryValue($lid);
@@ -342,10 +431,7 @@ sub update {
     $LOG->delay("updatedb");
     $self->setRunDBMethod("UPDATE");
     my $count = $self->DB->update($update, $value);
-    $LOG->debug("UPDATE $update,[@{$value}]") if (!$self->error());
-    $LOG->error("UPDATE $update,[@{$value}]") if ($self->error());
-    $LOG->error("UPDATE error: " . join("\n\t", @{$self->getErrorList()})) if ($self->error());
-    $LOG->error($self->getError->{'errstr'}) if ($self->DB->error());
+    $self->logQuery("UPDATE", "debug", $update, $value);
     $LOG->delay("updatedb", "UPDATE $update");
     return $count;
 }
@@ -353,8 +439,9 @@ sub update {
 =head2 B<[Public] delete($remove,$value)>
 
     Provede DELETE nad spojenim tohoto DAO objektu ($remove je cast prikazu za slovem DELETE,
-    $value reference na pole bind hodnot) a nastavi RunDBMethod na "DELETE". Nic nevraci; chybu
-    overte pres error(). Vola se z DELETE_ROW().
+    $value reference na pole bind hodnot) a nastavi RunDBMethod na "DELETE". Vraci pocet
+    smazanych radku z driveru ("0E0" pri nule, undef pri chybe); chybu overte pres error().
+    Vola se z DELETE_ROW().
 
 =cut
 
@@ -362,12 +449,42 @@ sub delete {
     my ($self, $remove, $value) = @_;
     $LOG->delay("deletedb");
     $self->setRunDBMethod("DELETE");
-    $self->DB->delete($remove, $value);
-    $LOG->info("DELETE $remove,[@{$value}]")  if (!$self->error());
-    $LOG->error("DELETE $remove,[@{$value}]") if ($self->error());
-    $LOG->error("DELETE error: " . join("\n\t", @{$self->getErrorList()})) if ($self->error());
-    $LOG->error($self->getError->{'errstr'}) if ($self->DB->error());
+    my $count = $self->DB->delete($remove, $value);
+    $self->logQuery("DELETE", "info", $remove, $value);
     $LOG->delay("deletedb", "DELETE $remove");
+    return $count;
+}
+
+=head2 B<[Private] logQuery($verb,$level,$sql,$values,$suffix)>
+
+    Zaloguje provedeny SQL prikaz. Bez chyby jeden zaznam urovne $level ('debug' nebo 'info'),
+    pri chybe objektu (error()) zaznamy urovne error: prikaz, texty z errorlistu (na jednom
+    radku) a chybu spojeni. Bind hodnoty se vypisuji jen do zaznamu urovne debug nebo se
+    zapnutym conf log.sql_values (viz bindLog), jinak jen jejich pocet. Text se sestavuje jen
+    tehdy, kdyz se opravdu zapise.
+
+=cut
+
+sub logQuery {
+    my ($self, $verb, $level, $sql, $values, $suffix) = @_;
+
+    $suffix = "" unless (defined($suffix));
+
+    if ($self->error()) {
+        $LOG->error("$verb $sql,[" . bindLog($values, "error") . "]$suffix");
+        my $errors = $self->getErrorList();
+        $LOG->error("$verb error: " . join("; ", @{$errors})) if (@{$errors} > 0);
+        if ($self->DB->error()) {
+            my $errstr = $self->DB->getError()->{'errstr'};
+            $errstr = "" unless (defined($errstr));
+            $errstr =~ s/\s+/ /g;
+            $LOG->error($errstr);
+        }
+    } elsif ($level eq "info") {
+        $LOG->info("$verb $sql,[" . bindLog($values, "info") . "]$suffix");
+    } elsif (!$LOG->can('getLogLevel') or ($LOG->getLogLevel() >= 4)) {
+        $LOG->debug("$verb $sql,[" . bindLog($values, "debug") . "]$suffix");
+    }
 }
 
 =head2 B<[Public] commit()>
@@ -410,14 +527,37 @@ sub clearAllMethod {
     my $self = shift;
 
     foreach my $method (@{$self->getChangeList()}) {
-        my $def = $self->getValue($method, 'def');
-        $self->setValue($method, $def);
+        $self->setValue($method, $self->defaultValue($method));
     }
 
     $self->setPrimaryValue(undef);
     $self->setRunDBMethod(undef);
     $self->setUniqueCheckValue(1);
     $self->setChangeList({});
+    $self->setErrorList({});
+}
+
+=head2 B<[Private] resetRow()>
+
+    Vrati objekt do stavu po konstrukci: vsechny sloupce na COLUMN_DEF (sloupce s neprazdnym
+    defaultem jsou stejne jako po konstrukci v seznamu zmen), bez primarni hodnoty, bez chyb,
+    se zapnutou kontrolou unikatnosti. Na rozdil od clearAllMethod() vraci i sloupce, ktere
+    nejsou v seznamu zmen (hodnoty nacteneho radku).
+
+=cut
+
+sub resetRow {
+    my $self = shift;
+
+    $self->setChangeList({});
+    foreach my $name (@{$self->getMethodList()}) {
+        $self->{'DAO'}->{$name}->{'value'} = undef;
+        $self->setValue($name, $self->defaultValue($name));
+    }
+
+    $self->{'primaryvalue'} = undef;
+    $self->setRunDBMethod(undef);
+    $self->setUniqueCheckValue(1);
     $self->setErrorList({});
 }
 
@@ -475,12 +615,16 @@ sub DAO {
 =head2 B<[Public] getValue($column,$attribute)>
 
     Vraci atribut sloupce: 'value' (aktualni hodnota), 'type', 'size', 'null', 'def', 'unsig',
-    'unique', 'enumv'. Pro aktualni hodnotu lze volat i primo $DAO->sloupec().
+    'unique', 'enumv'. Pro aktualni hodnotu lze volat i primo $DAO->sloupec(). Pro neznamy
+    sloupec vraci undef (a nic nezaklada).
 
 =cut
 
 sub getValue {
     my ($self, $name, $atribute_name) = @_;
+
+    # Bez exists() by dotaz na neznamy sloupec zalozil prazdny zaznam a sloupec by pak "existoval".
+    return undef unless (defined($name) and exists($self->{'DAO'}->{$name}));
     return $self->DAO->{$name}->{$atribute_name};
 }
 
@@ -492,10 +636,10 @@ sub getValue {
 =cut
 
 sub getChangeList {
-    my $self   = shift;
-    my $result = [];
-    foreach my $method (keys %{$self->{'changelist'}}) { push(@{$result}, $method); }
-    return $result;
+    my $self = shift;
+
+    # Abecedne: generovany INSERT/UPDATE ma pro stejnou sadu sloupcu vzdy stejny text (cache dotazu).
+    return [sort keys %{$self->{'changelist'}}];
 }
 
 =head2 B<[Public] getRewrite()>
@@ -566,6 +710,19 @@ sub getPrimaryValue {
     return $self->{'primaryvalue'};
 }
 
+=head2 B<[Public] hasPrimaryValue()>
+
+    Vraci 1, pokud ma objekt primarni klic (nacteny nebo vlozeny radek), jinak 0. Na rozdil od
+    pravdivosti getPrimaryValue() bere hodnotu 0 i "0" jako platny klic; undef a '' = novy radek.
+
+=cut
+
+sub hasPrimaryValue {
+    my $self  = shift;
+    my $value = $self->{'primaryvalue'};
+    return ((defined($value) and length($value)) ? 1 : 0);
+}
+
 =head2 B<[Public] getLastInsertID()>
 
     Vraci id posledniho INSERTu do tabulky objektu (lastInsertID driveru), nebo undef, pokud
@@ -620,22 +777,86 @@ sub getRunDBMethod {
     U sloupcu typu boolean prevede true/t/yes/y/on -> 1 a false/f/no/n/off -> 0. Zmena se
     eviduje v changelistu jen pokud se hodnota skutecne lisi (undef a '' jsou si rovny).
 
+    Odkaz na skalar s klicovym slovem SQL (\'NULL', \'NOW()', \'CURRENT_TIMESTAMP',
+    \'current_timestamp()') znamena "zapis klicove slovo, ne text": hodnota sloupce je pak text
+    klicoveho slova (vraci ho getter i getMirroredData) a sloupec je oznacen pro sqlKeyword().
+    Obycejny retezec oznaceni rusi.
+
 =cut
 
 sub setValue {
     my ($self, $name, $value) = @_;
 
-    if (lc($self->getValue($name, "type")) eq 'boolean') {
+    my $keyword = 0;
+    if (ref($value) eq 'SCALAR') {
+        $value   = ${$value};
+        $keyword = ((defined($value) and ($value =~ $SQL_KEYWORD_RE)) ? 1 : 0);
+    }
+
+    if (!$keyword and (lc($self->getValue($name, "type")) eq 'boolean')) {
         $value = 1 if (lc($value) eq "true"  or lc($value) eq "t" or lc($value) eq "yes" or lc($value) eq "y" or lc($value) eq "on");
         $value = 0 if (lc($value) eq "false" or lc($value) eq "f" or lc($value) eq "no"  or lc($value) eq "n" or lc($value) eq "off");
     }
 
-    if ($self->DAO->{$name}->{'value'} ne $value) {
+    return $value unless (defined($name) and exists($self->{'DAO'}->{$name}));
+
+    my $was = ($self->{'sqlkeyword'}->{$name} ? 1 : 0);
+
+    if (($self->DAO->{$name}->{'value'} ne $value) or ($was != $keyword)) {
         $self->setChangeList($name);
         $self->DAO->{$name}->{'value'} = $value;
     }
 
+    if ($keyword) {
+        $self->{'sqlkeyword'}->{$name} = 1;
+    } else {
+        delete($self->{'sqlkeyword'}->{$name});
+    }
+
     return $value;
+}
+
+=head2 B<[Private] defaultValue($column)>
+
+    Vraci vychozi hodnotu sloupce (COLUMN_DEF) pro setValue. Je-li vychozi hodnotou klicove
+    slovo SQL (napr. CURRENT_TIMESTAMP), vraci odkaz na nej - hodnota pochazi ze schematu, ne
+    od navstevnika, a ma se zapsat jako klicove slovo.
+
+=cut
+
+sub defaultValue {
+    my ($self, $name) = @_;
+    my $def = $self->{'DAO'}->{$name}->{'def'};
+    return ((defined($def) and !ref($def) and ($def =~ $SQL_KEYWORD_RE)) ? \$def : $def);
+}
+
+=head2 B<[Private] sqlKeyword($column,$value)>
+
+    Rozhodne, jestli se hodnota sloupce zapise jako klicove slovo SQL misto vazane hodnoty.
+    Vraci klicove slovo (NULL, NOW(), CURRENT_TIMESTAMP, current_timestamp()), nebo undef.
+
+    Klicove slovo se zapise jen tehdy, kdyz ho zadal kod: odkazem na skalar
+    ($E->sloupec(\'NULL'), \'NOW()'), nebo je to vychozi hodnota sloupce ze schematu. Kvuli
+    kompatibilite plati jeste retezec 'NOW()' / 'CURRENT_TIMESTAMP' / 'current_timestamp()'
+    u sloupce typu datum nebo cas - tam text klicoveho slova daty byt nemuze.
+
+    Jinak je retezec vzdy hodnota: 'NULL' nebo 'NOW()' z formulare se do textoveho sloupce ulozi
+    jako text. Drive se kazda takova hodnota zapsala jako klicove slovo, takze navstevnik mohl
+    do sloupce dostat NULL nebo aktualni cas tam, kde stranka cekala text.
+
+=cut
+
+sub sqlKeyword {
+    my ($self, $name, $value) = @_;
+
+    return undef unless (defined($value) and !ref($value) and ($value =~ $SQL_KEYWORD_RE));
+    return $value if ($self->{'sqlkeyword'}->{$name});
+    return undef  if ($value eq 'NULL');
+
+    my $type = $self->getValue($name, "type");
+    return $value if (defined($type) and ($type =~ /^(?:date|time|datetime|timestamp)/i));
+
+    return undef;
 }
 
 =head2 B<[Public] getMirroredData()>
@@ -750,9 +971,11 @@ sub setRunDBMethod {
 =head2 B<[Private] createInsertQuery($who)>
 
     Sestavi INSERT ze zmenenych sloupcu. Vraci ($query, \@bind), kde $query je cast za
-    klicovym slovem INSERT ("INTO `t` (...) VALUES (...)"). Specialni hodnoty: 'NULL',
-    undef a '' bez defaultu -> NULL; '' s defaultem -> default; 'NOW()', 'CURRENT_TIMESTAMP',
-    'current_timestamp()' se vlozi jako SQL vyraz. Reference (hash/pole) zapsat nelze.
+    klicovym slovem INSERT ("INTO `t` (...) VALUES (...)"). Specialni hodnoty: undef a ''
+    bez defaultu -> NULL; '' s defaultem -> default (cislo nebo SQL vyraz primo v textu,
+    retezec jako bind hodnota); klicove slovo SQL zadane kodem (\'NULL', \'NOW()',
+    \'CURRENT_TIMESTAMP' - viz sqlKeyword) se vlozi jako SQL vyraz. Retezec 'NULL' nebo
+    'NOW()' je jinak obycejna hodnota a vaze se. Reference (hash/pole) zapsat nelze.
 
 =cut
 
@@ -780,27 +1003,27 @@ sub createInsertQuery {
         my $default = $self->getValue($method, "def");
 
         if (!ref($value)) {
-            if ($value eq "NULL") {
+            if (defined(my $keyword = $self->sqlKeyword($method, $value))) {
                 push(@set1, "$sqlst$method$sqlst");
-                push(@set2, "NULL");
+                push(@set2, $keyword);
             } elsif (($value eq '') and (defined($default))) {
                 push(@set1, "$sqlst$method$sqlst");
-                push(@set2, $default);
+                if ($default =~ /^(?:-?\d+(?:\.\d+)?|NULL|NOW\(\)|CURRENT_TIMESTAMP|current_timestamp\(\))$/) {
+
+                    # cislo nebo SQL vyraz jde do textu prikazu
+                    push(@set2, $default);
+                } else {
+
+                    # retezcovy default (napr. 'new') jako bind hodnota - v textu by byl bez uvozovek
+                    push(@set2,      "?");
+                    push(@{$values}, $default);
+                }
             } elsif (!defined($value)) {
                 push(@set1, "$sqlst$method$sqlst");
                 push(@set2, "NULL");
             } elsif ($value eq '') {
                 push(@set1, "$sqlst$method$sqlst");
                 push(@set2, "NULL");
-            } elsif ($value eq "NOW()") {
-                push(@set1, "$sqlst$method$sqlst");
-                push(@set2, "NOW()");
-            } elsif ($value eq "CURRENT_TIMESTAMP") {
-                push(@set1, "$sqlst$method$sqlst");
-                push(@set2, "CURRENT_TIMESTAMP");
-            } elsif ($value eq "current_timestamp()") {
-                push(@set1, "$sqlst$method$sqlst");
-                push(@set2, "current_timestamp()");
             } else {
                 push(@set1,      "$sqlst$method$sqlst");
                 push(@set2,      "?");
@@ -842,8 +1065,8 @@ sub createUpdateQuery {
         my $default = $self->getValue($method, "def");
 
         if (!ref($value)) {
-            if ($value eq "NULL") {
-                push(@set, "$sqlst$method$sqlst = NULL");
+            if (defined(my $keyword = $self->sqlKeyword($method, $value))) {
+                push(@set, "$sqlst$method$sqlst = $keyword");
             } elsif (($value eq '') and (defined($default))) {
                 push(@set,       "$sqlst$method$sqlst = ?");
                 push(@{$values}, $default);
@@ -851,12 +1074,6 @@ sub createUpdateQuery {
                 push(@set, "$sqlst$method$sqlst = NULL");
             } elsif (!defined($value)) {
                 push(@set, "$sqlst$method$sqlst = NULL");
-            } elsif ($value eq "NOW()") {
-                push(@set, "$sqlst$method$sqlst = NOW()");
-            } elsif ($value eq "CURRENT_TIMESTAMP") {
-                push(@set, "$sqlst$method$sqlst = CURRENT_TIMESTAMP");
-            } elsif ($value eq "current_timestamp()") {
-                push(@set, "$sqlst$method$sqlst = current_timestamp()");
             } else {
                 push(@set,       "$sqlst$method$sqlst = ?");
                 push(@{$values}, $value);
@@ -899,9 +1116,12 @@ sub createDeleteQuery {
 =head2 B<[Private] CheckValue($column,$who,$value)>
 
     Validace hodnoty podle typu sloupce z DAO mapy pres Libs::Validate (is_sql_int, is_sql_tinyint,
-    is_sql_varchar, is_sql_enum, is_sql_decimal, is_sql_boolen). NULL/''/undef se povoli podle
-    COLUMN_NULLABLE a COLUMN_DEF. Reference zapsat nelze. Vraci 1 (OK) nebo 0 a zapise chybu
-    do errorlistu. Ostatni typy (TEXT, TIMESTAMP, ...) se nevaliduji.
+    is_sql_varchar, is_sql_enum, is_sql_decimal, is_sql_boolen). ''/undef se povoli podle
+    COLUMN_NULLABLE a COLUMN_DEF. Retezec 'NULL' je hodnota jako kazda jina (u cisla neprojde).
+    Z referenci projde jen odkaz na klicove slovo SQL (\'NULL' u sloupce, ktery NULL pripousti,
+    \'NOW()', \'CURRENT_TIMESTAMP', \'current_timestamp()'); jinou referenci zapsat nelze.
+    Vraci 1 (OK) nebo 0 a zapise chybu do errorlistu. Ostatni typy (TEXT, TIMESTAMP, ...) se
+    nevaliduji.
 
 =cut
 
@@ -919,8 +1139,22 @@ sub CheckValue {
 
     my $dbdriver = $self->{'dbdriver'};
 
-    # HASH, ARRAY DO DB ZAPSAT NEJDE
-    if ((ref($value) eq "HASH") or (ref($value) eq "ARRAY")) {
+    # KLICOVE SLOVO SQL ZADANE KODEM (odkaz na skalar): jen vyjmenovana slova, NULL jen do sloupce, ktery ho pripousti
+    if (ref($value) eq "SCALAR") {
+        my $keyword = ${$value};
+        unless (defined($keyword) and !ref($keyword) and ($keyword =~ $SQL_KEYWORD_RE)) {
+            $self->setErrorList("Invalid write data : unknown SQL keyword, table:$table, column_name:$name, value:" . logValue($keyword) . ", who:$who");
+            return 0;
+        }
+        if (($keyword eq 'NULL') and !$null) {
+            $self->setErrorList("Invalid write data : NULL in NOT NULL column, table:$table, column_name:$name, who:$who");
+            return 0;
+        }
+        return 1;
+    }
+
+    # HASH, ARRAY ANI JINOU REFERENCI DO DB ZAPSAT NEJDE
+    if (ref($value)) {
         $LOG->sendErrorReport("DAO", $who, $table . $name, "Invalid write data to database. Array or Hash is not supported");
         $self->setErrorList("Invalid write data ARRAY OR HASH IS`NT SUPPORTED : (size:$size, unsig:$unsig, null:$null, unique:$unique), table:$table, column_name:$name, who:$who");
         return 0;
@@ -935,10 +1169,8 @@ sub CheckValue {
             return 1;
         } elsif ($value eq '' and $null == 1) {
             return 1;
-        } elsif ($value eq "NULL" and $null == 1) {
-            return 1;
         } elsif (!defined($VALIDATE->is_sql_int($dbdriver, $value, $unsig))) {
-            $self->setErrorList("Invalid write data : INT(size:$size, unsig:$unsig, null:$null, unique:$unique), table:$table, column_name:$name, value:$value, who:$who");
+            $self->setErrorList("Invalid write data : INT(size:$size, unsig:$unsig, null:$null, unique:$unique), table:$table, column_name:$name, value:" . logValue($value) . ", who:$who");
             return 0;
         }
     } elsif (lc($type) eq "tinyint") {
@@ -948,10 +1180,8 @@ sub CheckValue {
             return 1;
         } elsif ($value eq '' and $null == 1) {
             return 1;
-        } elsif ($value eq "NULL" and $null == 1) {
-            return 1;
         } elsif (!defined($VALIDATE->is_sql_tinyint($dbdriver, $value, $unsig))) {
-            $self->setErrorList("Invalid write data : TINYINT(size:$size, unsig:$unsig, null:$null, unique:$unique), table:$table, column_name:$name, value:$value, who:$who");
+            $self->setErrorList("Invalid write data : TINYINT(size:$size, unsig:$unsig, null:$null, unique:$unique), table:$table, column_name:$name, value:" . logValue($value) . ", who:$who");
             return 0;
         }
     } elsif ((lc($type) eq "varchar") or (lc($type) eq "character varying")) {
@@ -961,10 +1191,8 @@ sub CheckValue {
             return 1;
         } elsif ($value eq '' and $null == 1) {
             return 1;
-        } elsif ($value eq "NULL" and $null == 1) {
-            return 1;
-        } elsif (!defined($VALIDATE->is_sql_varchar($dbdriver, $value, $size))) {
-            $self->setErrorList("Invalid write data : VARCHAR(size:$size, null:$null), table:$table, column_name:$name, value:$value, who:$who");
+        } elsif (!$self->checkVarchar($dbdriver, $value, $size)) {
+            $self->setErrorList("Invalid write data : VARCHAR(size:$size, null:$null), table:$table, column_name:$name, value:" . logValue($value) . ", who:$who");
             return 0;
         }
     } elsif (lc($type) eq "enum") {
@@ -974,10 +1202,8 @@ sub CheckValue {
             return 1;
         } elsif ($value eq '' and $null == 1) {
             return 1;
-        } elsif ($value eq "NULL" and $null == 1) {
-            return 1;
         } elsif (!defined($VALIDATE->is_sql_enum($dbdriver, $value, $enumv))) {
-            $self->setErrorList("Invalid write data : ENUM(enum:@{$enumv}, null:$null), table:$table, column_name:$name, value:$value, who:$who");
+            $self->setErrorList("Invalid write data : ENUM(enum:@{$enumv}, null:$null), table:$table, column_name:$name, value:" . logValue($value) . ", who:$who");
             return 0;
         }
     } elsif ((lc($type) eq "decimal") or (lc($type) eq "numeric")) {
@@ -987,20 +1213,47 @@ sub CheckValue {
             return 1;
         } elsif ($value eq '' and $null == 1) {
             return 1;
-        } elsif ($value eq "NULL" and $null == 1) {
-            return 1;
         } elsif (!defined($VALIDATE->is_sql_decimal($dbdriver, $value, 65, 30, $unsig))) {
-            $self->setErrorList("Invalid write data : " . uc($type) . "(unsign:$unsig, null:$null), table:$table, column_name:$name, value:$value, who:$who");
+            $self->setErrorList("Invalid write data : " . uc($type) . "(unsign:$unsig, null:$null), table:$table, column_name:$name, value:" . logValue($value) . ", who:$who");
             return 0;
         }
     } elsif (lc($type) eq 'boolean') {
-        if (!defined($VALIDATE->is_sql_boolen($dbdriver, $value))) {
-            $self->setErrorList("Invalid write data : BOOLEN(unsign:$unsig, null:$null), table:$table, column_name:$name, value:$value, who:$who");
+        if (!defined($value) and $null == 1) {
+            return 1;
+        } elsif (defined($value) and ($value eq '') and (defined($def))) {
+            return 1;
+        } elsif (defined($value) and ($value eq '') and $null == 1) {
+            return 1;
+        } elsif (!defined($VALIDATE->is_sql_boolen($dbdriver, $value))) {
+            $self->setErrorList("Invalid write data : BOOLEN(unsign:$unsig, null:$null), table:$table, column_name:$name, value:" . logValue($value) . ", who:$who");
             return 0;
         }
     }
 
     return 1;
+}
+
+=head2 B<[Private] checkVarchar($dbdriver,$value,$size)>
+
+    Kontrola delky hodnoty sloupce VARCHAR. Vraci 1 (OK) nebo 0. Delka se pocita ve znacich,
+    ne v bajtech (hodnota z requestu je retezec bajtu UTF-8; databaze pocita VARCHAR(n) ve
+    znacich). Sloupec bez delky (PostgreSQL "character varying" bez omezeni, COLUMN_SIZE undef)
+    je neomezeny - validator Libs::Validate by pro nej skoncil vyjimkou; pro delku nad 65535
+    (PostgreSQL) se porovnava primo.
+
+=cut
+
+sub checkVarchar {
+    my ($self, $dbdriver, $value, $size) = @_;
+
+    return 0 unless (defined($value));
+
+    my $chars = $value;
+    utf8::decode($chars) unless (ref($chars) or utf8::is_utf8($chars));
+
+    return 1 unless (defined($size) and ($size =~ /^\d+$/) and ($size > 0));
+    return ((length($chars) <= $size) ? 1 : 0) if ($size > 65535);
+    return (defined($VALIDATE->is_sql_varchar($dbdriver, $chars, $size)) ? 1 : 0);
 }
 
 =head2 B<[Private] CheckUniqueValue($column,$who,$value)>
@@ -1029,7 +1282,7 @@ sub CheckUniqueValue {
     # CHECK FOR UNIQUE VALUE
     my $primv = $self->getPrimaryValue();
     my $primc = $self->getPrimaryColumnName();
-    if ($unique and $primv) {
+    if ($unique and $self->hasPrimaryValue()) {
 
         # UPDATE
         my $SQL = $self->select("/* CHECK FOR UNIQUE VALUE */ 1 FROM $sqlst$table$sqlst WHERE $sqlst$name$sqlst = ? AND $sqlst$primc$sqlst != ?", [$value, $primv]);
@@ -1038,8 +1291,8 @@ sub CheckUniqueValue {
         if ($result) {
 
             # POZOR, HLASKU 'invalid unique data' v error zprave nikdy nemen !!!!
-            $self->setErrorList("Update invalid unique data : INT(size:$size, unsig:$unsig, null:$null, unique:$unique), table:$table, column_name:$name, value:$value, who:$who prim:$primv");
-            $LOG->error("Update invalid unique data : INT(size:$size, unsig:$unsig, null:$null, unique:$unique), table:$table, column_name:$name, value:$value, who:$who prim:$primv");
+            $self->setErrorList("Update invalid unique data : INT(size:$size, unsig:$unsig, null:$null, unique:$unique), table:$table, column_name:$name, value:" . logValue($value) . ", who:$who prim:$primv");
+            $LOG->error("Update invalid unique data : INT(size:$size, unsig:$unsig, null:$null, unique:$unique), table:$table, column_name:$name, value:" . logValue($value) . ", who:$who prim:$primv");
             return 0;
         }
     } elsif ($unique) {
@@ -1051,8 +1304,8 @@ sub CheckUniqueValue {
         if ($result) {
 
             # POZOR, HLASKU 'invalid unique data' v error zprave nikdy nemen !!!!
-            $self->setErrorList("Insert invalid unique data : INT(size:$size, unsig:$unsig, null:$null, unique:$unique), table:$table, column_name:$name, value:$value, who:$who");
-            $LOG->error("Insert invalid unique data : INT(size:$size, unsig:$unsig, null:$null, unique:$unique), table:$table, column_name:$name, value:$value, who:$who");
+            $self->setErrorList("Insert invalid unique data : INT(size:$size, unsig:$unsig, null:$null, unique:$unique), table:$table, column_name:$name, value:" . logValue($value) . ", who:$who");
+            $LOG->error("Insert invalid unique data : INT(size:$size, unsig:$unsig, null:$null, unique:$unique), table:$table, column_name:$name, value:" . logValue($value) . ", who:$who");
             return 0;
         }
     }
@@ -1067,7 +1320,7 @@ sub CheckUniqueValue {
 
 sub existsPublicMethodName {
     my ($self, $name) = @_;
-    return ($self->DAO->{$name} ? 1 : 0);
+    return ((defined($name) and exists($self->{'DAO'}->{$name})) ? 1 : 0);
 }
 
 =head2 B<[Private] existsInternalMethodName($name)>
@@ -1079,12 +1332,17 @@ sub existsPublicMethodName {
 
 sub existsInternalMethodName {
     my ($self, $name) = @_;
-    return (Class::Inspector->function_exists(__PACKAGE__, $name) ? 1 : 0);
+
+    # Vysledek se pamatuje: konstruktor se pta na kazdy sloupec kazdeho noveho objektu.
+    our %INTERNAL_METHOD;
+    $INTERNAL_METHOD{$name} = (Class::Inspector->function_exists(__PACKAGE__, $name) ? 1 : 0) unless (exists($INTERNAL_METHOD{$name}));
+    return $INTERNAL_METHOD{$name};
 }
 
 =head2 B<[Public] existsUniqueError()>
 
-    Vraci 1 pokud je v errorlistu chyba unikatnosti (duplicita), jinak 0.
+    Vraci 1 pokud je v errorlistu chyba unikatnosti (duplicita), jinak 0. Duplicitu pozna
+    podle textu chyby, ktery zacina "<Insert|Update> invalid unique data" (viz CheckUniqueValue).
 
 =cut
 
@@ -1092,7 +1350,10 @@ sub existsUniqueError {
     my $self = shift;
     return 0 unless ($self->error);
     foreach my $msg (@{$self->getErrorList()}) {
-        return 1 if ($msg =~ /.*invalid unique data.*/i);
+
+        # Jen na zacatku textu ("Insert invalid unique data ...", "Update invalid unique data ..."):
+        # texty ostatnich chyb obsahuji odmitnutou hodnotu z requestu, ktera by se mohla shodovat.
+        return 1 if ($msg =~ /^\s*(?:\w+\s+)?invalid unique data/i);
     }
     return 0;
 }
@@ -1134,15 +1395,38 @@ sub AUTOLOAD {
 
 =head2 B<[Private] DESTROY()>
 
-    Pri zaniku nesdileneho objektu uvolni zamek spojeni v poolu (setPoolLock(0)).
+    Pri zaniku nesdileneho objektu vrati spojeni do poolu: nejdriv ho uvede do vychoziho stavu
+    (endRequest driveru - rollback rozpracovane transakce, smazani chyby posledni operace), pak
+    uvolni zamek (setPoolLock(0)). Zapis, ktery nebyl potvrzen (flush bez commit), se tim zahodi
+    a zaloguje jako error - drive zustal na spojeni a potvrdil ho az nahodny pozdejsi commit
+    jineho objektu. Sdileny objekt (pool 0) na spojeni nesaha; to uklizi Libs::MyDBI::endRequest.
 
 =cut
 
 sub DESTROY {
     my $self = shift;
 
+    return if ($self->{'is_share_dbpool'});
+
+    my $DB = $self->{'DB'};
+    return unless (Scalar::Util::blessed($DB));    # globalni destrukce: spojeni uz neexistuje
+
+    # Vyjimka, ktera prave rozbaluje zasobnik (die ve strance), si musi nechat svuj text.
+    local ($@, $!, $?);
+
+    eval {
+        if ($DB->can('endRequest')) {
+            my $txn = $DB->endRequest();
+            if ($txn and ($txn == 2) and ref($LOG)) {
+                my $who = $self->{'who_calling_me'};
+                $LOG->error("DAO: uncommitted write rolled back (missing commit) table:$self->{'tablenane'}" . (defined($who) ? " who:$who" : ""));
+            }
+        }
+        1;
+    };
+
     # Po destroy se connection uvolni pro dalsi objekty.
-    $self->DB->setPoolLock(0) unless ($self->{'is_share_dbpool'});
+    eval { $DB->setPoolLock(0); 1; };
 }
 
 =head2 B<[Private] KOMODO()>

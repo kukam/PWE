@@ -1,0 +1,26 @@
+[% # RESOURCE BUNDLE (EN) - documentation: services %]
+
+[% SET rb.h1 = "Services" %]
+[% SET rb.intro = "A service is a module in <code>Services/&lt;Name&gt;/</code> holding logic shared by several pages: data handling, e-mails, the user account. The engine creates one instance per process and passes it to the pages that ask for it." %]
+
+[% SET rb.inject_title = "The Service_X injector" %]
+[% SET rb.inject_text = "A page asks for a service with a <code>Service_&lt;Name&gt;</code> method; the engine calls it at start-up and the page keeps the service in a variable. Dependencies are not loaded with <code>use</code>. The service must be available &ndash; a module of the web, or a name in <code>pwe.core_services</code> (engine services such as <code>Session</code>, <code>DBTable</code>, <code>Email</code>) &ndash; otherwise the engine unregisters the page. A page with the injector also gets the texts of the service (<code>Services/&lt;Name&gt;/rb.tmpl</code>)." %]
+[% SET rb.stats_requests = "Requests served by this engine process" %]
+[% SET rb.stats_uptime = "The process has been running for" %]
+
+[% SET rb.service_title = "Your own service: constructor, state and the newRequest hook" %]
+[% SET rb.service_text = "A service receives the same objects in its constructor as a page (without <code>\$self</code>). Because it lives as long as the process runs, its state survives between requests &ndash; so data of a single user do not belong in it. The engine calls the <code>newRequest</code> method at the start of every request and <code>flush</code> at the end. <code>make module TYPE=service</code> creates the skeleton of a service." %]
+[% SET rb.service_result = "The numbers in the first box are counted by exactly this code. In FastCGI mode the number of requests grows with every page load; when run as one-off CGI it is always 1." %]
+
+[% SET rb.validator_title = "A service validator in page rules" %]
+[% SET rb.validator_text = "A service method can be used as a validator in the <code>rules</code> attribute: it returns a defined value when the input is fine, otherwise <code>undef</code>. A check that needs data (does the record exist? is the name free?) thus stays in the service and the page only declares it." %]
+[% SET rb.topic_label = "Topic name" %]
+[% SET rb.topic_submit = "Verify" %]
+[% SET rb.topic_found = "The topic exists:" %]
+[% SET rb.topic_hint = "Enter the name of a documentation page, for example docForms; the validator rejects an unknown name." %]
+
+[% SET rb.msg.error_exist__topic = "Fill in the topic name." %]
+[% SET rb.msg.error_topic = "There is no such documentation topic." %]
+
+[% # POZOR: soubor rb*.tmpl musi koncit prazdnym radkem (bug parseru) %]
+

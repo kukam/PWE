@@ -58,4 +58,51 @@
     15 => "
         ALTER TABLE dbtable ADD COLUMN  dbid VARCHAR(32)  NOT NULL    DEFAULT 'db1';
     ",
+    # Hotove kroky se uz nemeni (engine aplikuje jen klice vetsi nez verze v tabulce dbversion) - dalsi zmeny
+    # schematu jsou nove kroky, kazdy = jeden prikaz SQL.
+    # 16: pocet stranek tabulky se nevesel do SMALLINT (tabulka s vice nez 32767 strankami)
+    16 => "ALTER TABLE dbtable ALTER COLUMN endpage TYPE INTEGER;",
+    # 17: Services::DBTable hleda radek podle session a nazvu tabulky
+    17 => "CREATE INDEX dbtable_sid_name ON dbtable (sid, name);",
+    # Stranky dokumentace (--examples): ukazkova data a poznamky navstevniku. Web, ktery stranky doc* nema,
+    # tyto tabulky nepotrebuje.
+    18 => "
+        CREATE TABLE doc_peaks (
+            id           SERIAL        NOT NULL PRIMARY KEY,
+            name         VARCHAR(64)   NOT NULL,
+            range_name   VARCHAR(64)   NOT NULL,
+            height       INTEGER       NOT NULL,
+            first_ascent INTEGER       NOT NULL
+        );
+    ",
+    19 => "
+        INSERT INTO doc_peaks (name, range_name, height, first_ascent) VALUES
+          ('Mount Everest', 'Himalaya', 8849, 1953),
+          ('K2', 'Karakoram', 8611, 1954),
+          ('Kangchenjunga', 'Himalaya', 8586, 1955),
+          ('Lhotse', 'Himalaya', 8516, 1956),
+          ('Makalu', 'Himalaya', 8485, 1955),
+          ('Cho Oyu', 'Himalaya', 8188, 1954),
+          ('Dhaulagiri', 'Himalaya', 8167, 1960),
+          ('Manaslu', 'Himalaya', 8163, 1956),
+          ('Nanga Parbat', 'Himalaya', 8126, 1953),
+          ('Annapurna', 'Himalaya', 8091, 1950),
+          ('Gasherbrum I', 'Karakoram', 8080, 1958),
+          ('Broad Peak', 'Karakoram', 8051, 1957),
+          ('Gasherbrum II', 'Karakoram', 8035, 1956),
+          ('Shishapangma', 'Himalaya', 8027, 1964);
+    ",
+    20 => "
+        CREATE TABLE doc_notes (
+            id          SERIAL        NOT NULL PRIMARY KEY,
+            owner       VARCHAR(64)   NOT NULL,
+            title       VARCHAR(80)   NOT NULL,
+            done        INTEGER       NOT NULL DEFAULT 0,
+            created_at  INTEGER       NOT NULL
+        );
+    ",
+    21 => "CREATE INDEX doc_notes_owner ON doc_notes (owner);",
+    # 22: Services::DBTable si od verze enginu 3.0.0 nic neuklada (stav tabulky nese adresa requestu) - tabulka dbtable
+    # uz neni potreba. Spoustet az ve chvili, kdy nad databazi nebezi zadny proces se starsi verzi enginu.
+    22 => "DROP TABLE IF EXISTS dbtable;",
 };

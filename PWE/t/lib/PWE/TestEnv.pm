@@ -65,7 +65,7 @@ sub add_inc {
 # Volby: app => adresar fixture webu (vychozi $APP), core => koren enginu, typicky root() (nastavi
 # PWE_CONF_pwe_core, tj. rezim dvou korenu; nazev volby odpovida klici pwe.core, ne nazvu adresare),
 # loglevel, logout, keep_ramdisk, conf => { sekce => { klic => hodnota } }
-# (prepis konfigurace pred startem loaderu, napr. core_pages s pweCreator).
+# (prepis konfigurace pred startem loaderu, napr. core_pages s ukazkovymi strankami enginu).
 sub core {
     my ($class, %opt) = @_;
     my $app = $opt{'app'} || $APP;
@@ -136,13 +136,14 @@ sub request {
     return $env;
 }
 
-# Konec requestu (flush vsech vrstev).
+# Konec requestu (flush vsech vrstev a konec requestu v databazove vrstve - jako finish_request v pwe.fcgi).
 sub finish {
     my $E = shift;
     $E->{'SITES'}->flush();
     $E->{'SERVICES'}->flush();
     $E->{'WEB'}->flush();
     $E->{'USER'}->flush();
+    $E->{'DBI'}->endRequest() if ($E->{'DBI'} and $E->{'DBI'}->can('endRequest'));
 }
 
 # Zachyti vse, co kod vytiskne na STDOUT, a vrati to jako retezec.

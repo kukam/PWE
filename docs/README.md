@@ -23,6 +23,7 @@ v kapitole [12 — Tutoriál: Úkolníček](12-tutorial-ukolnicek.md).
 | napsat web podle zadání (AI asistent) | [21 — Nový web podle zadání](21-novy-web-podle-zadani.md) a [`../AGENTS.md`](../AGENTS.md) |
 | nasadit web do provozu | [17 — Nasazení](17-nasazeni.md) |
 | vyřešit chybu | [20 — Časté problémy](20-faq.md) |
+| přejít s webem z enginu 2.x na 3.0 | oddíl „Změny chování“ u verze 3.0.0 v [`PWE/CHANGELOG.md`](../PWE/CHANGELOG.md), [17 — Přechod na verzi 3.0.0](17-nasazeni.md#přechod-na-verzi-300) |
 
 ## Kapitoly
 
@@ -31,19 +32,19 @@ v kapitole [12 — Tutoriál: Úkolníček](12-tutorial-ukolnicek.md).
 | 01 | [Úvod a koncepty](01-uvod.md) | co je PWE, pojmy, životní cyklus requestu, dva kořeny (web + engine), mapa repozitáře |
 | 02 | [Rychlý start](02-rychly-start.md) | požadavky, `make new` → `make run`, první stránka, kontrola `make check` |
 | 03 | [Struktura webu a konfigurace](03-struktura-webu.md) | anatomie `webapps/<web>/`, kompletní reference `conf/web.conf`, `database.conf`, migrace `dbversion` a jejich zámek, Dockerfile |
-| 04 | [Stránky (Pages)](04-stranky.md) | kontrakt stránky: konstruktor, akce a práva, injektáž, render, návratové kódy, čtení vstupů |
+| 04 | [Stránky (Pages)](04-stranky.md) | kontrakt stránky: konstruktor, akce a práva, metody HTTP (`method`), token proti CSRF, injektáž, render, přesměrování, návratové kódy, čtení vstupů |
 | 05 | [Validace vstupů](05-validace.md) | `defined`, `validate`, `unique`, `exist`, `rules`, `replace`, vestavěné validátory, vlastní validátory |
-| 06 | [Šablony a texty (i18n)](06-sablony-a-i18n.md) | Template Toolkit, layout pipeline, automatické proměnné, resource bundle, messenger, odkazy `href.tmpl` |
+| 06 | [Šablony a texty (i18n)](06-sablony-a-i18n.md) | Template Toolkit, layout pipeline, automatické proměnné, filtry (`html`, `uri`, `js`, `json`, `attr`), token ve formuláři, metadata stránky, resource bundle, messenger, odkazy `href.tmpl` |
 | 07 | [Vzhled (Sites)](07-vzhled-site.md) | layouty, vlastní Site, výchozí proměnné, CSS/SCSS, statika, více vzhledů |
 | 08 | [Služby (Services)](08-sluzby.md) | kontrakt služby, lifecycle hooky, injektáž, validační metody, vestavěné služby Session, UserAccount, DBTable, Email |
 | 09 | [Databáze a entity](09-databaze-a-entity.md) | konfigurace DB, šifrované spojení a volby DSN (`dsn_options`), migrace, nízkoúrovňové API, DAO, entity, transakce, stránkované tabulky `genTable` |
-| 10 | [AJAX](10-ajax.md) | serverová odpověď (HTML/JSON/redirect), klient `pwe.js`, AJAX formuláře, chyby |
-| 11 | [Uživatelé, session a práva](11-uzivatele-a-prava.md) | skupiny a `access`, session cookie, opts bez DB, DB session, hotový vzor přihlášení |
+| 10 | [AJAX](10-ajax.md) | serverová odpověď (HTML/JSON/redirect), klient `pwe.js`, AJAX formuláře, token proti CSRF, chyby, typy HTTP hlaviček |
+| 11 | [Uživatelé, session a práva](11-uzivatele-a-prava.md) | skupiny a `access`, session cookie a její atributy, CSRF, opts bez DB, DB session, hotový vzor přihlášení a odhlášení |
 | 12 | [Tutoriál: Úkolníček](12-tutorial-ukolnicek.md) | kompletní web s databází krok za krokem, všechny soubory v plném znění |
-| 13 | [Cookbook](13-cookbook.md) | hotové recepty: formulář, upload, tabulka, redirect, jazyk, e-mail, cron, vlastní chybová stránka… |
+| 13 | [Cookbook](13-cookbook.md) | hotové recepty: formulář, upload, tabulka, redirect, jazyk, e-mail, cron, vlastní chybové stránky, CSRF, bezpečné přesměrování, odhlášení, SEO… |
 | 14 | [API reference](14-api-reference.md) | metody `$CONF`, `$LOG`, `$USER`, `$WEB`, `$DBI`, `$ENTITIES`, `$VALIDATE`, entit/DAO a vestavěných služeb |
 | 15 | [Vestavěné moduly enginu](15-vestavene-moduly.md) | co je v adresáři enginu `PWE/`: stránky, vzhledy, služby, entity, šablony, assets; co a jak přebít |
-| 16 | [Nástroje a ladění](16-nastroje.md) | `make`, `PWE/tools/*`, výběr, sestavení a kouřové kontroly image (`make images`, `make images-check`), `make k8s-*`, `pweCreator`, CGI režim, logy, VS Code debugger |
+| 16 | [Nástroje a ladění](16-nastroje.md) | `make`, `PWE/tools/*`, výběr, sestavení a kouřové kontroly image (`make images`, `make images-check`), `make k8s-*`, CGI režim, logy, VS Code debugger |
 | 17 | [Nasazení](17-nasazeni.md) | devět image (závislostní `pwe-base`, `pwe-mariadb`, `pwe-mysql`, `pwe-postgres`, `pwe-debugger` a image vzorových webů `pwe-example-*`), přidání knihovny, časové pásmo, registr a tagy (`<verze>` a `latest`), kouřové kontroly, workflow GitHub Actions (Images, Tests, Dependabot; kdo publikuje), image vlastního webu, docker compose, nginx, proměnné prostředí, běh procesu (FastCGI socket, ukončení na `SIGTERM`, migrace při startu), Apache, Kubernetes (`make k8s-*`), produkční checklist, přechod na verzi 2.2.1 |
 | 18 | [Testy](18-testy.md) | testy enginu (`make test`, zámek souběžných běhů), psaní testů, test vlastního webu, integrační test přes compose, CI |
 | 19 | [Vnitřní fungování enginu](19-engine-internals.md) | pro údržbáře enginu (adresář `PWE/`): vstupní bod, socket a ukončování, loadery, samoléčení, opts, pooling, dbversion a zámek migrace, bezpečnostní pojistky |

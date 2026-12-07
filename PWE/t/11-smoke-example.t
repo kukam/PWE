@@ -23,7 +23,7 @@ my ($out, $err) = run_cgi($app, query => 'page=default&func=default');
 my $r = parse_response($out);
 is($r->{'status'}, 200, 'default: 200') or diag($err);
 like($r->{'headers'}->{'content-type'} || '', qr{^text/html; charset=UTF-8}, 'default: HTML hlavicka');
-like($r->{'headers'}->{'set-cookie'} || '', qr/^PWE-EXAMPLE-STATIC-PAGE=C0[0-9A-F]{32}/, 'default: session cookie');
+like($r->{'headers'}->{'set-cookie'} || '', qr/^PWE-EXAMPLE-WEB=C0[0-9A-F]{32}/, 'default: session cookie');
 like($r->{'body'}, qr/<!DOCTYPE html>/, 'default: doctype');
 like($r->{'body'}, qr{</html>}, 'default: kompletni HTML');
 unlike($err, qr/\[E\]/, 'default: engine nezalogoval chybu') or diag($err);
@@ -73,8 +73,9 @@ is(parse_response($out)->{'status'}, 404, 'NewBootstrap523 byl odstranen -> 404'
 ($out) = run_cgi($app, query => 'page=neexistujici&func=default');
 is(parse_response($out)->{'status'}, 404, 'neznama stranka: 404');
 
+# generator kodu v prohlizeci (stranka pweCreator) byl z enginu i ze vzorovych webu odstranen
 ($out) = run_cgi($app, query => 'page=pweCreator&func=default');
-is(parse_response($out)->{'status'}, 200, 'pweCreator: vlastni UserAccount webu dava skupinu admin');
+is(parse_response($out)->{'status'}, 404, 'stranka pweCreator neexistuje (odstranena) -> 404');
 
 ($out) = run_cgi($app, query => 'page=css&func=default');
 like(parse_response($out)->{'headers'}->{'content-type'} || '', qr{^text/css}, 'css (z PWE/Pages): text/css hlavicka');
@@ -87,6 +88,23 @@ like($r->{'headers'}->{'content-type'} || '', qr{text/css}, 'site.css: text/css'
 ($out) = run_cgi($app, script => '/assets/javascript/pwe.js');
 $r = parse_response($out);
 is($r->{'status'}, 200, 'pwe.js z enginu -> 200');
+
+# stranky dokumentace pro vyvojare (generator --examples): rozcestnik a tema se zdrojovym kodem vedle vysledku;
+# podrobne je testuje t/33-example-docs.t nad webem z generatoru (soubory vzoroveho webu jsou s nim shodne)
+($out, $err) = run_cgi($app, query => 'page=docs&func=default');
+$r = parse_response($out);
+is($r->{'status'}, 200, 'docs (rozcestnik dokumentace): 200') or diag($err);
+like($r->{'body'}, qr/href="[^"]*\?page=$_"/, "docs: odkaz na stranku $_") foreach (qw(docPage docValidation docTemplates docForms docAjax docMessages docSite docServices));
+like($r->{'body'}, qr/<a class="nav-link active" href="[^"]*\?page=docs&amp;func=default">Dokumentace<\/a>/, 'docs: polozka menu Dokumentace');
+unlike($err, qr/\[E\]/, 'docs: engine nezalogoval chybu') or diag($err);
+($out, $err) = run_cgi($app, query => 'page=docForms&func=default');
+$r = parse_response($out);
+is($r->{'status'}, 200, 'docForms: 200') or diag($err);
+like($r->{'body'}, qr{<figcaption[^>]*>Pages/docForms/docForms\.pm</figcaption>\s*<pre[^>]*><code>[^<]*\$self-&gt;\{&#39;method&#39;\}-&gt;\{&#39;send&#39;\} = \[&#39;POST&#39;\];}, 'docForms: zdrojovy kod stranky vypsany ze souboru webu (escapovany)');
+like($r->{'body'}, qr/<form[^>]* method="POST"[^>]*>\s*<input type="hidden" name="csrf_token" value="[0-9a-f]{32}"/, 'docForms: zivy formular s tokenem proti CSRF');
+unlike($err, qr/\[E\]/, 'docForms: engine nezalogoval chybu') or diag($err);
+($out) = run_cgi($app, query => 'page=docForms&func=send&name=x');
+is(parse_response($out)->{'status'}, 405, 'docForms::send metodou GET: 405 (zapis jen POST)');
 
 ($out) = run_cgi($app, script => '/templates/LayoutHeader.html');
 is(parse_response($out)->{'status'}, 401, 'templates/ enginu nejsou v assets_dir -> 401');

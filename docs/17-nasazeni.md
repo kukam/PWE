@@ -75,18 +75,24 @@ jako každý jiný, sestavené `Dockerfile` vzorového webu nad závislostním i
 
 - engine je v `/PWE/PWE`, vzorový web ve `/PWE/webapps/example.web` (`pwe-example-static`), resp.
   `/PWE/webapps/example-db.web` (`pwe-example-mariadb`, `pwe-example-mysql`, `pwe-example-postgres`);
-- zapečené mají `ENV PWE_CONF_pwe_home=/PWE/webapps/<vzorový web>` a `PWE_PROFILE=<profil>`, `WORKDIR`
+- zapečené mají `ENV PWE_CONF_pwe_home=/PWE/webapps/<vzorový web>`, `PWE_PROFILE=<profil>`
+  a `PWE_CONF_pwe_development=0` (provozní režim, jako každý image webu), `WORKDIR`
   je adresář vzorového webu a výchozí příkaz `CMD ["perl", "/PWE/PWE/pwe.fcgi"]`; `ENTRYPOINT` dědí
   z `pwe-base`;
 - pracovní adresáře (`ramdisk/templates`, `sessions`, `uploadfile`, `log`) a u databázových profilů
   symlink `conf/database.conf` → `<profil>.conf` vznikají už při sestavení.
 
-**Jsou to ukázky, nejsou určené pro veřejný provoz.** Vzorové weby běží ve vývojovém režimu
-(`pwe.development => 1`): **každý návštěvník je ve skupině `admin`** a má tak přístup i ke generátoru
-kódu `pweCreator`. Při startu serveru (s `FCGI_SOCKET_PATH`) na to vstupní skript upozorní:
+**Jsou to ukázky, nejsou určené pro veřejný provoz.** Vzorové weby mají zapnuté ukázkové stránky
+enginu (`ajaxExamples`, `formExamples`, `responsive`), stránky dokumentace pro vývojáře (menu
+**Dokumentace**: zdrojový kód vedle živého výsledku,
+[16 — Nástroje](16-nastroje.md#stránky-dokumentace---examples)) a `example-db.web` stránku
+`dbTableExamples` — formuláře a zakládání záznamů jsou v nich dostupné komukoli, bez přihlášení; nahrávat soubory smí
+v ukázce `formExamples` jen přihlášený uživatel (ve vývojovém režimu kdokoli).
+(Vývojový režim vzorové weby zapnutý nemají a skupinu `admin` nikomu nedávají.) Při startu serveru
+(s `FCGI_SOCKET_PATH`) na to vstupní skript upozorní:
 
 ```text
-[entrypoint] VAROVANI: bezi vzorovy web example.web zapeceny v image (ukazka: kazdy navstevnik ma skupinu admin vcetne generatoru kodu pweCreator) - neni urcen pro verejny provoz; image vlastniho webu stav podle webapps/<web>/Dockerfile
+[entrypoint] VAROVANI: bezi vzorovy web example.web zapeceny v image (ukazka: stranky s priklady vcetne nahravani souboru jsou dostupne komukoli) - neni urcen pro verejny provoz; image vlastniho webu stav podle webapps/<web>/Dockerfile
 ```
 
 Pro vlastní provoz sestav image vlastního webu ([Image vlastního webu](#image-vlastního-webu)).
@@ -152,7 +158,7 @@ balíčků; Perl 5.40):
 
 | Oblast | Balíčky |
 | --- | --- |
-| jádro enginu | `perl` (celý základní Perl včetně `prove` a `podchecker`), `libcgi-pm-perl`, `libcgi-fast-perl`, `libtemplate-perl`, `libclass-inspector-perl`, `libmoose-perl` (`Class::MOP` pro `pweCreator`), `libjson-perl`, `libjson-xs-perl`, `libdbi-perl` |
+| jádro enginu | `perl` (celý základní Perl včetně `prove` a `podchecker`), `libcgi-pm-perl`, `libcgi-fast-perl`, `libtemplate-perl`, `libclass-inspector-perl`, `libjson-perl`, `libjson-xs-perl`, `libdbi-perl` |
 | e-maily, SMTP a HTTPS | `libmail-rfc822-address-perl`, `cstocs` (i modul `Cz::Cstocs`), `liblwp-mediatypes-perl` (typy příloh; samostatný balíček, `libwww-perl` v image není), `libio-socket-ssl-perl`, `libnet-ssleay-perl`, `libauthen-sasl-perl` (SMTP AUTH `PLAIN`/`LOGIN`), `ca-certificates` |
 | programy volané pevnou cestou | `ruby-sass` (stránka `css`: `/usr/bin/sass`), `imagemagick` (`Libs::Pics`: `/usr/bin/identify`, `/usr/bin/convert`) |
 | časová pásma | `tzdata` (`/usr/share/zoneinfo`; bez něj nemá proměnná `TZ` žádný účinek) |
@@ -185,7 +191,7 @@ tak shodí už sestavení, ne až provoz:
 
 | Stage | Co sestavení ověří |
 | --- | --- |
-| `base` | existují `/usr/bin/sass`, `/usr/bin/identify` a `/usr/bin/convert` (engine je volá pevnou cestou; v ImageMagick 7 jsou `identify` a `convert` jen alternativy k `magick`), `/usr/bin/openssl` a `/usr/share/zoneinfo/Europe/Prague` (databáze časových pásem) a jdou načíst `CGI::Fast`, `Template`, `Class::Inspector`, `Class::MOP`, `JSON`, `JSON::XS`, `DBI`, `Mail::RFC822::Address`, `Cz::Cstocs`, `LWP::MediaTypes`, `IO::Socket::SSL`, `Authen::SASL`, `Image::Magick`, `Crypt::OpenSSL::RSA`, `URI` a `HTML::Parser` |
+| `base` | existují `/usr/bin/sass`, `/usr/bin/identify` a `/usr/bin/convert` (engine je volá pevnou cestou; v ImageMagick 7 jsou `identify` a `convert` jen alternativy k `magick`), `/usr/bin/openssl` a `/usr/share/zoneinfo/Europe/Prague` (databáze časových pásem) a jdou načíst `CGI::Fast`, `Template`, `Class::Inspector`, `JSON`, `JSON::XS`, `DBI`, `Mail::RFC822::Address`, `Cz::Cstocs`, `LWP::MediaTypes`, `IO::Socket::SSL`, `Authen::SASL`, `Image::Magick`, `Crypt::OpenSSL::RSA`, `URI` a `HTML::Parser` |
 | `mariadb`, `mysql`, `postgres` | jde načíst ovladač profilu (`DBD::mysql` + `DBD::MariaDB`, `DBD::mysql`, `DBD::Pg`) |
 | `debugger` | `Perl::LanguageServer` má aspoň verzi z argumentu `PERL_LANGUAGESERVER_MIN` (výchozí 2.6.2), jdou načíst `Perl::LanguageServer::DebuggerBridge`, všechny tři DB ovladače, `Perl::Critic` a `Perl::Tidy` a existuje `/usr/bin/curl` |
 
@@ -243,15 +249,15 @@ na standardní chybový výstup jednořádkové varování (`<stav>` je `conf/da
 | symlink se nepodařilo nastavit a na profil neukazuje (`conf/` jen pro čtení) | `[entrypoint] VAROVANI: conf/database.conf se nepodarilo nasmerovat na <profil>.conf (PWE_PROFILE=<profil>; neni adresar conf/ jen pro cteni?) - <stav>` |
 | profil `static`, ale v `conf/` zůstal symlink `database.conf` | `[entrypoint] VAROVANI: PWE_PROFILE=static, ale conf/database.conf ukazuje na <cíl> - symlink zustava a engine nacte databazovou konfiguraci jineho profilu` |
 | `conf/database.conf` ukazuje na konfiguraci profilu, ale image nemá jeho ovladač databáze (např. `-e PWE_PROFILE=postgres` v image z `pwe-mariadb`, nebo databázový profil v image z `pwe-base`) | `[entrypoint] VAROVANI: PWE_PROFILE=<profil>, ale image nema ovladac databaze <ovladač> (maji ho <image>) - engine se k databazi nepripoji` |
-| jako server (je nastavená `FCGI_SOCKET_PATH`) se spouští vzorový web zapečený v image — `pwe-example-*` nebo jiný image sestavený `Dockerfile` vzorového webu | `[entrypoint] VAROVANI: bezi vzorovy web <web> zapeceny v image (ukazka: kazdy navstevnik ma skupinu admin vcetne generatoru kodu pweCreator) - neni urcen pro verejny provoz; image vlastniho webu stav podle webapps/<web>/Dockerfile` |
+| jako server (je nastavená `FCGI_SOCKET_PATH`) se spouští vzorový web zapečený v image — `pwe-example-*` nebo jiný image sestavený `Dockerfile` vzorového webu | `[entrypoint] VAROVANI: bezi vzorovy web <web> zapeceny v image (ukazka: stranky s priklady vcetne nahravani souboru jsou dostupne komukoli) - neni urcen pro verejny provoz; image vlastniho webu stav podle webapps/<web>/Dockerfile` |
 
 Ovladač se ověřuje příkazem `perl -M<ovladač> -e 1`: profily `mariadb` a `mysql` potřebují `DBD::mysql`
 (mají ho `pwe-mariadb`, `pwe-mysql` a `pwe-debugger`), profil `postgres` `DBD::Pg` (`pwe-postgres`
 a `pwe-debugger`). Kontroluje se jen tehdy, když `conf/database.conf` je symlink na `<profil>.conf` —
 u vlastní konfigurace webu (běžný soubor) ne.
 
-Poslední varování se profilu netýká: upozorňuje, že jako server běží **vzorový web** — ukázka, ve
-které je každý návštěvník ve skupině `admin` ([Image vzorových webů](#image-vzorových-webů)). Vzorový
+Poslední varování se profilu netýká: upozorňuje, že jako server běží **vzorový web** — ukázka, jejíž
+stránky s příklady jsou dostupné komukoli ([Image vzorových webů](#image-vzorových-webů)). Vzorový
 web se pozná bez zvláštní značky v image: adresář webu se jmenuje `example.web` nebo `example-db.web`
 a engine je zapečený v image — v kořeni enginu (`PWE_CONF_pwe_core`) je `pwe.fcgi` a **není** tam
 `docker/entrypoint.sh` (šablona `Dockerfile` webu adresář `PWE/docker` nekopíruje, pracovní kopie ho má
@@ -545,7 +551,7 @@ PWE_IMAGE_TAG=latest PWE/tools/smoke-images.sh --pull always --platform linux/ar
 
 | Image | Co se kontroluje (příkazy běží přes entrypoint image, bez sítě) |
 | --- | --- |
-| všechny | kontejner se spustí (s `--platform` i na správné architektuře); jdou načíst `CGI::Fast`, `Template`, `Class::Inspector`, `Class::MOP`, `JSON`, `JSON::XS`, `DBI`, `Mail::RFC822::Address`, `Cz::Cstocs`, `LWP::MediaTypes`, `IO::Socket::SSL`, `Net::SSLeay`, `Authen::SASL`, `Image::Magick`, `Crypt::OpenSSL::RSA`, `URI`, `HTML::Parser`; existují `sass`, `identify`, `convert`, `openssl` a pásmo `Europe/Prague`; popisek `title` = název image. U image, který odpovídá pracovní kopii (viz `--tree` níže), navíc vstupní skript v image = `PWE/docker/entrypoint.sh` pracovní kopie |
+| všechny | kontejner se spustí (s `--platform` i na správné architektuře); jdou načíst `CGI::Fast`, `Template`, `Class::Inspector`, `JSON`, `JSON::XS`, `DBI`, `Mail::RFC822::Address`, `Cz::Cstocs`, `LWP::MediaTypes`, `IO::Socket::SSL`, `Net::SSLeay`, `Authen::SASL`, `Image::Magick`, `Crypt::OpenSSL::RSA`, `URI`, `HTML::Parser`; existují `sass`, `identify`, `convert`, `openssl` a pásmo `Europe/Prague`; popisek `title` = název image. U image, který odpovídá pracovní kopii (viz `--tree` níže), navíc vstupní skript v image = `PWE/docker/entrypoint.sh` pracovní kopie |
 | závislostní image (`pwe-base`, `pwe-mariadb`, `pwe-mysql`, `pwe-postgres`, `pwe-debugger`) | v image **není** kód enginu (`/PWE/PWE` neexistuje) ani žádný web (`/PWE/webapps` je prázdný); `ENV PWE_CONF_pwe_core=/PWE/PWE` a žádné `PWE_CONF_pwe_home` ani `PWE_PROFILE`; popisek `version` je prázdný |
 | `pwe-base` | `convert` a `identify` nad skutečným obrázkem, `sass` přeloží SCSS, funguje `openssl` a `TZ`; žádný DB ovladač |
 | `pwe-mariadb`, `pwe-mysql`, `pwe-postgres` | ovladač profilu (`DBD::mysql` + `DBD::MariaDB`, `DBD::mysql`, `DBD::Pg`) a žádný ovladač jiného profilu |
@@ -901,8 +907,11 @@ COPY --link webapps/<web> /PWE/webapps/<web>
 # Za behu ho lze prepsat (-e PWE_PROFILE=...) jen na profil, jehoz ovladac zakladni image obsahuje:
 # pwe-mariadb a pwe-mysql umi mariadb i mysql (engine pro oba pouziva DBD::mysql), pwe-postgres jen
 # postgres, pwe-base zadnou databazi. Entrypoint pak conf/database.conf presmeruje na novy profil.
+# PWE_CONF_pwe_development=0: image je vzdy v provoznim rezimu, at ma conf/web.conf jakoukoli hodnotu
+# (vyvojovy rezim dava skupinu admin vsem navstevnikum a vypisuje data sablon - do provozu nepatri).
 ENV PWE_CONF_pwe_home=/PWE/webapps/<web> \
-    PWE_PROFILE=${PWE_PROFILE}
+    PWE_PROFILE=${PWE_PROFILE} \
+    PWE_CONF_pwe_development=0
 
 # Popisky image webu. Jinak by se zdedily popisky zakladniho image (nazev, popis, repozitar a licence
 # zavislostniho image PWE), ktere o image webu neplati. version, source a licenses jsou proto prazdne - dopln
@@ -978,7 +987,13 @@ Co z šablony plyne:
   bez zapisovatelného `ramdisk` engine neobslouží ani jeden request.
   Entrypoint totéž dělá při startu (kvůli přepsání `PWE_PROFILE` a mountům přes adresář webu); s kořenem
   jen pro čtení ale profil za běhu přepnout nejde — symlink zůstane z doby sestavení a entrypoint
-  vypíše varování. Proces běží jako `root` (`runAsNonRoot` podporovaný není).
+  vypíše varování. Proces běží jako `root` (`runAsNonRoot` podporovaný není; důvody a co by přepnutí
+  vyžadovalo: [Proč engine v image běží jako root](#proč-engine-v-image-běží-jako-root)).
+- **Provozní režim je zapečený.** `ENV PWE_CONF_pwe_development=0` drží image mimo vývojový režim, ať je
+  v `conf/web.conf` cokoli (klíč `pwe.development` v konfiguraci musí existovat — generátor ho
+  vytváří; přepis z prostředí platí jen pro existující klíče). Kdo vývojový režim v kontejneru
+  opravdu chce, přepíše proměnnou při spuštění (`-e PWE_CONF_pwe_development=1`). `Dockerfile` ze
+  starší šablony tento řádek nemá — `make check` to ohlásí (`WARN vyvojovy rezim v image: …`).
 - **Vlastní popisky.** Bez `LABEL` by image webu zdědil popisky závislostního image (název, popis,
   repozitář a licenci). Šablona proto nastaví `title` = název webu, `description`,
   `base.name` = image, ze kterého je sestavený, a **prázdné `version`, `source` a `licenses`** — doplň
@@ -1183,12 +1198,19 @@ make run WEB=<web> PROFILE=static                 # web bez databáze: služba f
 
 | Služba | Co dělá |
 | --- | --- |
-| `webproxy` (nginx) | port `7778`; `/assets/`, `/static/` a `/uploadfile/` servíruje z disku (nejdřív `webapps/<web>` včetně volume s nahranými soubory, pak `PWE/assets`), ostatní předává FastCGI na `pwe-fcgi-1..3:7779`, `/debug.cgi` na debugger |
+| `webproxy` (nginx) | port `7778` (jen na `127.0.0.1`); `/assets/` a `/static/` servíruje z disku (nejdřív `webapps/<web>`, pak `PWE/assets`), `/uploadfile/` z volume s nahranými soubory — jako obsah jen obrázky a PDF, ostatní jako přílohu; ostatní předává FastCGI na `pwe-fcgi-1..3:7779`, `/debug.cgi` na debugger. Tělo requestu nejvýš `PWE_MAX_BODY` (výchozí `10m`) |
 | `fcgi` ×3 | závislostní image profilu: `pwe-<profil>`, u profilu `static` `pwe-base` (`PWE_FCGI_IMAGE`); engine `perl /PWE/PWE/pwe.fcgi` s `PWE_CONF_pwe_home=/PWE/webapps/<web>`, `PWE_CONF_pwe_core=/PWE/PWE`, `FCGI_SOCKET_PATH=:7779`; repozitář mountován do `/PWE` — image engine ani web neobsahuje, běží pracovní kopie |
-| `mariadb` / `mysql` / `postgres` | databáze podle profilu (porty 7776 / 7777 / 7775), přihlášení `pwe`/`pwe`, DB `pwe` (`docker-compose/docker-compose_<profil>.env`) |
+| `mariadb` / `mysql` / `postgres` | databáze podle profilu (porty 7776 / 7777 / 7775, jen na `127.0.0.1`), přihlášení `pwe`/`pwe`, DB `pwe` (`docker-compose/docker-compose_<profil>.env`) |
 | `debugger` | image `pwe-debugger` (všechny DB ovladače + ladicí nástroje, bez enginu a bez webu), `sleep infinity` — pro VS Code debugger a ruční příkazy; repozitář mountován do `/PWE`. Má `init: true`: `sleep infinity` jako proces č. 1 by na `SIGTERM` nereagoval a `docker compose down` by na kontejner čekal až do vypršení limitu |
 | `webapps/<web>/conf/local.env` | volitelný soubor s proměnnými, který načítají služby `fcgi` i `debugger` (`env_file`, `required: false`): SMTP účet, hesla a další `PWE_CONF_*` přepisy mimo git (vzor `conf/local.env.example` v e-shopu) |
 | `mailpit` | vývojový SMTP server (port `1025` uvnitř sítě, UI <http://127.0.0.1:8025>): zachytí e-maily z fronty `Services::Email`, když má web `smtp_primary => { host => "mailpit", port => 1025 }` |
+
+**Stack je určený pro vývoj na vlastním stroji.** Databáze i poštovní rozhraní mají známá výchozí
+hesla, proto se všechny zveřejněné porty (web `7778`, databáze `7775`–`7777`, Mailpit `8025`) vážou jen
+na `127.0.0.1`. Jinou adresu určuje proměnná `PWE_BIND_ADDR` — například `PWE_BIND_ADDR=0.0.0.0 make run …`
+zpřístupní stack celé místní síti (zkoušení z telefonu); dělej to jen vědomě a na důvěryhodné síti.
+Port FastCGI enginu (`7779`) se nezveřejňuje nikdy — FastCGI nemá autentizaci a kdo se k němu
+připojí, může enginu podvrhnout adresu klienta i HTTPS.
 
 Image služeb skládá compose z proměnných prostředí:
 
@@ -1238,9 +1260,14 @@ vytvoří znovu z nového image a nginx si jejich nové adresy zjistí sám
 `Ctrl+C`) posílá procesům `fcgi` signál `SIGTERM`: rozpracovaný request doběhne a proces skončí
 s kódem 0 ([Ukončení procesu](#ukončení-procesu-sigterm)).
 
-Proměnné pro engine jsou v `docker-compose/docker-compose_common.env` (`FCGI_SOCKET_PATH`, `PWE_CONF_log_loglevel=3`,
-`PWE_CONF_pwe_save_opt_to=db`, …) a `docker-compose/docker-compose_<profil>.env` (přístup k DB přes
-`PWE_CONF_dbi_db1_*`). Volumes jsou pojmenované podle webu (`pwe_mariadb_<web>`,
+Proměnné pro engine jsou v `docker-compose/docker-compose_common.env` (`FCGI_SOCKET_PATH`,
+`PWE_CONF_log_loglevel=3`, …) a `docker-compose/docker-compose_<profil>.env` (přístup k DB přes
+`PWE_CONF_dbi_db1_*`). **Nastavení webu stack nepřepisuje**: `pwe.assets_dir`, `pwe.assets_browse_dir`,
+`pwe.upload_dir`, `pwe.opts_dir` i `pwe.save_opt_to` platí z `conf/web.conf`, stejně jako v image webu
+a v `make cgi` (do verze 2.2.2 je `docker-compose_common.env` přepisoval). Vlastní přepisy patří do
+`webapps/<web>/conf/local.env` — třeba `PWE_CONF_pwe_development=1` pro vývojový režim. Pojmenované
+volumes se mountují na `uploadfile/` a `sessions/` webu; web, který má `pwe.upload_dir` nebo
+`pwe.opts_dir` jinde, zapisuje do pracovní kopie. Volumes jsou pojmenované podle webu (`pwe_mariadb_<web>`,
 `pwe_uploadfile_<web>`, `pwe_sessions_<web>`), takže přepnutí na jiný web nesdílí data;
 `make down … ARGS=-v` je smaže.
 
@@ -1269,31 +1296,64 @@ Proměnné pro engine jsou v `docker-compose/docker-compose_common.env` (`FCGI_S
 ## nginx (`docker-compose/docker-compose_nginx.conf`)
 
 Konfigurace je šablona expandovaná bashem při startu kontejneru (`${PWE_WEBAPP}` doplní
-název webu; nginx proměnné jsou zapsané jako `\$uri`). Podstatné části:
+název webu, `${PWE_MAX_BODY}` limit těla requestu a `${PWE_START_TIME}` čas startu nginx). Protože ji
+bash rozbaluje uvnitř dvojitých uvozovek, píšou se proměnné nginx jako `\$uri` a **dvojité uvozovky
+jako `\"`** — neescapovaná uvozovka konfiguraci poškodí (hlídá to `PWE/t/29-tools-security.t`).
+Podstatné části:
 
 ```nginx
-location ~ ^/(assets|static|uploadfile)/ {      # statika a nahrané soubory přímo z disku
-    root /PWE/webapps/${PWE_WEBAPP};
-    try_files \$uri @core_assets;
-    expires 7d;
-    access_log off;
+map \$uri \$pwe_upload_disposition {            # nahrané soubory: obrázky zobrazit, ostatní stáhnout
+    default                                  attachment;
+    ~*\.(?:png|jpe?g|gif|webp|avif)\$        '';
 }
-location @core_assets { root /PWE/PWE; expires 7d; access_log off; }
 
-location /debug.cgi {                           # ladění ve VS Code: do kontejneru debugger
-    fastcgi_pass pwe_balancer_debug;
-    fastcgi_param SCRIPT_FILENAME \$fastcgi_script_name;
-    include fastcgi_params;
-}
-location / {                                    # vše ostatní do enginu
-    fastcgi_pass pwe_balancer;
-    fastcgi_param SCRIPT_FILENAME \$fastcgi_script_name;
-    include fastcgi_params;
+server {
+  listen 80;
+  server_tokens off;
+  client_max_body_size ${PWE_MAX_BODY};         # stejné nebo větší než pwe.cgi_maxfilesize webu
+
+  location ~ /\.(?!well-known/) { return 404; } # .git, .htaccess, .env se neservírují odnikud
+
+  location ^~ /uploadfile/ {                    # nahrané soubory = cizí obsah na původu webu
+      root /PWE/webapps/${PWE_WEBAPP};
+      location ~ /\. { return 404; }
+      types { image/png png; image/jpeg jpg jpeg; image/gif gif; image/webp webp; image/avif avif; application/pdf pdf; }
+      default_type application/octet-stream;    # html, svg, xml, js... nikdy jako aktivní obsah
+      add_header X-Content-Type-Options nosniff always;
+      add_header Content-Security-Policy \"default-src 'none'; sandbox\" always;
+      add_header Content-Disposition \$pwe_upload_disposition always;
+      try_files \$uri =404;
+      expires 7d;
+  }
+
+  location ~ ^/(assets|static)/ {               # statika přímo z disku: web, pak engine
+      root /PWE/webapps/${PWE_WEBAPP};
+      try_files \$uri @core_assets;
+      add_header X-Content-Type-Options nosniff always;
+      expires 7d;
+  }
+  location @core_assets { root /PWE/PWE; add_header X-Content-Type-Options nosniff always; expires 7d; }
+
+  location /debug.cgi {                         # ladění ve VS Code: do kontejneru debugger
+      fastcgi_pass pwe_balancer_debug;
+      include fastcgi_params;
+      fastcgi_param SCRIPT_FILENAME \$fastcgi_script_name;
+      fastcgi_param APACHE_START_TIME ${PWE_START_TIME};
+      fastcgi_param HTTP_PROXY '';
+  }
+  location / {                                  # vše ostatní do enginu
+      fastcgi_pass pwe_balancer;
+      include fastcgi_params;
+      fastcgi_param SCRIPT_FILENAME \$fastcgi_script_name;
+      fastcgi_param APACHE_START_TIME ${PWE_START_TIME};   # proměnná šablon start_time (site.css?v=…)
+      fastcgi_param HTTP_PROXY '';              # hlavička Proxy: od klienta se enginu nepředává
+  }
 }
 
 resolver 127.0.0.11 valid=5s ipv6=off;          # vestavěné DNS Dockeru
 upstream pwe_balancer {
     zone pwe_balancer 64k;
+    least_conn;                                 # jeden proces = jeden request: posílat volnému procesu
     server pwe-fcgi-1:7779 max_fails=0 resolve;
     server pwe-fcgi-2:7779 max_fails=0 resolve;
     server pwe-fcgi-3:7779 max_fails=0 resolve;
@@ -1303,6 +1363,36 @@ upstream pwe_balancer_debug {
     server pwe-debugger-1:7779 resolve;
 }
 ```
+
+**`SCRIPT_FILENAME` je cesta z URL**, ne cesta na disku (`/`, `/pwe.fcgi`, `/assets/…`): engine podle
+ní rozhoduje, jestli jde o stránku, nebo o statický soubor.
+
+**Nahrané soubory (`/uploadfile/`).** Soubor, který nahrál návštěvník, je cizí obsah servírovaný ze
+stejného původu jako web. Kdyby ho webserver poslal jako `text/html` nebo `image/svg+xml`, spustil by
+se v prohlížeči jeho skript s právy webu (uložené XSS) — do verze 2.2.2 to dodaná konfigurace
+dělala. Proto má `/uploadfile/` vlastní lokaci: typ dostanou jen pasivní formáty (obrázky, PDF), vše
+ostatní je `application/octet-stream` a stahuje se jako příloha (`Content-Disposition: attachment`),
+prohlížeč typ nehádá (`nosniff`) a případný dokument nic nespustí (`Content-Security-Policy … sandbox`).
+**Totéž nastav v každém webserveru, který nahrané soubory vydává** (produkční nginx, Ingress,
+Apache); nginx ve vzorových hodnotách Kubernetes (`kubernetes/values-example-*.yml`) má stejnou
+lokaci. Vedle toho omez typy už při ukládání (`saveUploadFile` s volbou `ext`,
+[13 — Cookbook](13-cookbook.md#2-upload-souboru)). Když nahrané soubory vydává engine sám
+(`systemPage`, adresář v `pwe.assets_dir`), posílá soubory s aktivním obsahem (HTML, SVG, XML,
+JavaScript) z adresáře `pwe.assets_untrusted_dir` (výchozí `pwe.upload_dir`) jen ke stažení
+a s hlavičkou `nosniff`.
+
+**Co šablona vývojového stacku nemá a produkce potřebuje:** `server_name` (a výchozí server, který
+cizí `Host` odmítne: `server { listen 80 default_server; return 444; }`), `fastcgi_param HTTPS on` za
+proxy ukončující TLS ([HTTPS za proxy](#https-za-proxy)), `fastcgi_param TZ`
+([Časové pásmo](#časové-pásmo)) a `client_max_body_size`
+rovný `pwe.cgi_maxfilesize` webu — ne větší, než web potřebuje: engine tělo requestu načte celé ještě
+před kontrolou práv. Bezpečnostní hlavičky dynamických odpovědí (stránek) posílá engine
+(`http.security_headers`), ne tato konfigurace; nginx je přidává jen k souborům, které vydává sám.
+Hlavičku `Strict-Transport-Security` a `Content-Security-Policy` engine sám neposílá — patří do
+`http.security_headers` webu nebo do webserveru. Chceš-li v logu enginu stejné id requestu jako
+v logu webserveru, předej ho hlavičkou `X-Request-Id` (`fastcgi_param HTTP_X_REQUEST_ID $request_id;`
+— v šabloně bashe `\$request_id`); bez ní si engine id vygeneruje sám
+([16 — Log](16-nastroje.md#log)).
 
 `@core_assets` je jen název nginx location („statika z kořene enginu“); její `root /PWE/PWE` je adresář
 enginu v kontejneru, takže `/assets/…` se čte z `PWE/assets/` repozitáře (compose ho do `webproxy`
@@ -1342,19 +1432,41 @@ workery a jejich requesty čekají až do vypršení limitu. Při ukončování 
 request, na který čeká na drženém spojení, neobslouží ([Ukončení procesu](#ukončení-procesu-sigterm)).
 
 S touto konfigurací nginx nikdy neservíruje `.pm`, `.conf`, `.tmpl` — ty leží mimo
-`assets/`/`static/`. Bez ní servíruje statiku engine (`systemPage`, pomalejší, ale funkční).
+`assets/`, `static/` a `uploadfile/` — ani soubory začínající tečkou. Bez ní servíruje statiku engine
+(`systemPage`, pomalejší, ale funkční).
 
 ## Apache
 
-Apache s `mod_fcgid`/`mod_proxy_fcgi` předává requesty na socket enginu; adresář webu musí
-obsahovat `.htaccess` (generátor ho vytváří), který zakazuje přímý přístup ke zdrojům:
+Apache s `mod_proxy_fcgi` předává requesty na socket enginu. **Doporučené nastavení zrcadlí nginx**:
+ve virtuálním hostu zveřejni jen `/assets/`, `/static/` a `/uploadfile/` (a `favicon.ico`,
+`robots.txt`) a vše ostatní předej enginu — adresář webu jako celek do prostoru URL nepatří. Enginu
+musí přijít `SCRIPT_FILENAME` jako cesta z URL (`/`, `/pwe.fcgi`), ne cesta na disku.
+
+Pro případ, že adresář webu přesto dostupný je (`DocumentRoot`, `Alias`), vytváří generátor ve webu
+`.htaccess` jako **druhou linii ochrany**. Je to seznam povolených cest, ne zakázaných přípon — co
+v něm není, Apache nevydá (dřívější seznam přípon propouštěl `conf/local.env`, `.git/`, `log/<ovladač>`,
+soukromé klíče i `vars`):
 
 ```apache
-<Files ~ "\.(pm|pl|log|tmpl|tmplc|bin|html|conf)$">
-    Order Deny,Allow
-    Deny from all
-</Files>
+RewriteEngine On
+# soubory a adresare zacinajici teckou (.git, .htaccess, .env) - krome .well-known (ACME)
+RewriteRule (^|/)\.(?!well-known/) - [F,L]
+# cokoli mimo povolene cesty (prazdna cesta = koren webu, pwe.fcgi = puvodni rezim se symlinkem na engine)
+RewriteRule !^(?:(?:assets|static|uploadfile|\.well-known)/|favicon\.ico$|robots\.txt$|pwe\.fcgi$|$) - [F,L]
+
+<IfModule mod_headers.c>
+    Header always set X-Content-Type-Options "nosniff"
+    …
+</IfModule>
 ```
+
+Vyžaduje `mod_rewrite` a `AllowOverride FileInfo`; bez `mod_rewrite` Apache odpoví 500 (nic nevydá),
+s `AllowOverride None` se ale soubor nepoužije vůbec — proto na něj nespoléhej jako na jedinou
+ochranu. Nahrané soubory (`/uploadfile/`) nech i pod Apachem posílat jako přílohu s `nosniff`, viz
+[nginx](#nginx-docker-composedocker-compose_nginxconf). Pravidla jsou ověřená testy jako regulární
+výrazy (`PWE/t/29-tools-security.t`), **na běžícím Apachi ověřená nejsou**. Web založený starší verzí
+generátoru má `.htaccess` se seznamem přípon — nahraď ho výstupem generátoru (stejný postup jako
+u `Dockerfile`: `PWE/tools/new-webapp.pl <web> --dir <dočasný adresář>`).
 
 Nadřazený `webapps/.htaccess` v repozitáři je `Deny from all`.
 
@@ -1366,7 +1478,7 @@ Proměnné kontejneru (čte je engine a `entrypoint.sh`):
 | --- | --- |
 | `PWE_CONF_pwe_home` | adresář webu (povinné, když web neleží v adresáři enginu); zapečenou ji má jen image webu — vlastního i vzorového (`pwe-example-*`) — spolu s `PWE_PROFILE`; závislostní image ji nemají, ve vývojovém stacku ji nastavuje compose |
 | `PWE_CONF_pwe_core` | kořen enginu (`pwe.core`) = adresář `PWE/` s `pwe.fcgi`; výchozí je adresář skriptu `pwe.fcgi`; `pwe-base` a všechny image z něj mají zapečeno `/PWE/PWE` |
-| `PWE_CONF_<sekce>_<klic>` | přepis libovolného klíče `web.conf` (`PWE_CONF_pwe_development=0`, `PWE_CONF_log_loglevel=1`, `PWE_CONF_web_admin_password=…`) |
+| `PWE_CONF_<sekce>_<klic>` | přepis libovolného klíče `web.conf` (`PWE_CONF_pwe_development=0`, `PWE_CONF_log_loglevel=1`, `PWE_CONF_web_admin_password=…`). Hodnota je vždy **řetězec**: pole takto přepsat nejde (kromě `pwe.core_*` = názvy oddělené čárkou) a u přepínačů piš `0`/`1` — řetězec `false` je v Perlu pravdivý. Jen `pwe.development` čte engine přísně (zapíná `1`, `true`, `yes`, `on`) |
 | `PWE_CONF_dbi_<dbid>_<klic>` | přepis připojení k DB (`PWE_CONF_dbi_db1_host`, `_login`, `_password`, `_database`) a dalších klíčů databáze (`_trayconnect`, `_dbversion_session_lock`, …) |
 | `FCGI_SOCKET_PATH` | kde engine poslouchá: `:7779` (TCP, všechna rozhraní), `127.0.0.1:7779` (TCP, jen dané rozhraní) nebo cesta k unix socketu; bez ní engine obslouží jeden request a skončí (CGI/cron režim); v žádném image zapečená není ([FastCGI socket](#fastcgi-socket)) |
 | `FCGI_SOCKET_PERM` | práva unix socketu zapsaná **osmičkově** (`0660`, `660`, `0777`), výchozí `0770`; u adresy TCP se nepoužívá |
@@ -1388,6 +1500,9 @@ Proměnné hostitele (výběr image pro nástroje, compose a sestavení; podrobn
 | `PWE_TEST_IMAGE` | celý název image pro nástroje (`make test`, `compile`, `check`, `cgi`, …); výchozí `<registr>/pwe-debugger:<tag>` |
 | `PWE_IMAGE_REGISTRIES`, `PWE_IMAGE_SOURCE` | jen pro `make images`: seznam registrů pro publikaci do více najednou a adresa repozitáře do popisku `source` ([Lokální sestavení](#lokální-sestavení)) |
 | `PWE_WEBAPP`, `COMPOSE_PROFILES` | web a profil pro `docker compose` (nastavuje `make run`) |
+| `PWE_BIND_ADDR` | adresa hostitele, na kterou vývojový stack váže zveřejněné porty (web, databáze, Mailpit); výchozí `127.0.0.1`, `0.0.0.0` = všechna rozhraní ([Vývojový stack](#vývojový-stack-docker-composeyml)) |
+| `PWE_MAX_BODY` | největší tělo requestu, které nginx vývojového stacku pustí k enginu (`client_max_body_size`), výchozí `10m`; vlastní limit webu je `pwe.cgi_maxfilesize` |
+| `WEBSERVER_PUB_PORT`, `DATABASE_PUB_PORT`, `MAILPIT_PUB_PORT` | čísla zveřejněných portů vývojového stacku (výchozí `7778`, `7775`–`7777` podle profilu, `8025`) |
 | `PWE_FCGI_IMAGE` | název závislostního image služby `fcgi` bez registru a tagu; výchozí `pwe-<COMPOSE_PROFILES>`, pro profil `static` musí být `pwe-base` (`make run` ho nastavuje sám, přímé `docker compose` ne — [Vývojový stack](#vývojový-stack-docker-composeyml)) |
 | `PWE_TEST_LOCK_WAIT` | jak dlouho (sekundy, výchozí 600, `0` = vůbec) má `make test` čekat, když nad stejnou pracovní kopií už běží jiný běh testů ([18 — Testy](18-testy.md#testy-enginu)) |
 | `KUBE_CONTEXT`, `K8S_*` | nasazení do Kubernetes (`make k8s-*`, [Kubernetes](#kubernetes)) |
@@ -1449,6 +1564,55 @@ jsou **0770** — vlastník a skupina procesu enginu; jiná nastaví `FCGI_SOCKE
 > - nastav `FCGI_SOCKET_PERM=0666` — připojit se pak smí kdokoli, kdo se dostane do adresáře
 >   socketu; přístup omez právy toho adresáře;
 > - přejdi na TCP na loopbacku: `FCGI_SOCKET_PATH=127.0.0.1:7779`.
+
+### Sondy (`/healthz`)
+
+Engine od verze 3.0.0 odpovídá na adrese z `pwe.health_path` (výchozí `/healthz`; prázdná hodnota
+endpoint vypíná) krátkou textovou odpovědí bez session, bez cookie a bez volání služeb a stránek
+(metodou `GET` i `HEAD` — ta je bez těla):
+
+| Stav | Odpověď | Kdy |
+| --- | --- | --- |
+| v pořádku | `200`, tělo `ok` | proces obsluhuje requesty a projde ping **každého otevřeného** spojení poolu každé databáze — spojení 0 vždy, další až od chvíle, kdy je entity poprvé potřebovaly (web bez databáze: vždy) |
+| nedostupné | `503`, tělo `unavailable` | některé databázové spojení neodpovídá; v logu `[E]` |
+
+Rozhoduje cesta v `SCRIPT_FILENAME` (tak ji předává dodaná konfigurace nginx: `/healthz` jde do
+enginu jako každá jiná adresa), nebo cesta v `REQUEST_URI`, když je skriptem `pwe.fcgi`. Sonda tedy
+ověřuje **webserver i engine i databázi** — hodí se pro load balancer a pro kontrolu po nasazení
+(`curl -fsS http://127.0.0.1:7778/healthz`).
+
+Ve vzorových nasazeních v Kubernetes odpovídá na `/healthz` **nginx podu sám**
+(`location = /healthz { return 200 "ok\n"; }`) — je to sonda kontejneru `nginx`, k enginu se
+nedostane; kontejner `fcgi` má sondy `exec` na port 7779 (viz [Kubernetes](#kubernetes)). Kdo chce
+sondou podu ověřovat i engine a databázi, lokaci `/healthz` z konfigurace nginx vypustí. Počítej
+s tím, že sonda obsadí proces enginu stejně jako každý jiný request (jeden proces = jeden request).
+
+### HTTPS za proxy
+
+Engine pozná HTTPS **jen** z proměnné prostředí requestu `HTTPS` (`on` nebo `1`; `$USER->isHttps()`).
+Hlavičky `X-Forwarded-Proto` ani `Forwarded` nečte — může je poslat klient. Když TLS končí před
+webserverem (load balancer, Ingress, CDN), musí ji enginu nastavit webserver:
+
+```nginx
+fastcgi_param HTTPS on;                         # webserver je dostupný jen přes proxy s TLS
+# nebo podle hlavičky důvěryhodné proxy (tak to mají vzorová nasazení v Kubernetes):
+map $http_x_forwarded_proto $pwe_https { default ""; https on; }
+…
+fastcgi_param HTTPS $pwe_https if_not_empty;
+```
+
+Podle `HTTPS` engine volí:
+
+- atribut **`Secure`** session cookie — `http.cookie_secure => "auto"` (výchozí) ho přidá jen při
+  HTTPS, `1` vždy, `0` nikdy. Bez předané proměnné tedy cookie za proxy s TLS `Secure` nemá;
+  `http.cookie_samesite => "None"` si `Secure` vynutí;
+- prefix session id (`C1` při HTTPS, `C0` jinak) — po změně schématu se session založí znovu;
+- schéma absolutních adres (`$WEB->absUrl()`, `pwe.abs_url`, proměnná šablon `http_https`), když
+  `http.base_url` schéma neobsahuje. Mimo request (cron, e-maily z fronty) platí `http.base_scheme`
+  (výchozí `https`).
+
+Stejně jako adresu klienta (`REMOTE_ADDR`) smí `HTTPS` určovat jen webserver, kterému věříš; port
+FastCGI enginu proto nesmí být dostupný odjinud ([FastCGI socket](#fastcgi-socket)).
 
 ### Ukončení procesu (SIGTERM)
 
@@ -1618,8 +1782,9 @@ V repozitáři jsou dvě hotová vzorová nasazení:
 | `example-mysql` (`kubernetes/values-example-mysql.yml`) | `ghcr.io/kukam/pwe-example-mysql` (`pwe-mysql` + engine + `example-db.web`) | totéž s MySQL 8.4 |
 | `example-postgres` (`kubernetes/values-example-postgres.yml`) | `ghcr.io/kukam/pwe-example-postgres` (`pwe-postgres` + engine + `example-db.web`) | totéž s PostgreSQL 18 |
 
-Vzorová nasazení jsou **ukázka, ne veřejný provoz**: vzorový web běží ve vývojovém režimu a každý
-návštěvník je ve skupině `admin` včetně generátoru kódu `pweCreator`. Kontejner `fcgi` to při každém
+Vzorová nasazení jsou **ukázka, ne veřejný provoz**: stránky s příklady vzorového webu (formuláře,
+zakládání záznamů) jsou dostupné komukoli; nahrávat soubory smí ve vzorovém webu jen přihlášený
+uživatel (ve vývojovém režimu kdokoli). Kontejner `fcgi` to při každém
 startu připomene varováním `[entrypoint] VAROVANI: bezi vzorovy web …`
 ([Image vzorových webů](#image-vzorových-webů)).
 
@@ -1675,7 +1840,12 @@ ten starý — vzorová nasazení proto nasazuj z registru image PWE.
 **Engine v podu** poslouchá jen na `127.0.0.1:7779` (`FCGI_SOCKET_PATH`), tedy jen pro nginx téhož
 podu; kontejner `fcgi` port 7779 nedeklaruje a z jiných podů dostupný není, ani v clusteru, kde se
 `NetworkPolicy` neuplatní. Vyžaduje engine 2.2.1 nebo novější — starší skončí při startu chybou
-`Couldn't chmod(127.0.0.1:7779)` (pak ve values `":7779"`). Sondy jsou `exec` na `127.0.0.1:7779`;
+`Couldn't chmod(127.0.0.1:7779)` (pak ve values `":7779"`). Sondy kontejneru `fcgi` jsou `exec` na
+`127.0.0.1:7779`, sondy kontejneru `nginx` `httpGet` na `/healthz`, na které odpovídá nginx sám
+([Sondy](#sondy-healthz)); nginx podu pouští k enginu tělo requestu nejvýš 10 MB
+(`client_max_body_size 10m`, stejně jako `pwe.cgi_maxfilesize` vzorových webů), předává mu `HTTPS`
+podle `X-Forwarded-Proto` ([HTTPS za proxy](#https-za-proxy)) a nahrané soubory vydává stejnou lokací
+`/uploadfile/` jako vývojový stack.
 `startupProbe` kryje připojení k databázi a migrace (engine otevře socket až po nich), `preStop`
 dává ingressu čas pod vyřadit, než engine dostane `SIGTERM` a pořádaně skončí
 ([Běh procesu enginu](#běh-procesu-enginu)).
@@ -1710,18 +1880,72 @@ nebo ve stejné skupině jako engine (v `systemd` např. `User=pwe`, `Group=www-
 `systemctl stop` posílá `SIGTERM`, na který engine pořádaně skončí s kódem 0
 ([Ukončení procesu](#ukončení-procesu-sigterm)).
 
+## Proč engine v image běží jako root
+
+Závislostní image i image webu spouštějí engine jako `root` (žádná instrukce `USER`). Audit 2026-11 to
+vede jako zpevnění nízké závažnosti: proces, který smí přepsat vlastní kód, promění jakoukoli chybu
+se zápisem souboru v trvalou změnu webu. Přepnutí na neprivilegovaného uživatele bylo posouzeno
+a **zatím se neprovedlo**, protože samo o sobě rozbije stávající nasazení:
+
+- **Svazky založené dosavadními image patří rootovi.** Pojmenované volumes `uploadfile` a `sessions`
+  vývojového stacku i svazky (PVC) v Kubernetes vznikly pod uid 0; proces pod jiným uid do nich
+  nezapíše — web bez databáze by přestal ukládat session, upload by končil chybou. Kubernetes by
+  potřeboval `fsGroup`/`runAsUser` ve všech souborech hodnot a `emptyDir` přes `ramdisk`, `sessions`
+  a `log`.
+- **Vývojový stack a nástroje běží nad namountovanou pracovní kopií** (služby `fcgi` a `debugger`,
+  `make test`, `make check`, `make cgi`): `USER` v závislostním image by na Linuxu rozbil zápis do
+  `ramdisk/` a `log/` pracovní kopie. Uživatel by proto směl být nastaven jen v šabloně `Dockerfile`
+  webu, ne v `pwe-base`.
+- **Vstupní skript za běhu zapisuje do adresáře webu**: přepnutí profilu (`-e PWE_PROFILE=…`) mění
+  symlink `conf/database.conf` v adresáři, který by procesu nepatřil; fungovalo by jen nastavení ze
+  sestavení.
+- **Stránka `css` s `css.src_css => "scss"`** zapisuje přeložený styl do `static/css/` webu.
+- Změnu je potřeba ověřit sestavením všech devíti image a kouřovými kontrolami včetně běhu
+  s `--read-only`.
+
+Co lze udělat už teď: spouštět image webu s kořenovým souborovým systémem jen pro čtení
+(`docker run --read-only`, Kubernetes `readOnlyRootFilesystem`) a zapisovatelné nechat jen
+`ramdisk`, `sessions`, `uploadfile` a `log` ([Image vlastního webu](#image-vlastního-webu)) — kód
+enginu ani webu pak proces přepsat nemůže, i když běží jako root; v Kubernetes k tomu
+`allowPrivilegeEscalation: false` a zahozená oprávnění (vzorové hodnoty je mají). Přechod na
+neprivilegovaného uživatele vyžaduje: číselné uid v šabloně `Dockerfile` webu (`USER 10001`),
+`chown` čtyř pracovních adresářů při sestavení, úpravu hodnot Kubernetes (`runAsNonRoot`, `fsGroup`),
+postup pro existující svazky (jednorázový `chown`) a rozšíření kouřových kontrol.
+
 ## Produkční checklist
 
-- [ ] `pwe.development => 0` (žádný DataDump, žádná vývojová skupina `admin`)
+- [ ] `pwe.development` je 0 (žádný DataDump, žádná vývojová skupina `admin`): výchozí hodnota generátoru,
+      v image webu navíc zapečeno `PWE_CONF_pwe_development=0`; `make check` vypíše
+      `OK   pwe.development vypnuty (provozni rezim)` a žádné `WARN vyvojovy rezim v image`
+- [ ] web má vlastní `Services/UserAccount` s přihlášením — bez zkratky „`admin` pro všechny“;
+      ukázková služba enginu `UserAccount` není v `pwe.core_services`
 - [ ] unikátní `http.cookie_name`, správný `http.base_url`, `web.email_admin`, `pwe.smtp_servers`
+- [ ] `http.csrf_check => 1` a každý formulář s metodou POST vkládá `templates/csrf.html`
+      (`make check`: `OK   http.csrf_check zapnuty`, žádné `WARN … bez tokenu proti CSRF`); akce, které
+      mění data, mají `$self->{'method'}->{<akce>} = ['POST']`
+- [ ] cookie session: `http.cookie_httponly => 1`, `cookie_samesite => "Lax"`, `cookie_secure => "auto"`
+      a webserver předává enginu `HTTPS` ([HTTPS za proxy](#https-za-proxy)) — v odpovědi je
+      `Set-Cookie: …; Secure; HttpOnly; SameSite=Lax`
+- [ ] `pwe.strict_validation => 1` a `pwe.utf8_check => 1` (hodnoty generátoru); `http.allowed_methods`
+      jen metody, které web používá
+- [ ] SMTP s přihlášením jen přes TLS (`auth_require_tls => 1`, `ssl_verify => 1`); `log.sql_values => 0`
+- [ ] load balancer nebo monitoring sleduje `/healthz` ([Sondy](#sondy-healthz))
 - [ ] hesla přes `PWE_CONF_*` (DB, admin, SMTP: `PWE_CONF_smtp_primary_authpw`), ne v `conf/*`; e-mail ověřit `make smtp-test`
 - [ ] soukromé klíče (platební brána, klientské certifikáty) kontejner dostává mountem nebo secretem
       a cestu přes `PWE_CONF_*` — do image webu se nezapékají
       ([Image vlastního webu](#image-vlastního-webu))
 - [ ] `log.loglevel => 1`, `logout => "STDERR"` (sbírá Docker/k8s) nebo soubor s rotací
-- [ ] ukázkové stránky enginu (`formExamples`, `ajaxExamples`, `responsive`) mimo `core_pages`;
-      `pweCreator` jen pro skupinu `admin` (nebo také odebrat)
+- [ ] ukázkové stránky enginu (`formExamples`, `ajaxExamples`, `responsive`) mimo `core_pages`
 - [ ] statiku servíruje webserver (`assets/`, `static/`), zdroje webu nejsou dostupné přes HTTP
+      (pod Apachem `.htaccess` z aktuálního generátoru — seznam povolených cest)
+- [ ] nahrávání souborů: vypnuté (`pwe.cgi_disableupload => 1`), pokud ho web nepoužívá; jinak
+      `saveUploadFile` s omezením typu, velikosti a počtu a webserver posílá `/uploadfile/` jako přílohu
+      s `nosniff` (jen obrázky a PDF jako obsah)
+- [ ] limit těla requestu: `pwe.cgi_maxfilesize` nejmenší, jaký web potřebuje, a stejná hodnota ve
+      webserveru (`client_max_body_size`, Ingress `proxy-body-size`)
+- [ ] webserver: `server_name` a výchozí server, který cizí `Host` odmítne; port FastCGI enginu není
+      dostupný odjinud než z webserveru
+- [ ] repozitář webu má `.gitignore` (dočasná data, `conf/local.env`, soukromé klíče)
 - [ ] image webu sestavený z aktuální šablony `Dockerfile` ([Image vlastního webu](#image-vlastního-webu);
       `make check` bez varování o staré šabloně): z kořene repozitáře enginu, z čistého checkoutu verze
       enginu, se kterou byl web ověřen, nad závislostním image připnutým na verzi
@@ -1729,8 +1953,9 @@ nebo ve stejné skupině jako engine (v `systemd` např. `User=pwe`, `Group=www-
       potřebuje přesně jeden základ, připne digest, [Registr a tagy](#registr-a-tagy)); image webu má
       vlastní neměnný tag (nebo se nasazuje podle digestu jako u `make k8s-deploy`); web nemá
       vlastní `entrypoint.sh` a popisky `version`/`source`/`licenses` v `Dockerfile` jsou doplněné
-- [ ] v provozu neběží image vzorového webu `pwe-example-*` (ukázka: každý návštěvník je ve skupině
-      `admin`) — v logu není varování `[entrypoint] VAROVANI: bezi vzorovy web …`
+- [ ] v provozu neběží image vzorového webu `pwe-example-*` (ukázka: stránky s příklady jsou
+      dostupné komukoli) — v logu není varování
+      `[entrypoint] VAROVANI: bezi vzorovy web …`
 - [ ] `FCGI_SOCKET_PATH`: za webserverem na stejném stroji nebo ve stejném podu jen loopback
       (`127.0.0.1:7779`), u unix socketu práva odpovídají uživateli webserveru
       ([FastCGI socket](#fastcgi-socket)); `fastcgi_keep_conn` vypnuté
@@ -1745,7 +1970,8 @@ nebo ve stejné skupině jako engine (v `systemd` např. `User=pwe`, `Group=www-
 - [ ] migrace `dbversion` prošly (log při startu), záloha DB před nasazením nové verze; za poolerem
       v režimu transaction pooling je vypnutý zámek spojení
       ([Migrace schématu při startu](#migrace-schématu-při-startu))
-- [ ] HTTPS před nginx (cookie dostane prefix `C1`; po změně schématu se session založí znovu)
+- [ ] HTTPS před nginx a `fastcgi_param HTTPS on` (cookie dostane `Secure` a session id prefix `C1`;
+      po změně schématu se session založí znovu)
 - [ ] `make check WEB=<web>` bez `FAIL`, průchod stránek bez `[E]` v logu
 
 ## Aktualizace enginu
@@ -1760,6 +1986,29 @@ nebo ve stejné skupině jako engine (v `systemd` např. `User=pwe`, `Group=www-
    v `PWE/`, `make check` upozorní, že ji `Dockerfile` webu nekopíruje; pak ho vygeneruj znovu.
 
 Web má vlastní git; verzi enginu, se kterou byl ověřen, drží v `pwe.require_core`.
+
+### Přechod na verzi 3.0.0
+
+Verze 3.0.0 je bezpečnostní vydání a **mění výchozí chování** — web psaný pro 2.x projdi podle
+oddílu „Změny chování — co zkontrolovat při přechodu z 2.x“ v
+[`PWE/CHANGELOG.md`](../PWE/CHANGELOG.md). Co se týká nasazení:
+
+| Oblast | Co se změnilo | Co udělat |
+| --- | --- | --- |
+| nové klíče konfigurace | `PWE_CONF_*` přepíše jen klíč, který v `conf/web.conf` je; starší web nové klíče nemá | doplň je do `conf/web.conf` podle [03 — Struktura webu](03-struktura-webu.md#confwebconf) (vzor: `conf/web.conf` nového webu z `make new`) |
+| CSRF | výchozí hodnota enginu je `http.csrf_check => 0`, generátor zapisuje 1 | zapni ho, až mají formuláře `templates/csrf.html` ([11 — CSRF](11-uzivatele-a-prava.md#csrf)); `make check` na vypnutou ochranu upozorní |
+| session cookie | atributy `HttpOnly`, `SameSite=Lax`, `Secure` podle `HTTPS`; bez `http.cookie_domain` platí jen pro aktuální host (dřív `domain` = host z hlavičky `Host`) | webserver musí předávat `HTTPS` ([HTTPS za proxy](#https-za-proxy)); web na více subdoménách nastaví `http.cookie_domain` (hodnota `"host"` = původní chování) |
+| spojení poolu | při startu se otevírá jen spojení 0, dalších nejvýš `db_pool` až při použití; proces drží tolik spojení, kolik entit současně potřeboval | nic; limit spojení serveru počítej dál jako procesy × (`db_pool` + 1). Všechna spojení při startu: `db_pool_lazy => 0` v `conf/<profil>.conf` |
+| log validace | chyby vstupu návštěvníka (`Invalid rule`, `Not-defined input parameter`, `Invalid input parameter`) mají úroveň `[W]` místo `[E]` | uprav hlídání logu, které je počítalo jako `[E]`; dřívější úroveň vrací `log.validation_level => "error"` |
+| resource bundle | soubory `rb*.tmpl` jen se statickými texty se vyhodnotí jednou za proces | nic; web s vlastní kopií `templates/resource_bundle.tmpl` cache nepoužívá, dokud šablonu neupraví podle enginu. Vypnutí: `pwe.rb_cache => 0` |
+| nepotvrzený zápis | zápis do databáze bez `commit` se na konci requestu zahodí (`[E] … Uncommitted write rolled back …`) | po nasazení zkontroluj log; do akcí doplň `$DBI->commit` ([09](09-databaze-a-entity.md#transakce-a-pool-spojení)) |
+| `Services::DBTable` | služba si nic neukládá: entita `Entities::DBTable` z enginu zmizela, tabulka `dbtable` se nepoužívá, klíče `http.dbtable_cleanup_every` a `http.dbtable_expire_days` zanikly. Dotaz platí vždy ten, který stránka právě předala; stranu, řazení a počet řádků nese adresa requestu. Id tabulky (`tableid`) je její název, ne číslo z databáze | do `conf/<profil>.dbversion` přidej nový poslední krok `DROP TABLE IF EXISTS dbtable;` — nasaď ho, až nad databází neběží žádný proces se starší verzí enginu (ten tabulku ještě potřebuje); z `conf/web.conf` odstraň oba úklidové klíče a `DBTable` z `core_entities` (engine s položkou běží dál — seznam jen povoluje, co se smí načíst); pravidla pro `tableid` změň z čísla na název tabulky (`qr/\Atasks-list\z/`); filtr stránky předávej volbou `appendurl` a čti ho z requestu při každém volání; vykresluje-li tabulku i akce formuláře, uveď volby `page` a `func` výslovně (cíl odkazů se už neukládá při prvním zobrazení); vlastní odkazy a šablony stránkování sestav z `table.pagestate` / `table.orderstate` ([09](09-databaze-a-entity.md#stránkované-tabulky-servicesdbtable)) |
+| zápis přes DAO a entity | řetězec `'NULL'`, `'NOW()'`, `'CURRENT_TIMESTAMP'` předaný setteru je hodnota, ne klíčové slovo SQL (dřív se jako klíčové slovo zapsal v každém sloupci — i když ho do formuláře napsal návštěvník); `'NULL'` do číselného sloupce setter odmítne | klíčové slovo z kódu předávej odkazem na skalár: `$E->deleted_at(\'NULL')`, `$E->started(\'NOW()')`. Ve sloupcích typu datum a čas platí řetězec `'NOW()'` / `'CURRENT_TIMESTAMP'` dál; `undef` a `''` znamenají `NULL` (nebo výchozí hodnotu sloupce) jako dřív ([09](09-databaze-a-entity.md#čtení-a-zápis)) |
+| metody HTTP | neznámá metoda = 405, `HEAD` bez těla, `OPTIONS` = 204 | web s REST API doplní metody do `http.allowed_methods` a `$self->{'method'}` |
+| sonda | `/healthz` (`pwe.health_path`) | případně přesměruj sondy load balanceru ([Sondy](#sondy-healthz)) |
+| šablony hlaviček | `PWE/templates/HttpHeader*.tmpl` zrušeny, hlavičky sestavuje engine | vlastní `templates/HttpHeader<Typ>.tmpl` webu platí dál (určuje stav, typ obsahu a cache); session cookie s novými atributy a bezpečnostní hlavičky k ní engine doplní sám, řádek `Set-Cookie` session ze šablony nahradí |
+| image | `pwe-base` už neobsahuje Moose (`libmoose-perl`) | web, který Moose používá, si ho přidá ve svém `Dockerfile` ([Přidání knihovny](#přidání-knihovny)) |
+| `pwe.require_core` | generátor zapisuje `">=3.0"` | web, který používá API verze 3.0.0 (`$WEB->redirect`, atribut `method`, …), nastaví totéž |
 
 ### Přechod na verzi 2.2.1
 

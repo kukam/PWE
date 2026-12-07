@@ -57,8 +57,11 @@ COPY --link webapps/example-db.web /PWE/webapps/example-db.web
 # Za behu ho lze prepsat (-e PWE_PROFILE=...) jen na profil, jehoz ovladac zakladni image obsahuje:
 # pwe-mariadb a pwe-mysql umi mariadb i mysql (engine pro oba pouziva DBD::mysql), pwe-postgres jen
 # postgres, pwe-base zadnou databazi. Entrypoint pak conf/database.conf presmeruje na novy profil.
+# PWE_CONF_pwe_development=0: image je vzdy v provoznim rezimu, at ma conf/web.conf jakoukoli hodnotu
+# (vyvojovy rezim dava skupinu admin vsem navstevnikum a vypisuje data sablon - do provozu nepatri).
 ENV PWE_CONF_pwe_home=/PWE/webapps/example-db.web \
-    PWE_PROFILE=${PWE_PROFILE}
+    PWE_PROFILE=${PWE_PROFILE} \
+    PWE_CONF_pwe_development=0
 
 # Popisky image webu. Jinak by se zdedily popisky zakladniho image (nazev, popis, repozitar a licence
 # zavislostniho image PWE), ktere o image webu neplati. version, source a licenses jsou proto prazdne - dopln

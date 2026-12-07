@@ -19,9 +19,21 @@ Libs::MyDBI - databazova vrstva: pool spojeni, drivery (MySQL/MariaDB, PostgreSQ
     a dbversion_legacy_lock_wait (po kolika sekundach beze zmeny se prevezme kladny cizi zamek,
     vychozi 300, 0 = nikdy).
 
+    Pool spojeni: pri startu se otevira jen sdilene spojeni 0; dalsi spojeni (nejvyse db_pool)
+    vznikaji az ve chvili, kdy je DAO objekty potrebuji, a zustavaji otevrena do konce procesu.
+    conf dbi.<dbid>.db_pool_lazy => 0 je vsechna otevre uz pri startu.
+
+    Hranice requestu: endRequest() vola pwe.fcgi na konci kazdeho requestu (i po chybe). Na vsech
+    spojenich poolu ukonci rozpracovanou transakci rollbackem a smaze chybu posledni operace,
+    takze nepotvrzeny zapis ani zrusena transakce (PostgreSQL) nepretece do dalsiho requestu.
+
+    Logovani SQL: bind hodnoty se vypisuji jen do zaznamu urovne debug (zkracene); do zaznamu
+    error/info jde jen jejich pocet. conf log.sql_values => 1 je (zkracene) vypisuje i tam.
+
 =cut
 
 use strict;
+use Scalar::Util ();
 use Libs::MyDBI::DAO;
 
 my ($CONF, $LOG, $VALIDATE);
@@ -49,6 +61,10 @@ our $DBVERSION_LOG_INTERVAL = 30;
 our $DBVERSION_MAX_TRIES    = 20;
 our $DBVERSION_LEGACY_WAIT  = 300;
 our $DBVERSION_CLOCK        = undef;
+
+# Pool spojeni: po neuspesnem otevreni dalsiho spojeni (openPoolConnection) se dalsi pokus dela
+# nejdrive za tolik sekund. Promenna paketu kvuli testum.
+our $POOL_RETRY = 10;
 
 # 1/0 = monotonni hodiny procesu (CLOCK_MONOTONIC) jsou/nejsou k dispozici; zjisti dbversionNow.
 my $DBVERSION_MONOTONIC = undef;
@@ -83,12 +99,19 @@ sub stopRequested {
 
 =head2 B<[Public] new($conf,$log,$validate)>
 
-    Konstruktor databazove vrstvy. Pro kazde dbid v sekci 'dbi' (conf/database.conf) vytvori
-    db_pool+1 spojeni (pool 0 je sdileny/zamceny pro primo volane select/insert/..., ostatni
-    si pujcuji DAO objekty), pri neuspechu to zkousi trayconnect-krat a pak die. Pote spusti
+    Konstruktor databazove vrstvy. Pro kazde dbid v sekci 'dbi' (conf/database.conf) otevre
+    sdilene spojeni pool 0 (zamcene pro primo volane select/insert/...), pri neuspechu to zkousi
+    trayconnect-krat a pak die. Dalsich db_pool spojeni (pujcuji si je DAO objekty) se otevira
+    az pri prvnim pouziti (viz openPoolConnection) - proces, ktery je nepotrebuje, je vubec
+    neotevre. Klic db_pool_lazy => 0 v conf 'dbi' vraci chovani pred verzi 3.0.0: vsech
+    db_pool+1 spojeni se otevre uz pri startu (se stejnym opakovanim pokusu). Pote spusti
     migrace (checkDbversion, pokud existuje dbversion_file) a nacte DAO mapu struktury tabulek
     (z daomap_file, jinak z information_schema pres getDaoMetaData). Bez sekce 'dbi' bezi
     engine bez databaze (static weby).
+
+    Soubor daomap_file je Perl vracejici hash mapy; kdyz existuje a hash nevraci (chyba syntaxe,
+    jiny obsah), konstruktor konci pres die "DAO map: <soubor>: <duvod>". Nastaveny, ale
+    neexistujici dbversion_file se zaloguje jako error (migrace se nespusti).
 
     Pred kazdym pokusem o pripojeni (i opakovanym) kontroluje stopRequested(): po zadosti
     o ukonceni (SIGTERM behem startu) dalsi spojeni neotevira, mezi pokusy neceka a konci pres
@@ -104,12 +127,19 @@ sub new {
     $VALIDATE = $validate;
 
     my $self = {
-        'DBC'      => {},    # DBC OBJECTS
-        'maps'     => {},    # MAPS OF DB STRUCTURE
-        'dbdriver' => {},    # DBDRIVERS
+        'DBC'        => {},    # DBC OBJECTS
+        'maps'       => {},    # MAPS OF DB STRUCTURE
+        'dbdriver'   => {},    # DBDRIVERS
+        'shared_dao' => [],    # slabe odkazy na sdilene DAO objekty (pool 0), ktere cisti endRequest()
+        'pool_max'   => {},    # dbid => nejvyssi index spojeni v poolu (db_pool)
+        'pool_retry' => {},    # dbid => cas, pred kterym se po neuspechu dalsi spojeni poolu neotevira
+        'dbconf'     => {},    # dbid => konfigurace spojeni (pro spojeni otevirana az pri pouziti)
     };
 
     bless $self, $class;
+
+    # Bind hodnoty SQL v zaznamech error/info (vychozi 0 = jen pocet hodnot; viz Libs::MyDBI::DAO::bindLog).
+    $Libs::MyDBI::DAO::LOG_SQL_VALUES = ($CONF->getValue("log", "sql_values", 0) ? 1 : 0);
 
     my $tray_connet = 1;
 
@@ -121,8 +151,17 @@ sub new {
 
         $self->{'dbdriver'}->{$dbid} = $dbconf->{'dbdriver'};
 
+        # Velikost poolu: indexy 0..db_pool. Pri startu se otevira jen sdilene spojeni 0, ostatni az
+        # pri pouziti (createDAO); db_pool_lazy => 0 otevre vsechna hned.
+        my $pool_max  = ((defined($dbconf->{'db_pool'}) and $dbconf->{'db_pool'} =~ /^\d+$/) ? $dbconf->{'db_pool'} : 1);
+        my $pool_lazy = ((exists($dbconf->{'db_pool_lazy'}) and defined($dbconf->{'db_pool_lazy'})) ? ($dbconf->{'db_pool_lazy'} ? 1 : 0) : 1);
+        my $pool_open = ($pool_lazy ? 0 : $pool_max);
+
+        $self->{'pool_max'}->{$dbid} = $pool_max;
+        $self->{'dbconf'}->{$dbid}   = $dbconf;
+
         # IS CONNECT OK?
-        for (my $dbidpool = 0; $dbidpool <= (($dbconf->{'db_pool'} =~ /^\d+$/) ? $dbconf->{'db_pool'} : 1); $dbidpool++) {
+        for (my $dbidpool = 0; $dbidpool <= $pool_open; $dbidpool++) {
 
             # Zadost o ukonceni behem startu (SIGTERM): dalsi spojeni uz neotevirame.
             die $STOP_MESSAGE if (stopRequested());
@@ -136,10 +175,10 @@ sub new {
                 die "Unable connect to $dbid, poolid $dbidpool bye...\n";
             } else {
 
-                # Tray connect
+                # Tray connect (cas pokusu se meri pod klicem TOHOTO poolu - proto pred snizenim citace)
                 $tray_connet++;
-                $dbidpool--;
                 my $delay = $LOG->delay("tray_connect_to_db_" . $dbid . "_" . $dbidpool, "Tray connect to db $dbid dbidpool $dbidpool");
+                $dbidpool--;
 
                 # Po zadosti o ukonceni uz necekame - smycka skonci hned na svem zacatku.
                 sleep(1) if ($delay < 1 and !stopRequested());
@@ -149,14 +188,29 @@ sub new {
 
         if ((defined($dbconf->{'dbversion_file'})) and (-f $dbconf->{'homepath'} . "/" . $dbconf->{'dbversion_file'})) {
             $self->checkDbversion($dbid, $dbconf);
+        } elsif (defined($dbconf->{'dbversion_file'}) and length($dbconf->{'dbversion_file'})) {
+
+            # Nastaveny, ale chybejici soubor migraci (preklep, soubor neni v image): bez hlasky by
+            # engine nastartoval nad starym schematem a jedinym priznakem by byly chyby entit.
+            $LOG->error("Dbversion: $dbconf->{'homepath'}/$dbconf->{'dbversion_file'}: soubor migraci neexistuje, migrace dbid:$dbid se nespousti");
         }
 
         # GET Maps structure
         if ($dbconf->{'dao'}) {
-            my $map         = {};
             my $daomap_file = $dbconf->{'homepath'} . $dbconf->{'daomap_file'};
             if (-f $daomap_file) {
-                $self->{'maps'}->{$dbid} = do($daomap_file);
+
+                # Soubor mapy je Perl vracejici hash (stejne jako soubor migraci). Poskozeny soubor
+                # konci chybou se jmenem souboru - drive engine nastartoval s prazdnou mapou a az
+                # entity hlasily "Unknown DAO MAP".
+                my $map = do($daomap_file);
+                unless (ref($map) eq "HASH") {
+                    my $why = ($@ || (defined($map) ? "" : $!) || "soubor nevraci hash");
+                    $why = "soubor nevraci hash" if (defined($map) and !$@);
+                    $why =~ s/\s+$//;
+                    die "DAO map: $daomap_file: $why\n";
+                }
+                $self->{'maps'}->{$dbid} = $map;
             } else {
                 $self->{'maps'}->{$dbid} = $self->getDaoMetaData($dbid);
             }
@@ -173,7 +227,8 @@ sub new {
     ulozi ho do poolu jako $self->DBC->{$dbid}->{$dbidpool} a zavola jeho connect($dbconf).
     Vraci navratovou hodnotu connect (1 = pripojeno, 0 = chyba) a vysledek zaloguje (debug/error);
     k neuspechu pripise chybu DBI z getError() driveru ("... connect_status:0 error:<kod> <text>").
-    Vola se z konstruktoru pro kazdy index poolu 0..db_pool; opakovani neuspesnych pokusu resi konstruktor.
+    Vola se z konstruktoru (spojeni 0, s db_pool_lazy => 0 vsechna 0..db_pool; opakovani neuspesnych
+    pokusu resi konstruktor) a z openPoolConnection (spojeni otevirana az pri pouziti).
 
 =cut
 
@@ -925,6 +980,116 @@ sub dbversionPending {
     return 0;
 }
 
+=head2 B<[Private] pool0($dbid)>
+
+    Vraci objekt driveru sdileneho spojeni pool 0 databaze $dbid. Nezname dbid konci pres
+    die "Unknown dbid:<dbid>" (a nezaklada v poolu prazdny zaznam - drive se tak nezname dbid
+    dostalo do getDbidList() a volani skoncilo nic nerikajici chybou "Can't call method ... on
+    an undefined value").
+
+=cut
+
+sub pool0 {
+    my ($self, $dbid) = @_;
+
+    unless (defined($dbid) and exists($self->{'DBC'}->{$dbid}) and (ref($self->{'DBC'}->{$dbid}) eq "HASH") and $self->{'DBC'}->{$dbid}->{'0'}) {
+        die "Unknown dbid:" . (defined($dbid) ? $dbid : "") . "\n";
+    }
+
+    return $self->{'DBC'}->{$dbid}->{'0'};
+}
+
+=head2 B<[Public] sessionLock($dbid,$name,$wait)>
+
+    Vezme pojmenovany zamek databazoveho spojeni (pool 0 databaze $dbid; MySQL/MariaDB GET_LOCK,
+    PostgreSQL pg_advisory_lock) a ceka na nej nejvys $wait sekund (vychozi 0 = necekat).
+    Zamek neni vazany na transakci: commit, rollback ani konec requestu ho neuvolni, uvolnuje ho
+    sessionUnlock(), odpojeni spojeni nebo konec procesu. Hodi se pro ulohy, ktere nesmi bezet
+    soubezne ve vice procesech (odesilani fronty e-mailu, cron).
+    Vraci 1 (zamek drzime), 0 (drzi ho jiny proces), nebo undef (ovladac zamek neumi, nebo dotaz
+    skoncil chybou - viz error($dbid)). Nezname $dbid konci pres die "Unknown dbid:<dbid>".
+
+=cut
+
+sub sessionLock {
+    my ($self, $dbid, $name, $wait) = @_;
+
+    my $DBC = $self->pool0($dbid);
+    return undef unless ($DBC->can('sessionLock') and $DBC->can('sessionUnlock'));
+
+    return $DBC->sessionLock($name, ((defined($wait) and ($wait =~ /\A\d+\z/)) ? int($wait) : 0));
+}
+
+=head2 B<[Public] sessionUnlock($dbid,$name)>
+
+    Uvolni zamek ziskany pres sessionLock($dbid,$name). Vraci 1 (uvolneno), 0 (zamek jsme
+    nedrzeli), nebo undef (ovladac zamek neumi, nebo dotaz skoncil chybou). Nezname $dbid konci
+    pres die "Unknown dbid:<dbid>".
+
+=cut
+
+sub sessionUnlock {
+    my ($self, $dbid, $name) = @_;
+
+    my $DBC = $self->pool0($dbid);
+    return undef unless ($DBC->can('sessionLock') and $DBC->can('sessionUnlock'));
+
+    return $DBC->sessionUnlock($name);
+}
+
+=head2 B<[Private] logStatement($dbid,$verb,$level,$sql,$value)>
+
+    Zaloguje SQL prikaz provedeny nad poolem 0: bez chyby jeden zaznam urovne $level ('debug'
+    nebo 'info'), pri chybe dva zaznamy urovne error (prikaz a getErrorMsg). Bind hodnoty jdou
+    jen do zaznamu urovne debug (zkracene, viz Libs::MyDBI::DAO::bindLog), do zaznamu error/info
+    jen jejich pocet - pokud je nezapina conf log.sql_values. Text se sestavuje jen tehdy, kdyz
+    se opravdu zapise. Chyba, ktera znamena ztracene spojeni (viz connectionLost), zrusi cas
+    posledniho pingu, takze dalsi request spojeni hned overi a obnovi. Vraci 1 pri chybe, jinak 0.
+
+=cut
+
+sub logStatement {
+    my ($self, $dbid, $verb, $level, $sql, $value) = @_;
+
+    if ($self->error($dbid)) {
+        (my $text = $sql) =~ s/\n/ /g;
+        $LOG->error("$verb $text" . (defined($value) ? ",[" . Libs::MyDBI::DAO::bindLog($value, "error") . "]" : ""));
+        $LOG->error($self->getErrorMsg($dbid));
+        $self->{'last_ping'} = undef if ($self->connectionLost($dbid));
+        return 1;
+    }
+
+    if ($LOG->getLogLevel() >= (($level eq "info") ? 3 : 4)) {
+        (my $text = $sql) =~ s/\n/ /g;
+        $text = "$verb $text" . (defined($value) ? ",[" . Libs::MyDBI::DAO::bindLog($value, $level) . "]" : "");
+        (($level eq "info") ? $LOG->info($text) : $LOG->debug($text));
+    }
+
+    return 0;
+}
+
+=head2 B<[Private] connectionLost($dbid)>
+
+    Vraci 1, pokud posledni chyba na spojeni pool 0 databaze $dbid znamena ztracene spojeni:
+    MySQL/MariaDB kody 2002, 2003, 2006, 2013 a 2055, PostgreSQL SQLSTATE tridy 08 a 57P01-57P03
+    (server se vypina/restartuje). Jinak 0.
+
+=cut
+
+sub connectionLost {
+    my ($self, $dbid) = @_;
+
+    my $error = $self->getError($dbid);
+    return 0 unless (ref($error) eq "HASH");
+
+    my $err   = (defined($error->{'err'})   ? $error->{'err'}   : "");
+    my $state = (defined($error->{'state'}) ? $error->{'state'} : "");
+
+    return 1 if ($err =~ /^(?:2002|2003|2006|2013|2055)$/);
+    return 1 if ($state =~ /^(?:08...|57P0[123])$/);
+    return 0;
+}
+
 =head2 B<[Public] select($dbid,$select,$value)>
 
     Provede SELECT nad spojenim pool 0 databaze $dbid. $select je dotaz BEZ uvodniho slova SELECT
@@ -932,6 +1097,7 @@ sub dbversionPending {
     Pred dotaz vlozi SQL komentar /* DB:$dbid soubor line N */ s mistem volani. Vraci DBI statement
     handle, ze ktereho si volajici data vybere (fetchrow_array/fetchrow_hashref) a zavola finish.
     Uspech loguje na debug, chybu na error vcetne getErrorMsg; chybu lze overit pres error($dbid).
+    Nezname $dbid konci pres die "Unknown dbid:<dbid>".
 
         my $SQL = $DBI->select("db1", "uid, fullname FROM users WHERE uid = ?", [$uid]);
         my ($id, $name) = $SQL->fetchrow_array();
@@ -941,14 +1107,11 @@ sub dbversionPending {
 
 sub select {
     my ($self, $dbid, $select, $value) = @_;
-    my $line = sprintf("%s line %d", (caller)[1, 2]);
-    $select = "/* DB:$dbid $line */ " . $select if ($LOG->getLogLevel() >= 3);    # komentar jen pri info/debug (cache dotazu)
+    my $DBC = $self->pool0($dbid);
+    $select = "/* DB:$dbid " . sprintf("%s line %d", (caller)[1, 2]) . " */ " . $select if ($LOG->getLogLevel() >= 3);    # komentar jen pri info/debug (cache dotazu)
     $LOG->delay("selectdb");
-    my $SQL = $self->DBC->{$dbid}->{'0'}->select($select, $value);
-    $select =~ s/\n/ /g;
-    $LOG->debug("SELECT $select,[" . join(',', @{$value}) . "]") if (!$self->error($dbid));
-    $LOG->error("SELECT $select,[" . join(',', @{$value}) . "]") if ($self->error($dbid));
-    $LOG->error($self->getErrorMsg($dbid)) if ($self->error($dbid));
+    my $SQL = $DBC->select($select, $value);
+    $self->logStatement($dbid, "SELECT", "debug", $select, $value);
     $LOG->delay("selectdb", "SELECT $select");
     return $SQL;
 }
@@ -957,23 +1120,21 @@ sub select {
 
     Provede INSERT nad zapisovym spojenim pool 0 databaze $dbid. $insert je cast prikazu za slovem
     INSERT (napr. "INTO users (fullname) VALUES (?)"), $value je reference na pole bind hodnot.
-    Pred prikaz vlozi SQL komentar s mistem volani. Nic nevraci; chybu overte pres error($dbid),
-    nove id ziskejte pres getLastInsertID($dbid,$table) jeste PRED commit($dbid).
-    Uspech loguje na info, chybu na error.
+    Pred prikaz vlozi SQL komentar s mistem volani. Vraci pocet vlozenych radku tak, jak ho vrati
+    driver (DBI execute; undef pri chybe) - chybu overte pres error($dbid). Nove id ziskejte pres
+    getLastInsertID($dbid,$table) jeste PRED commit($dbid). Uspech loguje na info, chybu na error.
 
 =cut
 
 sub insert {
     my ($self, $dbid, $insert, $value) = @_;
-    my $line = sprintf("%s line %d", (caller)[1, 2]);
-    $insert = " /* DB:$dbid $line */ " . $insert if ($LOG->getLogLevel() >= 3);    # komentar jen pri info/debug (cache dotazu)
+    my $DBC = $self->pool0($dbid);
+    $insert = " /* DB:$dbid " . sprintf("%s line %d", (caller)[1, 2]) . " */ " . $insert if ($LOG->getLogLevel() >= 3);    # komentar jen pri info/debug (cache dotazu)
     $LOG->delay("insertdb");
-    $self->DBC->{$dbid}->{'0'}->insert($insert, $value);
-    $insert =~ s/\n/ /g;
-    $LOG->info("INSERT $insert,[" . join(',', @{$value}) . "]") if (!$self->error($dbid));
-    $LOG->error("INSERT $insert,[" . join(',', @{$value}) . "]") if ($self->error($dbid));
-    $LOG->error($self->getErrorMsg($dbid)) if ($self->error($dbid));
+    my $count = $DBC->insert($insert, $value);
+    $self->logStatement($dbid, "INSERT", "info", $insert, $value);
     $LOG->delay("insertdb", "INSERT $insert");
+    return $count;
 }
 
 =head2 B<[Public] update($dbid,$update,$value)>
@@ -987,14 +1148,11 @@ sub insert {
 
 sub update {
     my ($self, $dbid, $update, $value) = @_;
-    my $line = sprintf("%s line %d", (caller)[1, 2]);
-    $update = " /* DB:$dbid $line */ " . $update if ($LOG->getLogLevel() >= 3);    # komentar jen pri info/debug (cache dotazu)
+    my $DBC = $self->pool0($dbid);
+    $update = " /* DB:$dbid " . sprintf("%s line %d", (caller)[1, 2]) . " */ " . $update if ($LOG->getLogLevel() >= 3);    # komentar jen pri info/debug (cache dotazu)
     $LOG->delay("updatedb");
-    my $count = $self->DBC->{$dbid}->{'0'}->update($update, $value);
-    $update =~ s/\n/ /g;
-    $LOG->info("UPDATE $update,[" . join(',', @{$value}) . "]") if (!$self->error($dbid));
-    $LOG->error("UPDATE $update,[" . join(',', @{$value}) . "]") if ($self->error($dbid));
-    $LOG->error($self->getErrorMsg($dbid)) if ($self->error($dbid));
+    my $count = $DBC->update($update, $value);
+    $self->logStatement($dbid, "UPDATE", "info", $update, $value);
     $LOG->delay("updatedb", "UPDATE $update");
     return $count;
 }
@@ -1003,29 +1161,29 @@ sub update {
 
     Provede DELETE nad zapisovym spojenim pool 0 databaze $dbid. $remove je cast prikazu za slovem
     DELETE (napr. "FROM users WHERE uid = ?"), $value je reference na pole bind hodnot. Pred prikaz
-    vlozi SQL komentar s mistem volani. Nic nevraci; chybu overte pres error($dbid), zmenu potvrdte
+    vlozi SQL komentar s mistem volani. Vraci pocet smazanych radku tak, jak ho vrati driver
+    (DBI execute: "0E0" pri nule, undef pri chybe); chybu overte pres error($dbid), zmenu potvrdte
     pres commit($dbid).
 
 =cut
 
 sub delete {
     my ($self, $dbid, $remove, $value) = @_;
-    my $line = sprintf("%s line %d", (caller)[1, 2]);
-    $remove = "/* DB:$dbid $line */ " . $remove if ($LOG->getLogLevel() >= 3);    # komentar jen pri info/debug (cache dotazu)
+    my $DBC = $self->pool0($dbid);
+    $remove = "/* DB:$dbid " . sprintf("%s line %d", (caller)[1, 2]) . " */ " . $remove if ($LOG->getLogLevel() >= 3);    # komentar jen pri info/debug (cache dotazu)
     $LOG->delay("deletedb");
-    $self->DBC->{$dbid}->{'0'}->delete($remove, $value);
-    $remove =~ s/\n/ /g;
-    $LOG->info("DELETE $remove,[" . join(',', @{$value}) . "]") if (!$self->error($dbid));
-    $LOG->error("DELETE $remove,[" . join(',', @{$value}) . "]") if ($self->error($dbid));
-    $LOG->error($self->getErrorMsg($dbid)) if ($self->error($dbid));
+    my $count = $DBC->delete($remove, $value);
+    $self->logStatement($dbid, "DELETE", "info", $remove, $value);
     $LOG->delay("deletedb", "DELETE $remove");
+    return $count;
 }
 
 =head2 B<[Public] command($dbid,$command)>
 
     Provede libovolny cely SQL prikaz (DDL, SET, ...) pres DBI do() nad zapisovym spojenim pool 0
     databaze $dbid. Na rozdil od select/insert/update/delete se $command predava cely vcetne
-    klicoveho slova a bez bind hodnot. Nic nevraci; chybu overte pres error($dbid).
+    klicoveho slova a bez bind hodnot. Vraci navratovou hodnotu driveru (DBI do: pocet ovlivnenych
+    radku, "0E0" pri nule, undef pri chybe); chybu overte pres error($dbid).
     Pouziva checkDbversion pro migrace.
 
         $DBI->command("db1", "CREATE TABLE dbversion (dbversion int, lockid int)");
@@ -1034,16 +1192,77 @@ sub delete {
 
 sub command {
     my ($self, $dbid, $command) = @_;
-
-    my $line = sprintf("%s line %d", (caller)[1, 2]);
-    $command = "/* DB:$dbid $line */ " . $command if ($LOG->getLogLevel() >= 3);    # komentar jen pri info/debug (cache dotazu)
+    my $DBC = $self->pool0($dbid);
+    $command = "/* DB:$dbid " . sprintf("%s line %d", (caller)[1, 2]) . " */ " . $command if ($LOG->getLogLevel() >= 3);    # komentar jen pri info/debug (cache dotazu)
     $LOG->delay("commanddb");
-    $self->DBC->{$dbid}->{'0'}->command($command);
-    $LOG->debug("COMMAND $command")        if (!$self->error($dbid));
-    $LOG->error("COMMAND $command")        if ($self->error($dbid));
-    $LOG->error($self->getErrorMsg($dbid)) if ($self->error($dbid));
+    my $result = $DBC->command($command);
+    if ($self->error($dbid)) {
+        $LOG->error("COMMAND $command");
+        $LOG->error($self->getErrorMsg($dbid));
+    } else {
+        $LOG->debug("COMMAND $command");
+    }
     $LOG->delay("commanddb", "$command");
+    return $result;
+}
 
+=head2 B<[Public] endRequest()>
+
+    Hranice requestu: vola pwe.fcgi na konci kazdeho requestu (i kdyz skoncil chybou), aby stav
+    databazovych spojeni nepretekal do dalsiho requestu jineho navstevnika. Na VSECH spojenich
+    poolu vsech dbid zavola endRequest() driveru:
+
+    - rozpracovana transakce se ukonci rollbackem - nepotvrzeny zapis (insert/update/delete bez
+      commit) se zahodi a zaloguje jako error s dbid a cislem spojeni; na PostgreSQL se tim
+      ukonci i transakce otevrena pouhym ctenim nebo zrusena chybnym dotazem (jinak by spojeni
+      az do restartu procesu odmitalo vsechny prikazy, SQLSTATE 25P02),
+    - smaze se chyba posledni operace (error($dbid) zacina v dalsim requestu od nuly).
+
+    Sdilene DAO objekty (instance entit z loaderu, {disable_db_pooler => 1}) uvede do vychoziho
+    stavu (clearAllMethod) - chyba validace z jednoho requestu nesmi platit v dalsim.
+
+    Bez databaze nedela nic. Nikdy nekonci vyjimkou (chyba driveru se jen zaloguje). Vraci pocet
+    spojeni, na kterych ukoncila transakci. Kod stranky ji volat nemusi; kdo potrebuje zmeny
+    zachovat, vola commit pred koncem requestu.
+
+=cut
+
+sub endRequest {
+    my $self = shift;
+
+    my $count = 0;
+
+    foreach my $dbid (sort keys %{$self->{'DBC'}}) {
+        my $pool = $self->{'DBC'}->{$dbid};
+        next unless (ref($pool) eq "HASH");
+        foreach my $dbidpool (sort keys %{$pool}) {
+            my $DBC = $pool->{$dbidpool};
+            next unless (Scalar::Util::blessed($DBC) and $DBC->can('endRequest'));
+            my $txn = eval { local $SIG{__DIE__} = 'DEFAULT'; $DBC->endRequest(); };
+            if ($@) {
+                (my $error = $@) =~ s/\s+$//;
+                $LOG->error("endRequest dbid:$dbid dbidpool:$dbidpool failed: $error");
+                next;
+            }
+            next unless ($txn);
+            $count++;
+            if ($txn == 2) {
+                $LOG->error("Uncommitted write rolled back at the end of request (missing commit) dbid:$dbid dbidpool:$dbidpool");
+            } else {
+                $LOG->debug("Open transaction closed at the end of request dbid:$dbid dbidpool:$dbidpool");
+            }
+        }
+    }
+
+    # Sdilene DAO objekty: zadny stav (chyby, rozpracovane hodnoty) mezi requesty.
+    my @alive = grep { defined($_) } @{$self->{'shared_dao'} || []};
+    foreach my $DAO (@alive) {
+        eval { local $SIG{__DIE__} = 'DEFAULT'; $DAO->clearAllMethod(); 1; } or $LOG->error("endRequest: clearing shared DAO failed: $@");
+    }
+    $self->{'shared_dao'} = [@alive];
+    foreach my $ref (@{$self->{'shared_dao'}}) { Scalar::Util::weaken($ref); }
+
+    return $count;
 }
 
 =head2 B<[Public] getDaoMetaData($dbid)>
@@ -1061,7 +1280,7 @@ sub command {
 sub getDaoMetaData {
     my ($self, $dbid) = @_;
     $LOG->delay("getDaoMetaData");
-    my $meta = $self->DBC->{$dbid}->{'0'}->getMetaData();
+    my $meta = $self->pool0($dbid)->getMetaData();
     $LOG->delay("getDaoMetaData", "Generating DAO MAP");
     return $meta;
 }
@@ -1076,7 +1295,7 @@ sub getDaoMetaData {
 
 sub getLastInsertID {
     my ($self, $dbid, $table) = @_;
-    return $self->DBC->{$dbid}->{'0'}->lastInsertID($table);
+    return $self->pool0($dbid)->lastInsertID($table);
 }
 
 =head2 B<[Public] getDbDriver($dbid)>
@@ -1115,7 +1334,6 @@ sub getDBIObject {
 
 sub ping {
     my ($self, $dbid, $dbidpool) = @_;
-    my $line = sprintf("%s line %d", (caller)[1, 2]);
     $LOG->delay("pingdb_" . $dbid . "_pool" . "$dbidpool");
     if ($self->DBC->{$dbid}->{$dbidpool}->ping()) {
         $LOG->debug("Ping database:$dbid dbidpool:$dbidpool result:connected");
@@ -1137,9 +1355,8 @@ sub ping {
 
 sub commit {
     my ($self, $dbid) = @_;
-    my $line = sprintf("%s line %d", (caller)[1, 2]);
     $LOG->delay("commitdb_$dbid");
-    my $result = $self->DBC->{$dbid}->{'0'}->commit();
+    my $result = $self->pool0($dbid)->commit();
     $LOG->error("Commit $dbid, result:$result") if ($self->error($dbid));
     $LOG->error($self->getErrorMsg($dbid)) if ($self->error($dbid));
     $LOG->delay("commitdb_$dbid", "Commit $dbid");
@@ -1155,9 +1372,8 @@ sub commit {
 
 sub rollback {
     my ($self, $dbid) = @_;
-    my $line = sprintf("%s line %d", (caller)[1, 2]);
     $LOG->delay("rollbackdb");
-    my $result = $self->DBC->{$dbid}->{'0'}->rollback();
+    my $result = $self->pool0($dbid)->rollback();
     $LOG->error("Rollback $dbid, result:$result") if ($self->error($dbid));
     $LOG->error($self->getErrorMsg($dbid)) if ($self->error($dbid));
     $LOG->delay("rollbackdb", "Rollback $dbid");
@@ -1173,7 +1389,7 @@ sub rollback {
 
 sub getError {
     my ($self, $dbid) = @_;
-    return $self->DBC->{$dbid}->{'0'}->getError();
+    return $self->pool0($dbid)->getError();
 }
 
 =head2 B<[Public] getErrorMsg($dbid)>
@@ -1200,7 +1416,7 @@ sub getErrorMsg {
 
 sub error {
     my ($self, $dbid) = @_;
-    return $self->DBC->{$dbid}->{'0'}->error();
+    return $self->pool0($dbid)->error();
 }
 
 =head2 B<[Public] disconnect($dbid)>
@@ -1221,8 +1437,10 @@ sub disconnect {
 
     Vytvori a vrati objekt Libs::MyDBI::DAO pro tabulku $tname databaze $dbid; $tvalue je zaznam
     tabulky z DAO mapy ({ TABLE_TYPE, TABLE_COLUMNS, ... }). Pri $dispooler = 1 dostane DAO sdilene
-    spojeni pool 0, jinak prvni spojeni z poolu bez pool locku (DAO si ho v konstruktoru zamkne
-    a v DESTROY uvolni); kdyz je cely pool zamceny, zaloguje warning a pouzije pool 0.
+    spojeni pool 0, jinak otevrene spojeni z poolu bez pool locku s nejnizsim indexem (DAO si ho
+    v konstruktoru zamkne a v DESTROY uvolni). Kdyz zadne volne neni a pool jeste neni cely
+    otevreny, otevre se dalsi spojeni (openPoolConnection); kdyz je cely pool zamceny, zaloguje
+    warning a pouzije pool 0. Pool 0 pouzije i tehdy, kdyz se dalsi spojeni otevrit nepodarilo.
     Podle TABLE_TYPE nastavi rewrite: "TABLE"/"BASE TABLE" = zapisovatelna, "VIEW" = jen cteni;
     jiny typ zaloguje error a vraci undef. Pouziva getDAO().
 
@@ -1239,14 +1457,26 @@ sub createDAO {
         $DBC = $self->DBC->{$dbid}->{'0'};
     } else {
       LAST: while (1) {
-            foreach my $dbidpool (keys %{$self->DBC->{$dbid}}) {
+            foreach my $dbidpool (sort { $a <=> $b } keys %{$self->DBC->{$dbid}}) {
                 unless ($self->DBC->{$dbid}->{$dbidpool}->getPoolLock()) {
                     $DBC = $self->DBC->{$dbid}->{$dbidpool};
                     $LOG->debug("SetPoolLock for dbid:$dbid dao_name:$tname");
                     last LAST;
                 }
             }
-            $LOG->warning("MyDBI POOL CONTEINER IS FULL dbid:$dbid dao_name:$tname (entity name)");
+
+            # Zadne volne spojeni: pool se rozsiruje az pri pouziti (nejvyse na db_pool spojeni).
+            my ($opened, $full) = $self->openPoolConnection($dbid);
+            if ($opened) {
+                $DBC = $opened;
+                $LOG->debug("SetPoolLock for dbid:$dbid dao_name:$tname");
+                last LAST;
+            }
+            if ($full) {
+                $LOG->warning("MyDBI POOL CONTEINER IS FULL dbid:$dbid dao_name:$tname (entity name)");
+            } else {
+                $LOG->warning("MyDBI pool connection is not available dbid:$dbid dao_name:$tname (entity name) - using shared connection pool 0");
+            }
             $DBC = $self->DBC->{$dbid}->{'0'};
             $dispooler = 1;    # sdilene spojeni pool 0 nesmi DAO po svem zaniku odemknout
             last;
@@ -1273,14 +1503,66 @@ sub createDAO {
     return $DAO;
 }
 
+=head2 B<[Private] openPoolConnection($dbid)>
+
+    Otevre dalsi spojeni poolu databaze $dbid - spojeni s indexem 1..db_pool se neoteviraji pri
+    startu, ale az ve chvili, kdy DAO objekt zadne volne nenajde (createDAO). Vraci dvojici
+    ($DBC, $full): objekt driveru noveho spojeni, nebo undef; $full = 1 znamena, ze pool uz je
+    otevreny cely (vsech db_pool spojeni existuje).
+
+    Neuspesne pripojeni zaloguje createConnection (error), zaznam spojeni se z poolu odstrani
+    (ping, reconnect ani endRequest s nim nepracuji) a dalsi pokus se dela nejdrive za
+    $POOL_RETRY sekund - nedostupna nebo plna databaze (max_connections) tak nezdrzuje kazdy
+    DAO objekt cekanim na pripojeni. Po zadosti o ukonceni procesu (stopRequested) se uz
+    neotevira nic. Nikdy nekonci vyjimkou.
+
+=cut
+
+sub openPoolConnection {
+    my ($self, $dbid) = @_;
+
+    my $pool = $self->{'DBC'}->{$dbid};
+    my $max  = $self->{'pool_max'}->{$dbid};
+    return (undef, 0) unless (ref($pool) eq "HASH");
+
+    # Pool, ktery nezalozil konstruktor (bez zname velikosti), se nerozsiruje.
+    return (undef, 1) unless (defined($max));
+
+    my ($dbidpool) = grep { !exists($pool->{$_}) } (1 .. $max);
+    return (undef, 1) unless (defined($dbidpool));
+
+    return (undef, 0) if (stopRequested());
+
+    my $now = time();
+    return (undef, 0) if (defined($self->{'pool_retry'}->{$dbid}) and $self->{'pool_retry'}->{$dbid} > $now);
+
+    my $dbconf = ($self->{'dbconf'}->{$dbid} || $CONF->getValue("dbi", $dbid, {}));
+    my $ok     = eval { local $SIG{__DIE__} = 'DEFAULT'; $self->createConnection($dbid, $dbidpool, $dbconf); };
+    if ($@) {
+        (my $error = $@) =~ s/\s+$//;
+        $LOG->error("Connect to dbid:$dbid dbidpool:$dbidpool failed: $error");
+    }
+
+    unless ($ok) {
+        delete $pool->{$dbidpool};
+        $self->{'pool_retry'}->{$dbid} = $now + $POOL_RETRY;
+        return (undef, 0);
+    }
+
+    delete $self->{'pool_retry'}->{$dbid};
+    $LOG->info("Opened pool connection dbid:$dbid dbidpool:$dbidpool (on demand)");
+    return ($pool->{$dbidpool}, 0);
+}
+
 =head2 B<[Public] getDAO($dbid,$table,$id|{where => "col1 = ? AND col2 = ?", conds => [...]}|{disable_db_pooler => 1})>
 
     Metoda vraci DAO objekt (Libs::MyDBI::DAO) k tabulce $table v databazi $dbid.
 
     - getDAO($dbid,$table)                 - prazdny objekt (pro INSERT)
-    - getDAO($dbid,$table,$id)             - nacte radek podle primarniho klice
+    - getDAO($dbid,$table,$id)             - nacte radek podle primarniho klice (i klic 0; undef a '' = prazdny objekt)
     - getDAO($dbid,$table,{where,conds})   - nacte radek podle podminky (bez 'where' nenacita nic)
-    - getDAO($dbid,$table,{disable_db_pooler => 1}) - sdileny objekt nad poolem 0 (pouziva loader entit)
+    - getDAO($dbid,$table,{disable_db_pooler => 1}) - sdileny objekt nad poolem 0 (pouziva loader entit);
+      endRequest() ho na konci kazdeho requestu uvede do vychoziho stavu (clearAllMethod)
 
     Pri neznamem dbid nebo tabulce (chybi v DAO mape) metoda die.
 
@@ -1304,6 +1586,12 @@ sub getDAO {
     if ($table and (ref($opts) eq "HASH")) {
         if (defined($opts->{'disable_db_pooler'})) {
             my $OBJ = $self->createDAO($dbid, $table, $self->{'maps'}->{$dbid}->{$table}, 1);
+
+            # Sdileny objekt zije cely proces: endRequest() ho cisti (slaby odkaz, zivotnost neprodluzuje).
+            if ($OBJ) {
+                push(@{$self->{'shared_dao'}}, $OBJ);
+                Scalar::Util::weaken($self->{'shared_dao'}->[-1]);
+            }
             return $OBJ;
         } else {
             my $OBJ = $self->createDAO($dbid, $table, $self->{'maps'}->{$dbid}->{$table});
@@ -1311,7 +1599,9 @@ sub getDAO {
             $OBJ->refreshTABLE($opts->{'where'}, ($opts->{'conds'} || [])) if (defined($opts->{'where'}));
             return $OBJ;
         }
-    } elsif ($table and $opts) {
+    } elsif ($table and defined($opts) and length($opts)) {
+
+        # Primarni klic 0 je platna hodnota - jen undef a '' znamenaji "prazdny objekt".
         my $id = $opts;
         my $OBJ = $self->createDAO($dbid, $table, $self->{'maps'}->{$dbid}->{$table});
         $OBJ->refreshTABLE($OBJ->getPrimaryColumnName() . " = ?", [$id]);
@@ -1341,13 +1631,16 @@ sub getDbidList {
 
 =head2 B<[Public] getDbIdPoolList($dbid)>
 
-    Vraci referenci na pole indexu spojeni v poolu daneho dbid (0..db_pool).
+    Vraci referenci na pole indexu OTEVRENYCH spojeni v poolu daneho dbid: vzdy 0, dalsi indexy
+    (1..db_pool) az od chvile, kdy je DAO objekty poprve potrebovaly (nebo hned po startu
+    s db_pool_lazy => 0).
 
 =cut
 
 sub getDbIdPoolList {
     my ($self, $dbid) = @_;
     my $list = [];
+    return $list unless (defined($dbid) and exists($self->{'DBC'}->{$dbid}));
     foreach my $dbidpool (keys %{$self->DBC->{$dbid}}) {
         push(@{$list}, $dbidpool);
     }
@@ -1356,7 +1649,7 @@ sub getDbIdPoolList {
 
 =head2 B<[Public] getDAOList($dbid)>
 
-    Vraci referenci na pole nazvu tabulek/pohledu z DAO mapy (pouziva pweCreator pro nabidku tabulek).
+    Vraci referenci na pole nazvu tabulek/pohledu z DAO mapy daneho dbid.
 
 =cut
 
@@ -1375,7 +1668,10 @@ sub getDAOList {
 
 sub existsDBC {
     my ($self, $dbid) = @_;
-    return 0 unless ($self->DBC->{$dbid}->{'0'});
+
+    # exists() na vnejsim klici: dotaz na nezname dbid nesmi v poolu zalozit prazdny zaznam.
+    return 0 unless (defined($dbid) and exists($self->{'DBC'}->{$dbid}) and (ref($self->{'DBC'}->{$dbid}) eq "HASH"));
+    return 0 unless ($self->{'DBC'}->{$dbid}->{'0'});
     return 1;
 }
 

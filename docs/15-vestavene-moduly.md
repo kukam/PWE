@@ -11,22 +11,35 @@ kořen enginu, tedy právě adresář `PWE/`); šablony a statika enginu jsou do
 | Stránka | Zapnout | Účel |
 | --- | --- | --- |
 | `css` | `core_pages` (výchozí) | `?page=css&func=default` vrací CSS webu — statický `css.static_css`, nebo SCSS přeložené přes `css.scss_bin` |
-| `errorPage` | výchozí | chybové odpovědi `e400`, `e401`, `e404`, `e500`, `cgi_error` (413 při velkém uploadu); layouty `http.layout_error_*`, texty `rb.msg.error_*` |
-| `systemPage` | výchozí | servírování souborů z `pwe.assets_dir`/`assets_file` (`file`; Content-Type podle přípony, cache) a výpis adresářů z `pwe.assets_browse_dir` (`folder`); volá ji engine, ne web |
-| `pweCreator` | výchozí | generátor kostry stránky/služby/vzhledu/entity z prohlížeče (`?page=pweCreator`), jen skupina `admin` **a jen při `pwe.development => 1`** (akce zapisující soubory jinak vrací 401); názvy musí být identifikátory (písmeno, pak písmena/číslice/podtržítko, max. 64 znaků); stejné šablony jako `make module`. V produkčním webu ho z `core_pages` vyhoď |
-| `formExamples` | `--examples` / ručně | ukázka formuláře s `defined`, uploadem a AJAX odpovědí |
+| `errorPage` | výchozí | chybové odpovědi `e400`, `e401`, `e404`, `e500`, `cgi_error` (413 při velkém uploadu; akce jen pro engine — atribut `internal`) a metoda `status($kod \| {status, msg, headers})` pro ostatní stavy (403, 405, 429, 503, …; není to akce, z URL ji zavolat nejde); layouty `http.layout_error_*`, texty a titulky `rb.msg.error_*` (403 CSRF: `rb.msg.error_csrf`, neznámý stav: `rb.msg.error_status`). Hodnoty z requestu tiskne escapované; zprávu (messenger), která zůstala z dřívějšího requestu, místo textu chyby nezobrazí — ukáže se až na další běžné stránce |
+| `systemPage` | výchozí | servírování souborů z `pwe.assets_dir`/`assets_file` (`file`; Content-Type podle přípony, cache, `X-Content-Type-Options: nosniff`) a výpis adresářů z `pwe.assets_browse_dir` (`folder`); volá ji engine, ne web. Cesta mimo povolené adresáře = 401 (`pwe.static_deny_status`), skrytý soubor (jméno začíná tečkou) = 404; soubory s aktivním obsahem (`html htm xhtml xht shtml svg svgz xml xsl xslt js mjs`) z adresáře nahraných souborů (`pwe.assets_untrusted_dir`, výchozí `pwe.upload_dir`) posílá jen ke stažení (`Content-Disposition: attachment`) |
+| `formExamples` | `--examples` / ručně | ukázka formuláře s `defined`, uploadem a AJAX odpovědí; nahrávat smí jen přihlášený uživatel (`$USER->getUid`), bez přihlášení jen ve vývojovém režimu — jinak chyba `error_upload_disabled` |
 | `ajaxExamples` | ručně | ukázka AJAX odkazů, náhrady více elementů, redirectu a chyb |
 | `responsive` | ručně (+ `core_sites => ["Responsive"]`) | ukázka stránky v jiném vzhledu |
 
+**`errorPage`, `systemPage` a vzhled `Default` potřebuje každý web** — vlastní, nebo z enginu
+(`pwe.core_pages`, `pwe.core_sites`): stránky enginu injektují `Site_Default`, bez `errorPage` nemají
+chybové stavy žádné tělo odpovědi a bez `systemPage` engine nevydá ani `favicon.ico`.
+
 Chceš-li jinou chybovou stránku, vytvoř ve webu `Pages/errorPage/` (kopie z enginu + úpravy)
-— web vyhraje. Stránky `*Examples` nepatří do produkce (smaž je z `core_pages`).
+— web vyhraje. Vlastní `errorPage` bez metody `status` funguje dál: 403 se vykreslí její `e401`, ostatní
+nové stavy `e500` ([13 — Cookbook](13-cookbook.md#10-vlastní-chybové-stránky)). Stránky `*Examples`
+jsou ukázky pro vývoj a do provozu nepatří (smaž je z `core_pages`); `make check` na `formExamples`
+upozorní.
+
+Stránky dokumentace (`docs`, `docPage`, `docForms`, …), které jsou ve vzorových webech pod položkou menu
+**Dokumentace**, **nejsou moduly enginu**: jsou to soubory webu, které generátor s volbou `--examples`
+kopíruje z `PWE/tools/templates/examples/` ([16 — Nástroje](16-nastroje.md#stránky-dokumentace---examples)).
+
+Kostry vlastních modulů zakládá `make module` (`PWE/tools/new-module.pl`, šablony
+`PWE/tools/templates/`); generátor kódu v prohlížeči engine nemá.
 
 ## Vzhledy (`PWE/Sites`)
 
 | Vzhled | Účel |
 | --- | --- |
 | `Default` | tenká fasáda nad `Libs::Web` bez layoutů; použije se jen tehdy, když web nemá vlastní `Sites/Default` (pak se renderuje holým `templates/LayoutHeader.html`/`LayoutBody.html`) |
-| `Responsive` | ukázkový vzhled s vlastními layouty (`layout_header.html`, `layout_body.html`) a CSS `assets/css/responsive.css`; `getDefaultTemplateValues`, `printHtmlHeader`, `printHtmlLayout` jako vzor vlastního vzhledu |
+| `Responsive` | ukázkový vzhled s vlastními layouty (`layout_header.html`, `layout_body.html`) a CSS `assets/css/responsive.css`; ukazuje `getDefaultTemplateValues`, `printHtmlHeader` a `printHtmlLayout`, ale **není to vzor modulu** — nemá `AUTOLOAD` ani blok `KOMODO`, umí jen metody, které vyjmenovává. Kostry vzhledu jsou v [07](07-vzhled-site.md#modul-vzhledu) |
 
 Každý reálný web má vlastní `Sites/Default` (generátor ho vytvoří) — [07 — Vzhled](07-vzhled-site.md).
 
@@ -34,9 +47,9 @@ Každý reálný web má vlastní `Sites/Default` (generátor ho vytvoří) — 
 
 | Služba | Závislosti | Účel |
 | --- | --- | --- |
-| `Session` | entita `Session`, tabulka `session` | DB session uživatele (`newSession`, `getValue`, `setValue`, `flush`) |
-| `UserAccount` | `Session` | **ukázka**: každému dá skupinu `admin`; weby mají vlastní (generátor) |
-| `DBTable` | entita `DBTable`, tabulka `dbtable` | stránkované a řaditelné tabulky (`genTable`) + šablony `pagination.html`, `pager.html`, `orderby.html` |
+| `Session` | entita `Session`, tabulka `session` | DB session uživatele (`newSession`, `getValue`, `setValue`, `regenerate`, `destroySession`, `flush`) |
+| `UserAccount` | `Session` | **ukázka bez přihlášení**: jen ve vývojovém režimu (`pwe.development = 1`) dá každému skupinu `admin`, jinak nikomu; weby mají vlastní (generátor) |
+| `DBTable` | databáze (žádná entita ani vlastní tabulka — nic si neukládá) | stránkované a řaditelné tabulky (`genTable`) + šablony `pagination.html`, `pager.html`, `orderby.html`; stav tabulky nese adresa requestu |
 | `Email` | entita `MailQueue`, tabulka `mailqueue`, `pwe.smtp_servers` | fronta e-mailů (`addEmailToQueue`, `sendAllEmail`) |
 
 API: [08 — Služby](08-sluzby.md), [14 — API reference](14-api-reference.md).
@@ -47,26 +60,33 @@ API: [08 — Služby](08-sluzby.md), [14 — API reference](14-api-reference.md)
 | --- | --- | --- |
 | `Entity.pm` | — | základní třída všech entit (`use base qw(Entities::Entity)`): DAO delegace, automatická razítka |
 | `Session` | `session` | setter `messenger` zhušťuje HTML |
-| `DBTable` | `dbtable` | nastavení tabulek `Services::DBTable` |
 | `MailQueue` | `mailqueue` | validace `mailto`/`mailfrom`, stavy `sendstatus` Y/N/E, příloha base64 (tar) |
 
-SQL tabulek: `dbtable` a `session` zapisuje generátor do `conf/<driver>.dbversion`, `mailqueue`
-je v POD `PWE/Entities/MailQueue/MailQueue.pm` (MySQL i Postgres).
+SQL tabulek: `session` zapisuje generátor do `conf/<driver>.dbversion`, `mailqueue`
+je v POD `PWE/Entities/MailQueue/MailQueue.pm` (MySQL i Postgres). Entita `DBTable` a tabulka
+`dbtable` z verze 2.x zanikly (služba `DBTable` si od verze 3.0.0 nic neukládá); web, který tabulku
+ještě má, ji smaže krokem migrace `DROP TABLE IF EXISTS dbtable;`
+([17 — Přechod na verzi 3.0.0](17-nasazeni.md#přechod-na-verzi-300)).
 
 ## Šablony (`PWE/templates`)
 
 | Šablona | Účel |
 | --- | --- |
-| `HttpHeaderStandart.tmpl`, `HttpHeaderAjax.tmpl`, `HttpHeaderAjaxRedirect.tmpl`, `HttpHeaderRedirect.tmpl`, `HttpHeaderCss.tmpl`, `HttpHeaderJavascript.tmpl`, `HttpHeaderPlain.tmpl`, `HttpHeaderFont.tmpl`, `HttpHeaderSVGXML.tmpl`, `HttpHeaderImage.tmpl`, `HttpHeaderOctetStream.tmpl`, `HttpHeaderCsvDownload.tmpl`, `HttpHeaderStatic.tmpl`, `HttpHeader400/401/404/500.tmpl`, `HttpHeaderError.tmpl` | HTTP hlavičky podle `type` v `printHttpHeader` |
 | `LayoutHeader.html`, `LayoutBody.html` | výchozí holé layouty (bez vlastního vzhledu) |
 | `LayoutErrorHeader.html`, `LayoutErrorBody.html` | layouty chybových stránek |
 | `messenger.html` | flash zpráva (Bootstrap 5 alert) |
+| `csrf.html` | skryté pole `csrf_token` do formuláře ([06](06-sablony-a-i18n.md#csrf-token-ve-formuláři)) |
+| `meta.html` | metadata stránky do `<head>` (popis, klíčová slova, `robots`, `canonical`, Open Graph) a `<meta name="csrf-token">` pro `pwe.js` ([06](06-sablony-a-i18n.md#metadata-stránky-templatesmetahtml)) |
 | `resource_bundle.tmpl` | načtení rb souborů (`rb_list`) |
 | `href.tmpl` | odkaz klasický / AJAX JSON / AJAX HTML |
-| `DumpData.tmpl` | výpis všech proměnných šablony (vývoj) |
+| `DumpData.tmpl` | výpis všech proměnných šablony — jen ve vývojovém režimu |
 | `niceprice.tmpl`, `taxprice.tmpl` | formátování ceny / ceny s DPH |
 
 Přebití: stejná cesta ve webu (`webapps/<web>/templates/messenger.html`).
+
+Šablony HTTP hlaviček (`HttpHeader*.tmpl`) engine od verze 3.0.0 nemá — hlavičky sestavuje
+`Libs::Web::printHttpHeader()` ([10 — AJAX](10-ajax.md#typy-http-hlaviček)). Web, který má vlastní
+`templates/HttpHeader<Typ>.tmpl`, ji engine použije dál.
 
 ## Statika (`PWE/assets`)
 
@@ -100,6 +120,7 @@ Do `PWE/Libs` web nesahá ani je ne-`require`-uje; vše dostane konstruktorem a 
 
 ## Verze a kompatibilita
 
-`PWE/VERSION` (semver) a `PWE/CHANGELOG.md`. Web říká `pwe.require_core => ">=2.2"`; nesplnění
+`PWE/VERSION` (semver) a `PWE/CHANGELOG.md`. Web říká `pwe.require_core => ">=3.0"`; nesplnění
 = engine nenastartuje s jasnou chybou. Změna kontraktu stránky/vzhledu nebo sdílených šablon
-zvyšuje major verzi.
+zvyšuje major verzi. Co zkontrolovat ve webu psaném pro verzi 2.x, vyjmenovává oddíl
+„Změny chování“ u verze 3.0.0 v [`PWE/CHANGELOG.md`](../PWE/CHANGELOG.md).

@@ -6,9 +6,13 @@ Libs::Validate - validatory vstupu a SQL hodnot; vola se z 'rules' stranek a z D
 
 =head1 POPIS
 
-    Vlastni metody (is_email, is_regx, escape_jsinjection, is_sql_*, ...) plus funkce importovane
+    Vlastni metody (is_email, is_regx, escape_html, is_local_url, is_sql_*, ...) plus funkce importovane
     z Libs::Validate::Data, Libs::Validate::MySQL a Libs::Validate::Postgres. Konvence: definovana
     hodnota = OK, undef = chyba. Neznama metoda -> die (AUTOLOAD).
+
+    Vzory jsou ukotvene \A...\z (znak $ by pustil i hodnotu s koncovym novym radkem). Hodnota,
+    kterou klient poslal jako upload (objekt CGI::File::Temp), se validuje jako retezec = nazev
+    souboru; importovane funkce by objekt jinak povazovaly za $self a validovaly dalsi argument.
 
 =cut
 
@@ -19,6 +23,8 @@ use Libs::Validate::MySQL;
 use Libs::Validate::Postgres;
 use Libs::Validate::Data;
 use Mail::RFC822::Address qw(valid);
+use Scalar::Util qw(blessed);
+use Encode ();
 
 our $AUTOLOAD;    # it's a package global
 
@@ -55,8 +61,10 @@ sub new {
     my $err = $VALIDATE->validate(["is_enum", "error_enum", $value, 'a', 'b', 'c']);
     my $err = $VALIDATE->validate(["is_numeric", "error_cislo", 'a123']);    # vraci "error_cislo"
 
-    Pokud validator neexistuje nebo spadne (die), chyba se zaloguje, odesle se e-mail report
-    (sendErrorReport) a metoda die.
+    Validovana hodnota (prvni argument za klicem chyby), ktera je objektem (upload), se validatoru
+    preda jako retezec (plainValue). Pokud validator neexistuje nebo spadne (die), chyba se
+    zaloguje, odesle se e-mail report (sendErrorReport) a metoda die; Libs::Pages::callPageFunc
+    takovou vyjimku odchyti a request skonci kodem 500.
 
 =cut
 
@@ -70,6 +78,8 @@ sub validate {
 
     splice(@args, 0, 2);
 
+    $args[0] = plainValue($args[0]) if (@args and ref($args[0]));
+
     eval { local $SIG{__DIE__} = 'DEFAULT'; $result = $self->$method(@args); };
 
     if ($@) {
@@ -77,17 +87,44 @@ sub validate {
         my $error = $@;
         $LOG->error($error);
         $LOG->error("VALIDATE : $method [ CRASHED ]");
-        $LOG->sendErrorReport("VALIDATE", undef, $method, $error);
+        $LOG->sendErrorReport("VALIDATE", undef, $method, $error) unless ($error =~ /^Internal error, unknown method name:/);
         die "Internal error, unknown method at validate method:$method";
-        exit;
     }
-
-    #no strict 'refs';
-    #my $result = $self->$method(@args);
-    #use strict 'refs';
 
     return $error unless (defined($result));
     return undef;
+}
+
+=head2 B<[Private] plainValue($value)>
+
+    Funkce (ne metoda) prevede hodnotu z requestu na obycejny retezec: objekt (napr. upload
+    CGI::File::Temp, ktery je v retezcovem kontextu nazvem souboru) vraci jako retezec, obycejnou
+    referenci (pole, hash, kod) jako undef, ostatni beze zmeny. Validatory tak nikdy nedostanou
+    objekt, ktery by importovane funkce (my $self = shift if ref($_[0])) povazovaly za $self.
+
+=cut
+
+sub plainValue {
+    my ($value) = @_;
+    return $value unless (ref($value));
+    return undef  unless (blessed($value));
+    my $text = eval { local $SIG{__DIE__} = 'DEFAULT'; "$value" };
+    return ((defined($text) and !ref($text)) ? $text : undef);
+}
+
+=head2 B<[Private] charLength($value)>
+
+    Funkce (ne metoda) vraci delku retezce ve znacich: retezec bajtu, ktery je platnym UTF-8
+    (hodnota z requestu), se pocita po znacich, jinak po bajtech; retezec znaku primo.
+
+=cut
+
+sub charLength {
+    my ($value) = @_;
+    return 0 unless (defined($value));
+    my $chars = "$value";
+    utf8::decode($chars) unless (utf8::is_utf8($chars));
+    return length($chars);
 }
 
 =head2 B<[Public] validate_decimal_vat($vat)>
@@ -117,8 +154,9 @@ sub validate_decimal_vat {
 
 sub is_md5hex {
     my ($self, $value) = @_;
+    $value = plainValue($value);
     return undef unless (defined($value));
-    return (($value =~ /^[a-fA-F0-9]+$/) ? 1 : undef);
+    return (($value =~ /\A[a-fA-F0-9]+\z/) ? 1 : undef);
 }
 
 =head2 B<[Public] is_percent($value)>
@@ -129,45 +167,54 @@ sub is_md5hex {
 
 sub is_percent {
     my ($self, $value) = @_;
+    $value = plainValue($value);
+    return undef unless (defined($value));
     my $value1 = $value;
-    $value1 =~ s/\%$//;
-    return ($self->is_numeric($value1) ? $value : undef);
+    $value1 =~ s/\%\z//;
+    return (defined($self->is_numeric($value1)) ? $value : undef);
 }
 
 =head2 B<[Public] is_regx($value,$regex)>
 
     Vraci $value pokud odpovida regularnimu vyrazu $regex (qr// nebo retezec), jinak undef.
-    V rules: ['is_regx', 'error_x', 'parameter', qr/^\d+$/].
+    V rules: ['is_regx', 'error_x', 'parameter', qr/\A\d+\z/]. Vzor kotvete \A...\z - znak $
+    odpovida i pred koncovym novym radkem. Bez vzoru (undef, prazdny retezec) vraci undef:
+    prazdny vzor by v Perlu znovu pouzil posledni uspesny vzor procesu.
 
 =cut
 
 sub is_regx {
     my ($self, $value, $args) = @_;
+    return undef unless (defined($value) and defined($args) and length($args));
     return (($value =~ /$args/) ? $value : undef);
 }
 
 =head2 B<[Public] isnot_regx($value,$regex)>
 
-    Vraci $value pokud NEodpovida regularnimu vyrazu, jinak undef.
+    Vraci $value pokud NEodpovida regularnimu vyrazu, jinak undef (i kdyz vzor chybi).
 
 =cut
 
 sub isnot_regx {
     my ($self, $value, $args) = @_;
-    return (($value !~ $args) ? $value : undef);
+    return undef unless (defined($value) and defined($args) and length($args));
+    return (($value !~ /$args/) ? $value : undef);
 }
 
 =head2 B<[Public] is_email($value)>
 
-    Vraci $value pokud je to platna e-mailova adresa (Mail::RFC822::Address + vlastni regex:
-    jen bezne znaky v lokalni casti, TLD alespon 2 pismena), jinak undef.
+    Vraci $value pokud je to platna e-mailova adresa, jinak undef. Poradi kontrol: delka nejvyse
+    254 znaku, vlastni ukotveny vzor (jen bezne znaky v lokalni casti, TLD alespon 2 pismena)
+    a teprve pak Mail::RFC822::Address - jeho regex tak nikdy nedostane dlouhy ani nepratelsky
+    vstup (uvozovky, zavorky, mezery), nad kterym by hledal exponencialne dlouho.
 
 =cut
 
 sub is_email {
     my ($self, $value) = @_;
+    return undef unless (defined($value) and !ref($value) and length($value) <= 254);
+    return undef if ($value !~ /\A[_a-zA-Z0-9\.\-\+]+\@[a-zA-Z0-9\.\-]+\.[a-zA-Z]{2,}\z/);
     return undef if (!Mail::RFC822::Address::valid($value));
-    return undef if ($value !~ /^[_a-zA-Z0-9\.\-\+]+@[a-zA-Z0-9\.\-]+\.[a-zA-Z]{2,}$/);
     return $value;
 }
 
@@ -179,6 +226,7 @@ sub is_email {
 
 sub is_language {
     my ($self, $value) = @_;
+    return undef unless (defined($value) and !ref($value));
     foreach (@{$CONF->getValue("http", "languages", [])}) {
         return $value if ($value eq $_);
     }
@@ -195,25 +243,152 @@ sub is_language {
 
 sub is_zipcode {
     my ($self, $null, $value) = @_;
-    return 1 if ($null and !$value);
-    return undef if ($value !~ /^\d+$/);
-    return undef if (length($value) != 5);
+    return 1 if ($null and (!defined($value) or $value eq ''));
+    return undef unless (defined($value) and !ref($value));
+    return undef if ($value !~ /\A[0-9]{5}\z/);
     return 1;
 }
 
 =head2 B<[Public] escape_jsinjection($value)>
 
-    Vraci $value s nahrazenymi znaky & < > za HTML entity (zakladni ochrana proti XSS).
+    Vraci $value s nahrazenymi znaky & < > " ' za HTML entity (&amp; &lt; &gt; &quot; &#39;).
     Typicke pouziti v atributu 'replace' stranky: {'*ALL*' => ['escape_jsinjection']}.
+    Od verze s opravou uvozovek je hodnota bezpecna i v atributu HTML; do retezce JavaScriptu
+    patri escape_js. Vystup v sablonach presto vzdy filtrujte ("| html") - replace upravuje jen
+    parametry requestu, ne data z databaze. Referenci (objekt uploadu) vraci beze zmeny, aby
+    '*ALL*' neznicilo handle nahraneho souboru; undef vraci jako undef.
 
 =cut
 
 sub escape_jsinjection {
     my ($self, $value) = @_;
+    return $value if (!defined($value) or ref($value));
+    return $self->escape_html($value);
+}
+
+=head2 B<[Public] escape_html($value)>
+
+    Vraci $value s nahrazenymi znaky & < > " ' za HTML entity - pro vypis do textu i do atributu
+    HTML v kodu Perlu (v sablonach pouzijte filtr "| html"). undef vraci jako prazdny retezec.
+
+    my $safe = $VALIDATE->escape_html($USER->getParam('q', 0, ''));
+
+=cut
+
+sub escape_html {
+    my ($self, $value) = @_;
+    return '' unless (defined($value));
+    $value = "$value";
     $value =~ s/&/&amp;/g;
     $value =~ s/</&lt;/g;
     $value =~ s/>/&gt;/g;
+    $value =~ s/"/&quot;/g;
+    $value =~ s/'/&#39;/g;
     return $value;
+}
+
+=head2 B<[Public] escape_js($value)>
+
+    Vraci $value pripravene pro vlozeni do retezce JavaScriptu (mezi uvozovky nebo apostrofy),
+    i kdyz je skript primo v HTML: zpetne lomitko, uvozovky, apostrof, < > & a ridici znaky
+    (vcetne noveho radku) se zapisi jako \\ nebo \uXXXX, oddelovace radku U+2028/U+2029 take.
+    undef vraci jako prazdny retezec.
+
+    var q = '[% q_js %]';       # v Perlu: q_js => $VALIDATE->escape_js($q)
+
+=cut
+
+sub escape_js {
+    my ($self, $value) = @_;
+    return '' unless (defined($value));
+    $value = "$value";
+    $value =~ s/\\/\\\\/g;
+    $value =~ s/(["'<>&=\x00-\x1f\x7f])/sprintf('\\u%04x', ord($1))/ge;
+    $value =~ s/\xe2\x80([\xa8\xa9])/'\\u202' . (($1 eq "\xa8") ? '8' : '9')/ge;
+    $value =~ s/([\x{2028}\x{2029}])/sprintf('\\u%04x', ord($1))/ge;
+    return $value;
+}
+
+=head2 B<[Public] secure_compare($a,$b)>
+
+    Porovna dva retezce (tokeny, hashe, klice) v case, ktery nezavisi na tom, na kolikatem znaku
+    se lisi. Vraci 1 pri shode, jinak undef; undef a prazdna hodnota se neshoduji s nicim.
+
+    return 401 unless ($VALIDATE->secure_compare($USER->getParam('key', 0, ''), $CONF->getValue('web', 'cron_key', '')));
+
+=cut
+
+sub secure_compare {
+    my ($self, $a, $b) = @_;
+    return undef unless (defined($a) and defined($b) and !ref($a) and !ref($b));
+    return undef unless (length($a) and length($b));
+    utf8::encode($a) if (utf8::is_utf8($a));
+    utf8::encode($b) if (utf8::is_utf8($b));
+    my $diff = length($a) ^ length($b);
+    my $n    = length($a);
+    for (my $i = 0; $i < $n; $i++) {
+        $diff |= ord(substr($a, $i, 1)) ^ ord(substr($b, $i % length($b), 1));
+    }
+    return ($diff == 0 ? 1 : undef);
+}
+
+=head2 B<[Public] is_same($value,$expected)>
+
+    Vraci $value, kdyz se retezcove rovna $expected (obe hodnoty definovane), jinak undef.
+    Na rozdil od is_equal_to neporovnava ciselne ('1e3' neni '1000'); pro tajne hodnoty
+    pouzijte secure_compare.
+
+=cut
+
+sub is_same {
+    my ($self, $value, $expected) = @_;
+    return undef unless (defined($value) and defined($expected) and !ref($value) and !ref($expected));
+    return (($value eq $expected) ? $value : undef);
+}
+
+=head2 B<[Public] is_local_url($url)>
+
+    Vraci $url, pokud je to adresa v ramci tohoto webu, na kterou je bezpecne presmerovat
+    (navratova adresa z parametru): cesta od korene ("/?page=x"), jen query ("?page=x") nebo
+    relativni cesta. undef pro adresu se schematem (http:, javascript:, data:), pro "//host"
+    a "/\host" (prohlizec je bere jako jiny server), pro hodnotu s mezerou, zpetnym lomitkem
+    nebo ridicim znakem (CR/LF) a pro prazdnou hodnotu.
+
+    my $back = $VALIDATE->is_local_url($USER->getParam('back', 0, '')) || '/';
+
+=cut
+
+sub is_local_url {
+    my ($self, $url) = @_;
+    return undef unless (defined($url) and !ref($url) and length($url));
+    return undef if (length($url) > 2048);
+    return undef if ($url =~ /[\x00-\x20\x7f\\]/);
+    return undef if ($url =~ m{\A//});
+    return undef if ($url =~ m{\A[^/?#]*:});
+    return $url;
+}
+
+=head2 B<[Public] is_utf8($value)>
+
+    Vraci $value, pokud je to platne UTF-8 (retezec bajtu z requestu; prazdny retezec je platny),
+    jinak undef: neplatna nebo useknuta sekvence, prodlouzene kodovani, nahradni pary. Retezec
+    znaku (uz dekodovany) je platny, pokud ho lze do UTF-8 zakodovat. Objekt uploadu se kontroluje
+    jako nazev souboru. Engine ji vola na vsechny parametry requestu pri pwe.utf8_check = 1.
+
+=cut
+
+sub is_utf8 {
+    my ($self, $value) = @_;
+    my $text = plainValue($value);
+    return undef unless (defined($text));
+    my $bytes = "$text";
+    if (utf8::is_utf8($bytes)) {
+        return undef if ($bytes =~ /[\x{D800}-\x{DFFF}]/ or $bytes =~ /[^\x{0}-\x{10FFFF}]/);
+        return $value;
+    }
+    return $value unless ($bytes =~ /[\x80-\xff]/);
+    my $ok = eval { local $SIG{__DIE__} = 'DEFAULT'; Encode::decode('UTF-8', $bytes, Encode::FB_CROAK() | Encode::LEAVE_SRC()); 1 };
+    return ($ok ? $value : undef);
 }
 
 =head2 B<[Public] is_sql_int($dbdriver,$value,$unsigned)>
@@ -225,9 +400,10 @@ sub escape_jsinjection {
 
 sub is_sql_int {
     my ($self, $dbdriver, $value, $unsig) = @_;
+    $value = plainValue($value);
+    return undef unless (defined($value) and defined($dbdriver));
     if (($dbdriver eq "mysql") or ($dbdriver eq "mariadb")) {
-        my $result = (defined(Libs::Validate::MySQL::is_int($value, $unsig)) ? 1 : undef);
-        return $result;
+        return (defined(Libs::Validate::MySQL::is_int($value, $unsig)) ? 1 : undef);
     } elsif ($dbdriver eq "postgres") {
         return (defined(Libs::Validate::Postgres::is_int($value)) ? 1 : undef);
     }
@@ -243,9 +419,9 @@ sub is_sql_int {
 
 sub is_sql_tinyint {
     my ($self, $dbdriver, $value, $unsig) = @_;
-    if (($dbdriver eq "mysql") or ($dbdriver eq "mariadb")) {
-        return (defined(Libs::Validate::MySQL::is_tinyint($value, $unsig)) ? 1 : undef);
-    } elsif ($dbdriver eq "postgres") {
+    $value = plainValue($value);
+    return undef unless (defined($value) and defined($dbdriver));
+    if (($dbdriver eq "mysql") or ($dbdriver eq "mariadb") or ($dbdriver eq "postgres")) {
 
         # Postgres TINYINT nema (nejblizsi je SMALLINT); validujeme stejny rozsah jako MySQL.
         return (defined(Libs::Validate::MySQL::is_tinyint($value, $unsig)) ? 1 : undef);
@@ -255,18 +431,20 @@ sub is_sql_tinyint {
 
 =head2 B<[Public] is_sql_varchar($dbdriver,$value,$size)>
 
-    Vraci 1 pokud $value neni delsi nez $size znaku, jinak undef.
+    Vraci 1 pokud $value neni delsi nez $size ZNAKU (retezec bajtu v UTF-8 se pocita po znacich,
+    stejne jako VARCHAR(n) v databazi), jinak undef. Bez delky ($size undef, prazdne nebo 0 -
+    PostgreSQL "character varying" bez omezeni) je sloupec neomezeny a hodnota projde; delka
+    neni shora omezena (PostgreSQL povoluje vic nez 65535). Metoda nikdy nekonci vyjimkou.
 
 =cut
 
 sub is_sql_varchar {
     my ($self, $dbdriver, $value, $size) = @_;
-    if (($dbdriver eq "mysql") or ($dbdriver eq "mariadb")) {
-        return (defined(Libs::Validate::MySQL::is_varchar($value, $size)) ? 1 : undef);
-    } elsif ($dbdriver eq "postgres") {
-        return (defined(Libs::Validate::Postgres::is_varchar($value, $size)) ? 1 : undef);
-    }
-    return undef;
+    return undef unless (defined($dbdriver) and (($dbdriver eq "mysql") or ($dbdriver eq "mariadb") or ($dbdriver eq "postgres")));
+    $value = plainValue($value);
+    return undef unless (defined($value));
+    return 1 unless (defined($size) and !ref($size) and ($size =~ /\A[0-9]+\z/) and ($size > 0));
+    return ((charLength($value) <= $size) ? 1 : undef);
 }
 
 =head2 B<[Public] is_sql_enum($dbdriver,$value,\@enum_values)>
@@ -278,6 +456,8 @@ sub is_sql_varchar {
 
 sub is_sql_enum {
     my ($self, $dbdriver, $value, $enumv) = @_;
+    $value = plainValue($value);
+    return undef unless (defined($value) and defined($dbdriver) and (ref($enumv) eq 'ARRAY'));
     if (($dbdriver eq "mysql") or ($dbdriver eq "mariadb")) {
         return (defined(Libs::Validate::MySQL::is_enum($value, @{$enumv})) ? 1 : undef);
     } elsif ($dbdriver eq "postgres") {
@@ -295,6 +475,9 @@ sub is_sql_enum {
 
 sub is_sql_decimal {
     my ($self, $dbdriver, $value0, $value1, $value2, $unsig) = @_;
+    $value0 = plainValue($value0);
+    return undef unless (defined($value0) and defined($dbdriver));
+    return undef unless (defined(Libs::Validate::Data::is_numeric($value0)));
     if (($dbdriver eq "mysql") or ($dbdriver eq "mariadb")) {
         return (defined(Libs::Validate::MySQL::is_decimal($value0, $value1, $value2, $unsig)) ? 1 : undef);
     } elsif ($dbdriver eq "postgres") {
@@ -313,11 +496,11 @@ sub is_sql_decimal {
 
 sub is_sql_boolen {
     my ($self, $dbdriver, $value) = @_;
-    if (($dbdriver eq "mysql") or ($dbdriver eq "mariadb")) {
+    $value = plainValue($value);
+    return undef unless (defined($value) and defined($dbdriver));
+    if (($dbdriver eq "mysql") or ($dbdriver eq "mariadb") or ($dbdriver eq "postgres")) {
 
         # MySQL BOOLEAN je ve skutecnosti TINYINT(1); akceptujeme stejne zapisy jako Postgres (t/f, 1/0, true/false, ...)
-        return (defined(Libs::Validate::Postgres::is_psql_boolean($value)) ? 1 : undef);
-    } elsif ($dbdriver eq "postgres") {
         return (defined(Libs::Validate::Postgres::is_psql_boolean($value)) ? 1 : undef);
     }
     return undef;
@@ -350,7 +533,6 @@ sub AUTOLOAD {
     $LOG->error("Unknwon method name:$name");
     $LOG->sendErrorReport("VALIDATE", undef, $name, "Unknwon method name:$name");
     die "Internal error, unknown method name:$name";
-    exit;
 }
 
 =head2 B<[Private] KOMODO()>

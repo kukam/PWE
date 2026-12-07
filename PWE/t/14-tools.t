@@ -184,7 +184,7 @@ sub dockerfile_checks {
         ['COPY webu z kontextu do /PWE/webapps/<web> (cesta od korene repozitare, absolutni cil)', $has->(qr{^COPY (?:--link )?webapps/$w /PWE/webapps/$w$}m)],
         ['z kontextu se kopiruje prave jeden web - tento',                             sub { my @webs = $_[0] =~ m{^COPY (?:--\S+ )*webapps/(\S+) }mg; return (@webs == 1 and $webs[0] eq $web); }],
         ['zadna instrukce ADD (soubory se kopiruji pres COPY)',                        $hasnt->(qr{^ADD\b}m)],
-        ['ENV PWE_CONF_pwe_home = adresar webu, PWE_PROFILE zapeceny do image (entrypoint nastavi conf/database.conf i bez -e)', $has->(qr{^ENV PWE_CONF_pwe_home=/PWE/webapps/$w PWE_PROFILE=\$\{PWE_PROFILE\}$}m)],
+        ['ENV PWE_CONF_pwe_home = adresar webu, PWE_PROFILE zapeceny do image (entrypoint nastavi conf/database.conf i bez -e), PWE_CONF_pwe_development=0 (image je vzdy v provoznim rezimu)', $has->(qr{^ENV PWE_CONF_pwe_home=/PWE/webapps/$w PWE_PROFILE=\$\{PWE_PROFILE\} PWE_CONF_pwe_development=0$}m)],
         ['jediny WORKDIR = adresar webu (entrypoint tam hleda conf/web.conf)',         sub { my @wd = $_[0] =~ /^WORKDIR (\S+)$/mg; return (@wd == 1 and $wd[0] eq "/PWE/webapps/$web"); }],
         ['zadny ENTRYPOINT: image webu ho dedi ze zakladniho image (pwe-base)',        $hasnt->(qr{^ENTRYPOINT\b}m)],
         ['zadna instrukce nepracuje s entrypoint.sh (web vlastni kopii nema)',         $hasnt->(qr{entrypoint\.sh})],
@@ -471,7 +471,7 @@ is($conf->{'http'}->{'title'}, 'Tool Test', 'http.title z --title');
 is($conf->{'pwe'}->{'save_opt_to'}, 'file', 'bez DB save_opt_to = file');
 is($conf->{'http'}->{'cookie_name'}, 'PWE-TOOL-WEB', 'cookie_name odvozen z nazvu');
 like($conf->{'pwe'}->{'require_core'}, qr/^>=\d+\.\d+$/, 'require_core podle PWE/VERSION');
-is_deeply($conf->{'pwe'}->{'core_pages'}, ['css', 'errorPage', 'systemPage', 'pweCreator', 'ajaxExamples', 'formExamples', 'responsive'], '--examples: ukazkove stranky v core_pages (bez NewBootstrap523 bez DB)');
+is_deeply($conf->{'pwe'}->{'core_pages'}, ['css', 'errorPage', 'systemPage', 'ajaxExamples', 'formExamples', 'responsive'], '--examples: ukazkove stranky v core_pages (bez NewBootstrap523 bez DB)');
 is_deeply($conf->{'pwe'}->{'core_sites'}, ['Responsive'], 'core_sites');
 is_deeply($conf->{'pwe'}->{'core_services'}, [], 'bez DB zadne sluzby z enginu');
 is_deeply($conf->{'pwe'}->{'core_entities'}, [], 'bez DB zadne entity z enginu');
@@ -511,7 +511,7 @@ like($r->{'body'}, qr/data-bs-toggle="collapse"/, 'navbar s Bootstrap 5 atributy
 unlike($r->{'body'}, qr/bootstrap-3|jquery-1|glyphicon|navbar-default|btn-default|data-toggle=/, 'zadne zbytky Bootstrap 3');
 my ($res_b) = run_cgi($app, script => '/assets/css/bootstrap-5.3.8/bootstrap.min.css');
 is(parse_response($res_b)->{'status'}, 200, 'Bootstrap css se serviruje z enginu');
-like($r->{'body'}, qr/page=pweCreator/, 'development=1: skupina admin -> odkaz pweCreator');
+unlike($r->{'body'}, qr/DumpData|DataDump/, 'vygenerovany web neni ve vyvojovem rezimu (pwe.development => 0): zadny vypis dat sablon');
 like($r->{'body'}, qr{</html>\s*$}, 'kompletni HTML');
 unlike($err, qr/\[E\]/, 'engine nezalogoval chybu') or diag($err);
 
@@ -541,8 +541,9 @@ like($r->{'body'}, qr/pwe-footer/, 'obsah site.css');
 ($res, $err) = run_cgi($app, script => '/conf/web.conf');
 is(parse_response($res)->{'status'}, 401, 'conf/ neni servirovan (401)');
 
+# generator kodu v prohlizeci (stranka pweCreator) byl z enginu odstranen: kostry modulu zaklada new-module.pl
 ($res, $err) = run_cgi($app, query => 'page=pweCreator&func=default');
-is(parse_response($res)->{'status'}, 200, 'pweCreator dostupny (development=1 -> admin)');
+is(parse_response($res)->{'status'}, 404, 'stranka pweCreator neexistuje (odstranena z enginu) -> 404');
 
 # ---------------------------------------------------------------------------------------------
 # new-module.pl
@@ -586,6 +587,17 @@ like($out, qr/^authpw:\s+\*{8}$/m, 'heslo maskovane');
 unlike($out, qr/tajne/, 'heslo se nevypisuje');
 like($out, qr/^to:\s+test\@example\.test$/m, 'prijemce z --to');
 like($out, qr/dry-run: nic se neodesila/, 'dry-run neodesila');
+like($out, qr/^auth_require_tls:\s+1$/m, 'smtp-test.pl vypisuje auth_require_tls (novy web: 1)');
+like($out, qr/^ssl_verify:\s+1$/m, 'smtp-test.pl vypisuje ssl_verify');
+like($out, qr/^ssl_ca_file:\s+\(nenastaveno\)$/m, 'smtp-test.pl vypisuje ssl_ca_file (prazdna hodnota = nenastaveno)');
+like($out, qr/^hello:\s+tool\.web$/m, 'smtp-test.pl: jmeno pro HELO z konfigurace noveho webu (nazev webu)');
+unlike($out, qr/^POZOR: authid bez ssl/m, 'smtp-test.pl: bez prihlaseni zadne upozorneni na AUTH bez sifrovani');
+open($efh, '>', $envf) or die $!; print $efh "PWE_CONF_smtp_primary_host=smtp.example.test\nPWE_CONF_smtp_primary_authid=uzivatel\nPWE_CONF_smtp_primary_authpw=tajne\n"; close($efh);
+($rc, $out) = run_tool("$TOOLS/smtp-test.pl", $app, '--dry-run', '--to', 'test@example.test', '--env-file', $envf);
+like($out, qr/^POZOR: authid bez ssl\/starttls a auth_require_tls = 1 - Libs::Send odeslani odmitne/m, 'smtp-test.pl: upozorni, ze prihlaseni bez sifrovani Libs::Send odmitne (auth_require_tls => 1)');
+open($efh, '>', $envf) or die $!; print $efh "PWE_CONF_smtp_primary_host=smtp.example.test\nPWE_CONF_smtp_primary_authid=uzivatel\nPWE_CONF_smtp_primary_authpw=tajne\nPWE_CONF_smtp_primary_starttls=1\n"; close($efh);
+($rc, $out) = run_tool("$TOOLS/smtp-test.pl", $app, '--dry-run', '--to', 'test@example.test', '--env-file', $envf);
+unlike($out, qr/^POZOR: authid bez ssl/m, 'smtp-test.pl: se starttls zadne upozorneni');
 ($rc, $out) = run_tool("$TOOLS/smtp-test.pl", $app, '--dry-run', '--server', 'neexistuje');
 isnt($rc, 0, 'neznama SMTP sekce -> chyba');
 unlink($envf);
@@ -846,7 +858,7 @@ ok(!-e "$dbapp/Services/Session" && !-e "$dbapp/Entities/Entity.pm", 'zadne syml
 my $dbconf = do("$dbapp/conf/web.conf");
 is($dbconf->{'pwe'}->{'save_opt_to'}, 'db', 's DB save_opt_to = db');
 is_deeply($dbconf->{'pwe'}->{'core_services'}, ['DBTable', 'Session'], 's DB: sluzby DBTable a Session z enginu (UserAccount vlastni)');
-is_deeply($dbconf->{'pwe'}->{'core_entities'}, ['DBTable', 'Session'], 's DB: entity z enginu');
+is_deeply($dbconf->{'pwe'}->{'core_entities'}, ['Session'], 's DB: entity z enginu (sluzba DBTable entitu nema - nic si neuklada)');
 ok(!(grep { $_ eq 'NewBootstrap523' } @{$dbconf->{'pwe'}->{'core_pages'}}), 'NewBootstrap523 uz neexistuje (odstranen)');
 ok((grep { $_ eq 'responsive' } @{$dbconf->{'pwe'}->{'core_pages'}}), '--examples s DB: responsive v core_pages');
 is_deeply($dbconf->{'pwe'}->{'core_sites'}, ['Responsive'], '--examples s DB: core_sites');
@@ -865,8 +877,9 @@ foreach my $drv (qw(mariadb mysql postgres)) {
 }
 my $ver = do("$dbapp/conf/mariadb.dbversion");
 is(ref($ver), 'HASH', 'dbversion je hash');
-like($ver->{1}, qr/CREATE TABLE `dbtable`/, 'dbversion 1 = dbtable');
-like($ver->{2}, qr/CREATE TABLE `session`/, 'dbversion 2 = session');
+like($ver->{1}, qr/CREATE TABLE `session`/, 'dbversion 1 = session');
+is_deeply([sort { $a <=> $b } keys %{$ver}], [1 .. 4], 'dbversion: krok 1 = session, kroky 2-4 = stranky dokumentace (--examples); tabulka dbtable se nezaklada');
+unlike(join('', map { slurp("$dbapp/conf/$_.dbversion") } qw(mariadb mysql postgres)), qr/CREATE TABLE `?dbtable/, 'regrese: novy web zakladal tabulku dbtable (radek na kazdou session a tabulku)');
 like(slurp("$dbapp/Sites/Default/Default.pm"), qr/^sub Service_Session/m, 'Site s DB ma injektor Session (messenger v DB)');
 like(slurp("$dbapp/Services/UserAccount/UserAccount.pm"), qr/\$SESSION->newSession\(\)/, 'UserAccount s DB pouziva Session');
 dockerfile_ok("$dbapp/Dockerfile", 'tooldb.web', 'postgres', 'Dockerfile --db postgres');
@@ -1142,7 +1155,7 @@ SKIP: {
     ok(!-e "$app/conf/database.conf" && !-l "$app/conf/database.conf", 'entrypoint webu bez DB: conf/database.conf nevznika');
 
     # --- vzorovy web zapeceny v image (pwe-example-*) spusteny jako server (FCGI_SOCKET_PATH): varovani, ze
-    #     neni urcen pro verejny provoz (kazdy navstevnik ma skupinu admin vcetne pweCreator). Rozpoznani bez
+    #     neni urcen pro verejny provoz (stranky s priklady jsou dostupne komukoli). Rozpoznani bez
     #     znacky v image: adresar webu example.web / example-db.web A engine zapeceny v image - v koreni enginu
     #     (PWE_CONF_pwe_core) je pwe.fcgi a neni docker/entrypoint.sh (pracovni kopie repozitare ho ma vzdy,
     #     Dockerfile webu adresar PWE/docker nekopiruje). Vyvojovy stack (mount repozitare), vlastni web,
@@ -1161,7 +1174,7 @@ SKIP: {
         make_path("$sample{$web}/conf");
         open(my $fh, '>', "$sample{$web}/conf/web.conf") or die $!; print $fh slurp("$from/conf/web.conf"); close($fh);
     }
-    my $sample_warn = sub { my ($web) = @_; return qr/${warn}bezi vzorovy web \Q$web\E zapeceny v image \([^\n]*skupinu admin[^\n]*pweCreator[^\n]*\) - neni urcen pro verejny provoz[^\n]*\n/; };
+    my $sample_warn = sub { my ($web) = @_; return qr/${warn}bezi vzorovy web \Q$web\E zapeceny v image \(ukazka: [^\n()]*dostupne komukoli\) - neni urcen pro verejny provoz[^\n]*\n/; };
     my %server = (PWE_PROFILE => 'static', FCGI_SOCKET_PATH => ':7779', PWE_CONF_pwe_core => $core_img);
     my $w_static = $sample_warn->('example.web');
     ($rc, $out, $err) = $entry->({cwd => $sample{'example.web'}, env => {%server}}, 'sh', '-c', 'echo bezi; exit 9');
@@ -1339,7 +1352,7 @@ SKIP: {
     is($from{$_}, 'base', "Dockerfile zavislostnich image: stage $_ vychazi z base") foreach (@db, 'debugger');
 
     is_deeply([sort @{$pkg{'base'}}], [sort qw(
-        perl libcgi-pm-perl libcgi-fast-perl libtemplate-perl libclass-inspector-perl libmoose-perl libjson-perl libjson-xs-perl libdbi-perl
+        perl libcgi-pm-perl libcgi-fast-perl libtemplate-perl libclass-inspector-perl libjson-perl libjson-xs-perl libdbi-perl
         libmail-rfc822-address-perl cstocs liblwp-mediatypes-perl libio-socket-ssl-perl libnet-ssleay-perl libauthen-sasl-perl ca-certificates
         ruby-sass imagemagick tzdata
         libimage-magick-perl libcrypt-openssl-rsa-perl openssl liburi-perl libhtml-parser-perl

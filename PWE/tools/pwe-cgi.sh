@@ -17,6 +17,10 @@
 #        --loglevel N  PWE_CONF_log_loglevel (0-4, vychozi 1)
 #        Kazda volba vyzaduje hodnotu (i prazdnou: --post ''); chybejici hodnota = chyba, kod 2.
 #
+# POST na web s ochranou proti CSRF (conf http.csrf_check => 1, vychozi u webu z generatoru): bez tokenu engine
+# odpovi 403. Token patri k session - nejdriv nacti stranku (GET), z odpovedi vezmi cookie (Set-Cookie) a token
+# (<meta name="csrf-token" content="...">) a posli oboje: --cookie 'PWE-MUJWEB-WEB=C0...' --post '...&csrf_token=<token>'.
+#
 # Pokud bezi compose stack projektu pwe (sit pwe_default) s TIMTO webem, kontejner se k jeho siti pripoji
 # a web s databazi dosahne na sluzby mariadb/mysql/postgres (prihlaseni z DB_NAME/DB_USER/DB_USER_PASSWORD,
 # vychozi pwe/pwe/pwe). Ktery web ve stacku bezi, se pozna z pracovniho adresare sluzby fcgi (nebo
@@ -95,7 +99,9 @@ printf '%s' "$POST" | docker run --rm -i --entrypoint bash "${NET[@]}" "${USERAR
     -e "QS=$QS" -e "METHOD=$METHOD" -e "SCRIPT=$SCRIPT" -e "COOKIE=$COOKIE" -e "LOGLEVEL=$LOGLEVEL" -e "POST_LEN=$POST_LEN" \
     "${DBENV[@]}" "$IMAGE" -c '
         mkdir -p ramdisk/templates sessions uploadfile log
-        DB=$(env | grep "^PWE_CONF_dbi_" || true)
+        # promenne databaze jako pole: hodnota s mezerou (heslo) se nesmi rozpadnout na vic slov
+        DB=()
+        while IFS= read -r line; do [ -n "$line" ] && DB+=("$line"); done < <(env | grep "^PWE_CONF_dbi_" || true)
         EXTRA=()
         [ -n "$COOKIE" ] && EXTRA+=("HTTP_COOKIE=$COOKIE")
         if [ "$METHOD" = "POST" ]; then EXTRA+=("CONTENT_TYPE=application/x-www-form-urlencoded" "CONTENT_LENGTH=$POST_LEN"); fi
@@ -103,4 +109,4 @@ printf '%s' "$POST" | docker run --rm -i --entrypoint bash "${NET[@]}" "${USERAR
             PWE_CONF_log_loglevel="$LOGLEVEL" PWE_CONF_log_logout=STDERR \
             SCRIPT_FILENAME="$SCRIPT" REQUEST_METHOD="$METHOD" QUERY_STRING="$QS" \
             REMOTE_ADDR=127.0.0.1 HTTP_HOST=localhost SERVER_NAME=localhost HTTP_USER_AGENT=pwe-cgi \
-            "${EXTRA[@]}" $DB perl /PWE/PWE/pwe.fcgi'
+            "${EXTRA[@]}" "${DB[@]}" perl /PWE/PWE/pwe.fcgi'

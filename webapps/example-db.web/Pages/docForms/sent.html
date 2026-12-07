@@ -1,0 +1,14 @@
+[% PROCESS templates/resource_bundle.tmpl %]
+[% # doc:begin sent %]
+<div id="messenger-body" class="alert alert-success alert-dismissible fade show" role="alert">
+  <strong>[% rb.sent_title %]</strong>
+  <ul class="mb-0">
+    <li>[% rb.form_name %]: [% form.name | html %]</li>
+    <li>[% rb.form_email %]: [% form.email | html %]</li>
+    <li>[% rb.form_topic %]: [% form.topic | html %]</li>
+    [% IF form.message.length %]<li>[% rb.form_message %]: [% form.message | html | html_line_break %]</li>[% END %]
+    [% IF form.copy %]<li>[% rb.sent_copy %]</li>[% END %]
+  </ul>
+  <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+</div>
+[% # doc:end sent %]

@@ -62,14 +62,14 @@
 #                   pracovni kopie PWE/ bez t/, docker/ a bez toho, co vynechava .dockerignore (stary image nebo
 #                   polozka enginu mimo COPY v Dockerfile webu = FAIL);
 #                   vzorovy web (pwe-example-static: example.web, ostatni: example-db.web) tak, jak ho zalozilo
-#                   sestaveni: ENV PWE_CONF_pwe_home a PWE_PROFILE, pracovni adresar, soubory webu, prazdne
+#                   sestaveni: ENV PWE_CONF_pwe_home, PWE_PROFILE a PWE_CONF_pwe_development=0, pracovni adresar, soubory webu, prazdne
 #                   pracovni adresare, conf/database.conf -> <profil>.conf (pwe-example-static zadny),
 #                   v /PWE/webapps nic dalsiho; bez varovani entrypointu. Kontejner te kontroly bezi
 #                   s --read-only jen proto, aby entrypoint nemohl nic zalozit (adresare a symlink tak musi
 #                   pochazet ze sestaveni) - engine se v ni nespousti. U image, ktery odpovida pracovni kopii,
 #                   navic soubory vzoroveho webu (seznam i obsah) = pracovni kopie;
-#                   entrypoint pri startu serveru (FCGI_SOCKET_PATH) varuje, ze bezi vzorovy web (ukazka, kde je
-#                   kazdy navstevnik ve skupine admin - neni urcena pro verejny provoz)
+#                   entrypoint pri startu serveru (FCGI_SOCKET_PATH) varuje, ze bezi vzorovy web (ukazka se
+#                   strankami prikladu dostupnymi komukoli - neni urcena pro verejny provoz)
 #   pwe-example-static
 #                   vychozi prikaz image obslouzi jeden request v rezimu CGI a vrati stranku vzoroveho webu
 #                   (HTML, bez chyby v logu) - jednou bezne a jednou s korenovym souborovym systemem jen pro
@@ -109,7 +109,7 @@ ENGINE_EXCLUDES="t docker tools"
 # Perl moduly, ktere musi jit nacist v pwe-base a tim i ve vsech ostatnich image (jadro enginu, e-maily,
 # knihovny slibene kodu webu). Seznam odpovida balickum stage base v PWE/docker/Dockerfile.
 BASE_MODULES=(
-    CGI::Fast Template Class::Inspector Class::MOP JSON JSON::XS DBI
+    CGI::Fast Template Class::Inspector JSON JSON::XS DBI
     Mail::RFC822::Address Cz::Cstocs LWP::MediaTypes IO::Socket::SSL Net::SSLeay Authen::SASL
     Image::Magick Crypt::OpenSSL::RSA URI HTML::Parser
 )
@@ -813,6 +813,7 @@ check_sample_web() {
         [ "${PWE_CONF_pwe_home:-}" = "$home" ] || { echo "PWE_CONF_pwe_home je \"${PWE_CONF_pwe_home:-}\", ocekavano $home"; rc=1; }
         [ "${PWE_CONF_pwe_core:-}" = /PWE/PWE ] || { echo "PWE_CONF_pwe_core je \"${PWE_CONF_pwe_core:-}\", ocekavano /PWE/PWE"; rc=1; }
         [ "${PWE_PROFILE:-}" = "$profile" ] || { echo "PWE_PROFILE je \"${PWE_PROFILE:-}\", ocekavano $profile"; rc=1; }
+        [ "${PWE_CONF_pwe_development:-}" = 0 ] || { echo "PWE_CONF_pwe_development je \"${PWE_CONF_pwe_development:-}\", ocekavano 0 (image webu je vzdy v provoznim rezimu)"; rc=1; }
         [ "$(pwd)" = "$home" ] || { echo "pracovni adresar je $(pwd), ocekavano $home"; rc=1; }
         others="$(ls -A /PWE/webapps 2>/dev/null | grep -v -x -F "$web" | tr "\n" " ")"
         [ -z "$others" ] || { echo "v /PWE/webapps je krome $web jeste: $others"; rc=1; }
@@ -847,7 +848,7 @@ check_sample_web() {
 }
 
 # check_sample_warning <image vzoroveho webu> <web> - entrypoint pri startu serveru (nastavena FCGI_SOCKET_PATH)
-# varuje, ze bezi vzorovy web zapeceny v image: ukazka, kde ma kazdy navstevnik skupinu admin - neni urcena
+# varuje, ze bezi vzorovy web zapeceny v image: ukazka se strankami prikladu dostupnymi komukoli - neni urcena
 # pro verejny provoz. Misto enginu se spousti "true": varovani vypisuje entrypoint jeste pred prikazem,
 # server se tak nemusi startovat ani zastavovat. Ocekava se prave jeden radek - prave toto varovani.
 check_sample_warning() {

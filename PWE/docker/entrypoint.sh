@@ -26,8 +26,8 @@
 # Jedno varovani se profilu netyka:
 #   - jako server (je nastavena FCGI_SOCKET_PATH) se spousti vzorovy web zapeceny v image - image
 #     pwe-example-static | pwe-example-mariadb | pwe-example-mysql | pwe-example-postgres, nebo jiny image
-#     sestaveny Dockerfilem vzoroveho webu. Vzorovy web je ukazka: kazdy navstevnik v nem ma skupinu admin
-#     vcetne generatoru kodu pweCreator, do verejneho provozu nepatri. Rozpozna se bez zvlastni znacky
+#     sestaveny Dockerfilem vzoroveho webu. Vzorovy web je ukazka: jeho stranky s priklady (formulare,
+#     nahravani souboru) jsou dostupne komukoli, do verejneho provozu nepatri. Rozpozna se bez zvlastni znacky
 #     v image (image vzorovych webu stavi stejna sablona Dockerfile jako kazdy jiny web):
 #       1. adresar webu se jmenuje example.web nebo example-db.web (jmena vzorovych webu repozitare enginu),
 #       2. engine je zapeceny v image, neni to pracovni kopie repozitare: v koreni enginu (PWE_CONF_pwe_core,
@@ -131,7 +131,7 @@ check_sample_web() {
     if [ -z "${FCGI_SOCKET_PATH:-}" ] || [ ! -f "${core}/pwe.fcgi" ] || [ -e "${core}/docker/entrypoint.sh" ]; then
         return 0
     fi
-    warn "bezi vzorovy web ${web} zapeceny v image (ukazka: kazdy navstevnik ma skupinu admin vcetne generatoru kodu pweCreator) - neni urcen pro verejny provoz; image vlastniho webu stav podle webapps/<web>/Dockerfile"
+    warn "bezi vzorovy web ${web} zapeceny v image (ukazka: stranky s priklady vcetne nahravani souboru jsou dostupne komukoli) - neni urcen pro verejny provoz; image vlastniho webu stav podle webapps/<web>/Dockerfile"
     return 0
 }
 

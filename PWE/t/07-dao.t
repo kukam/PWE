@@ -13,7 +13,7 @@ use PWE::TestEnv;
 package MockSTH;
 sub new { my ($c, $rows) = @_; return bless {rows => [@{$rows || []}]}, $c; }
 sub fetchrow_array { my $r = shift @{$_[0]->{'rows'}}; return () unless ($r); return (ref($r) eq 'ARRAY' ? @{$r} : %{$r}); }
-sub fetchall_hashref { my ($s, $key) = @_; my %h; foreach my $r (@{$s->{'rows'}}) { $h{$r->{$key}} = $r if (ref($r) eq 'HASH'); } return \%h; }
+sub fetchrow_hashref { my $r = shift @{$_[0]->{'rows'}}; return ((ref($r) eq 'HASH') ? $r : undef); }
 sub finish { 1 }
 
 package MockDBC;
@@ -106,7 +106,7 @@ $D->setErrorList({});
     my @w; local $SIG{__WARN__} = sub { push(@w, @_) };
     ok(!defined($D->nope('x')), 'neznamy sloupec -> undef');
 }
-is($D->name('NULL'), 'NULL', 'literal NULL projde');
+is($D->name('NULL'), 'NULL', 'retezec NULL je u textoveho sloupce obycejna hodnota');
 ok(!defined($D->name(undef)), 'undef u nullable sloupce projde');
 ok(!$D->error(), 'bez chyby');
 is(ref($D->getMirroredData()), 'HASH', 'getMirroredData');
@@ -116,7 +116,7 @@ is($D->getMirroredData()->{'active'}, 't', 'getMirroredData hodnota');
 $D->clearAllMethod();
 $D->setChangeList({});
 # note/created: hodnota se musi nejdrive zmenit, prazdny retezec nad undef ani default nad defaultem neni zmena
-$D->name('ab'); $D->active('t'); $D->flag(''); $D->note('x'); $D->note(''); $D->updated('NOW()'); $D->created('x'); $D->created('CURRENT_TIMESTAMP'); $D->price('NULL');
+$D->name('ab'); $D->active('t'); $D->flag(''); $D->note('x'); $D->note(''); $D->updated('NOW()'); $D->created('x'); $D->created('CURRENT_TIMESTAMP'); $D->price('1'); $D->price(\'NULL');
 my ($q, $vals) = $D->createInsertQuery('tester');
 like($q, qr{^/\* DAO:items tester \*/ INTO `items` \(}, 'INSERT prefix + backticks (mysql)');
 my ($cols, $ph) = $q =~ /\((.*?)\) VALUES \((.*)\)$/;
@@ -125,7 +125,7 @@ is($pair{'`name`'},    '?',                 'INSERT bezna hodnota -> placeholder
 is($pair{'`active`'},  '?',                 'INSERT enum -> placeholder');
 is($pair{'`flag`'},    '0',                 'INSERT prazdna hodnota s defaultem -> default');
 is($pair{'`note`'},    'NULL',              'INSERT prazdna hodnota bez defaultu -> NULL');
-is($pair{'`price`'},   'NULL',              'INSERT literal NULL');
+is($pair{'`price`'},   'NULL',              'INSERT klicove slovo NULL zadane odkazem');
 is($pair{'`updated`'}, 'NOW()',             'INSERT NOW()');
 is($pair{'`created`'}, 'CURRENT_TIMESTAMP', 'INSERT CURRENT_TIMESTAMP');
 is_deeply([sort @{$vals}], ['ab', 't'], 'INSERT bind hodnoty');
@@ -141,6 +141,133 @@ like($q, qr/`flag` = \?/, 'UPDATE prazdna s defaultem -> placeholder');
 ($q, $vals) = $D->createDeleteQuery('t');
 is($q, '/* DAO:items t */ FROM `items` WHERE `id` = ?', 'DELETE tvar');
 is_deeply($vals, [7], 'DELETE bind');
+
+# --- klicova slova SQL: jen z kodu, ne z hodnoty requestu ---------------------------------------
+# regrese: retezce NULL, NOW(), CURRENT_TIMESTAMP se zapisovaly jako klicove slovo SQL v kazdem
+# sloupci - hodnota z formulare tak ulozila NULL nebo aktualni cas tam, kde stranka cekala text
+{
+    my $K = Libs::MyDBI::DAO->new('mysql', MockDBC->new, $LOG, $V, 'items', cols(), 1, 1);
+    my $pairs = sub {
+        my ($query) = @_;
+        my ($c, $p) = $query =~ /\((.*?)\) VALUES \((.*)\)$/;
+        my %h; @h{split(/, /, $c)} = split(/, /, $p);
+        return \%h;
+    };
+
+    $K->setChangeList({});
+    is($K->name('NULL'), 'NULL', 'VARCHAR: retezec NULL setter prijme');
+    is($K->note('NOW()'), 'NOW()', 'TEXT: retezec NOW() setter prijme');
+    my ($kq, $kv) = $K->createInsertQuery('t');
+    my $kp = $pairs->($kq);
+    is($kp->{'`name`'}, '?', 'INSERT: retezec NULL ve sloupci VARCHAR je vazana hodnota');
+    is($kp->{'`note`'}, '?', 'INSERT: retezec NOW() ve sloupci TEXT je vazana hodnota');
+    is_deeply([sort @{$kv}], ['NOW()', 'NULL'], 'INSERT: oba retezce jdou do databaze jako text');
+
+    foreach my $text ('CURRENT_TIMESTAMP', 'current_timestamp()') {
+        $K->setChangeList({});
+        $K->note($text);
+        ($kq, $kv) = $K->createInsertQuery('t');
+        is($pairs->($kq)->{'`note`'}, '?', "INSERT: retezec $text ve sloupci TEXT je vazana hodnota");
+        is_deeply($kv, [$text], "INSERT: $text jde do databaze jako text");
+    }
+
+    $K->setPrimaryValue(7);
+    $K->setChangeList({});
+    $K->name('ab'); $K->name('NULL'); $K->note('x'); $K->note('NOW()');
+    ($kq, $kv) = $K->createUpdateQuery('t');
+    like($kq, qr/`name` = \?/, 'UPDATE: retezec NULL je vazana hodnota');
+    like($kq, qr/`note` = \?/, 'UPDATE: retezec NOW() je vazana hodnota');
+    unlike($kq, qr/= (?:NULL|NOW\(\))/, 'UPDATE: zadne klicove slovo z retezce');
+    is_deeply([sort @{$kv}], ['7', 'NOW()', 'NULL'], 'UPDATE: retezce jsou mezi vazanymi hodnotami');
+
+    # cislo: retezec NULL neni cislo (drive prosel a zapsal NULL - obesel povinny parametr)
+    ok(!defined($K->price('NULL')), 'DECIMAL: retezec NULL setter odmitne');
+    ok($K->error(), 'DECIMAL: retezec NULL = chyba validace');
+    $K->setErrorList({});
+    ok(!defined($K->flag('NULL')), 'TINYINT: retezec NULL setter odmitne');
+    $K->setErrorList({});
+    ok(!defined($K->isok('NULL')), 'boolean: retezec NULL setter odmitne');
+    $K->setErrorList({});
+
+    # klicove slovo zadane kodem = odkaz na skalar
+    $K->setChangeList({});
+    is($K->name(\'NULL'), 'NULL', 'odkaz \\NULL: setter vraci text klicoveho slova');
+    is($K->name(), 'NULL', 'odkaz \\NULL: getter vraci text');
+    is($K->note(\'NOW()'), 'NOW()', 'odkaz \\NOW(): setter prijme i u sloupce TEXT');
+    $K->price('5'); $K->price(\'NULL');
+    ok(!$K->error(), 'odkaz na klicove slovo neni chyba');
+    ($kq, $kv) = $K->createUpdateQuery('t');
+    like($kq, qr/`name` = NULL/,  'UPDATE: \\NULL se zapise jako klicove slovo');
+    like($kq, qr/`note` = NOW\(\)/, 'UPDATE: \\NOW() se zapise jako klicove slovo');
+    like($kq, qr/`price` = NULL/, 'UPDATE: \\NULL u cisla');
+    is_deeply($kv, [7], 'UPDATE: klicova slova nejsou mezi vazanymi hodnotami');
+
+    # stejny text jako retezec oznaceni rusi (a je to zmena)
+    $K->setChangeList({});
+    $K->name('NULL');
+    is_deeply($K->getChangeList(), ['name'], 'retezec po odkazu se stejnym textem je zmena');
+    ($kq, $kv) = $K->createUpdateQuery('t');
+    like($kq, qr/`name` = \?/, 'retezec po odkazu: uz zase vazana hodnota');
+    $K->setChangeList({});
+    $K->name(\'NULL');
+    is_deeply($K->getChangeList(), ['name'], 'odkaz po retezci se stejnym textem je zmena');
+
+    # nezname klicove slovo, NULL do sloupce NOT NULL, jina reference
+    $K->setErrorList({});
+    ok(!defined($K->note(\'1; DROP TABLE items')), 'odkaz na jiny text nez klicove slovo setter odmitne');
+    like(join(' ', @{$K->getErrorList()}), qr/unknown SQL keyword/, '... s chybou v errorlistu');
+    $K->setErrorList({});
+    ok(!defined($K->active(\'NULL')), '\\NULL do sloupce NOT NULL setter odmitne');
+    like(join(' ', @{$K->getErrorList()}), qr/NULL in NOT NULL column/, '... s chybou v errorlistu');
+    $K->setErrorList({});
+    ok(!defined($K->note(sub { 1 })), 'odkaz na kod setter odmitne');
+    $K->setErrorList({});
+    ok(!defined($K->note(\\'NULL')), 'odkaz na odkaz setter odmitne');
+    $K->setErrorList({});
+
+    # datum a cas: retezec NOW() zustava klicovym slovem (text tam daty byt nemuze), NULL ne
+    $K->setChangeList({});
+    $K->updated('NOW()');
+    ($kq, $kv) = $K->createUpdateQuery('t');
+    like($kq, qr/`updated` = NOW\(\)/, 'TIMESTAMP: retezec NOW() je dal klicove slovo');
+    $K->setChangeList({});
+    $K->updated('x'); $K->updated('NULL');
+    ($kq, $kv) = $K->createUpdateQuery('t');
+    like($kq, qr/`updated` = \?/, 'TIMESTAMP: retezec NULL je vazana hodnota (databaze ho odmitne)');
+    $K->setChangeList({});
+    $K->updated(\'NULL');
+    ($kq, $kv) = $K->createUpdateQuery('t');
+    like($kq, qr/`updated` = NULL/, 'TIMESTAMP: \\NULL je klicove slovo');
+
+    # vychozi hodnota ze schematu (CURRENT_TIMESTAMP) se zapise jako klicove slovo i po clearAllMethod
+    my $N = Libs::MyDBI::DAO->new('mysql', MockDBC->new, $LOG, $V, 'items', cols(), 1, 1);
+    ($kq, $kv) = $N->createInsertQuery('t');
+    is($pairs->($kq)->{'`created`'}, 'CURRENT_TIMESTAMP', 'novy objekt: vychozi CURRENT_TIMESTAMP ze schematu je klicove slovo');
+    $N->created('2026-01-01 00:00:00');
+    $N->clearAllMethod();
+    $N->name('ab');
+    $N->created('x'); $N->clearAllMethod(); $N->created('x'); $N->created('CURRENT_TIMESTAMP');
+    ($kq, $kv) = $N->createInsertQuery('t');
+    is($pairs->($kq)->{'`created`'}, 'CURRENT_TIMESTAMP', 'TIMESTAMP: retezec CURRENT_TIMESTAMP je dal klicove slovo');
+
+    # PostgreSQL: nazvy typu "character varying" a "timestamp with time zone"
+    my %pc = (
+        id      => {COLUMN_PRIMARY => 1, COLUMN_TYPE => 'integer',                  COLUMN_SIZE => 32,    COLUMN_NULLABLE => 0, COLUMN_DEF => undef},
+        title   => {COLUMN_PRIMARY => 0, COLUMN_TYPE => 'character varying',        COLUMN_SIZE => 64,    COLUMN_NULLABLE => 1, COLUMN_DEF => undef},
+        body    => {COLUMN_PRIMARY => 0, COLUMN_TYPE => 'text',                     COLUMN_SIZE => undef, COLUMN_NULLABLE => 1, COLUMN_DEF => undef},
+        started => {COLUMN_PRIMARY => 0, COLUMN_TYPE => 'timestamp with time zone', COLUMN_SIZE => undef, COLUMN_NULLABLE => 1, COLUMN_DEF => undef},
+        day     => {COLUMN_PRIMARY => 0, COLUMN_TYPE => 'date',                     COLUMN_SIZE => undef, COLUMN_NULLABLE => 1, COLUMN_DEF => undef},
+    );
+    my $P = Libs::MyDBI::DAO->new('postgres', MockDBC->new, $LOG, $V, 'notes', \%pc, 1, 1);
+    $P->title('NULL'); $P->body('NOW()'); $P->started('NOW()'); $P->day('NOW()');
+    ($kq, $kv) = $P->createInsertQuery('t');
+    my $pp = $pairs->($kq);
+    is($pp->{'title'},   '?',     'postgres: retezec NULL ve sloupci character varying je vazana hodnota');
+    is($pp->{'body'},    '?',     'postgres: retezec NOW() ve sloupci text je vazana hodnota');
+    is($pp->{'started'}, 'NOW()', 'postgres: retezec NOW() ve sloupci timestamp with time zone je klicove slovo');
+    is($pp->{'day'},     'NOW()', 'postgres: retezec NOW() ve sloupci date je klicove slovo');
+    is_deeply([sort @{$kv}], ['NOW()', 'NULL'], 'postgres: vazane hodnoty');
+}
 
 {
     my $DP = Libs::MyDBI::DAO->new('postgres', MockDBC->new, $LOG, $V, 'items', cols(), 1, 1);

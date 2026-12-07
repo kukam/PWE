@@ -2,7 +2,7 @@ package Services::UserAccount::UserAccount;
 
 =head1 NAME
 
-Services::UserAccount::UserAccount - ukazkova sluzba uctu nad Services::Session (vsem prideli skupinu admin)
+Services::UserAccount::UserAccount - ukazkova sluzba uctu nad Services::Session (ve vyvojovem rezimu vsem prideli skupinu admin)
 
 =cut
 
@@ -14,8 +14,10 @@ my ($CONF, $LOG, $VALIDATE, $DBI, $ENTITIES, $USER, $WEB,$SESSION);
 =head2 B<[Public] new($conf,$log,$validate,$dbi,$entities,$user,$web)>
 
     Ukazkova sluzba uzivatelskeho uctu nad Services::Session. V kazdem requestu nacte session
-    a vsem navstevnikum prideli skupinu 'admin' (jen pro example weby - realna aplikace zde
-    resi prihlaseni a role). Do stranek se injektuje metodou Service_UserAccount.
+    a ve vyvojovem rezimu (pwe.development = 1) vsem navstevnikum prideli skupinu 'admin' (jen pro
+    example weby - realna aplikace zde resi prihlaseni a role). Bez vyvojoveho rezimu skupinu
+    nikomu neprideluje, navstevnik zustava 'guest'. Do stranek se injektuje metodou
+    Service_UserAccount.
 
 =cut
 
@@ -30,7 +32,7 @@ sub new {
     $VALIDATE = $validate;
     $ENTITIES = $entities;
 
-    my $self = { 'session' => {}, 'account' => {}, 'group' => {} };
+    my $self = { 'session' => {}, 'account' => {}, 'group' => {}, 'warned' => 0 };
 
     bless $self, $class;
     return $self;
@@ -49,8 +51,10 @@ sub Service_Session {
 
 =head2 B<[Public] newRequest()>
 
-    Zacatek requestu: nacte session (Services::Session::newSession), vynuluje ucet, odebere
-    skupinu 'guest' a prida 'admin'.
+    Zacatek requestu: nacte session (Services::Session::newSession) a vynuluje ucet. Jen ve vyvojovem
+    rezimu (pwe.development = 1) odebere skupinu 'guest' a prida 'admin'. S pwe.development = 0
+    skupiny nemeni (navstevnik zustava 'guest') a jednou za proces to zapise do logu jako varovani -
+    sluzba je ukazka bez prihlaseni, web v provozu ma mit vlastni Services/UserAccount.
 
 =cut
 
@@ -62,7 +66,17 @@ sub newRequest {
     
     # Informace o uzivateli (email,login, adresa atd...)
     $self->{'account'} = {};
-    
+
+    # Bez vyvojoveho rezimu se skupina admin neprideluje nikomu: sluzba nema zadne prihlaseni
+    # a web, ktery ji pouzije v provozu, by jinak nemel zadnou kontrolu pristupu.
+    unless ($CONF->getValue("pwe", "development", 0)) {
+        unless ($self->{'warned'}) {
+            $self->{'warned'} = 1;
+            $LOG->warning("Services::UserAccount (ukazkova sluzba enginu): pwe.development = 0, skupina admin se neprideluje - web potrebuje vlastni Services/UserAccount");
+        }
+        return;
+    }
+
     # GROUP = ADMIN (HACK, PRO SPRAVNE FUNGOVANI VSECH STRANEK)
     # Jedna se pouze o example web, takze na prava si tu nehrajeme...
     $self->{'group'}->{'admin'} = 1;
@@ -76,12 +90,14 @@ sub newRequest {
 
 =head2 B<[Public] setLanguage($lang)>
 
-    Nastavi jazyk uzivatele do session (perzistentne) i do $USER pro aktualni request.
+    Nastavi jazyk uzivatele do session (perzistentne) i do $USER pro aktualni request. Prijme jen
+    jazyk uvedeny v http.languages, jinou hodnotu tise ignoruje (do session se nezapise).
 
 =cut
 
 sub setLanguage {
     my ($self,$lang) = @_;
+    return unless (defined($lang) and !ref($lang) and defined($VALIDATE->is_language($lang)));
     $SESSION->setValue('lang',$lang);
     $USER->setLanguage($lang);
 }
@@ -177,7 +193,7 @@ sub KOMODO {
     require Libs::Config;
     require Libs::Log;
     require Libs::Validate;
-    require Libs::DBI;
+    require Libs::MyDBI;
     require Libs::Entities;
     require Libs::User;
     require Libs::Web;
@@ -186,7 +202,7 @@ sub KOMODO {
     $CONF     = new Libs::Config;
     $LOG      = new Libs::Log;
     $VALIDATE = new Libs::Validate;
-    $DBI      = new Libs::DBI;
+    $DBI      = new Libs::MyDBI;
     $ENTITIES = new Libs::Entities;
     $USER     = new Libs::User;
     $WEB      = new Libs::Web;

@@ -12,10 +12,15 @@ my $E   = PWE::TestEnv->boot();
 my $U   = $E->{'USER'};
 my $APP = PWE::TestEnv::app();
 
+# Data predchoziho requestu (lastpage, lastfunc, lastenv, lastparameters) se od auditu 2026-11 ukladaji
+# jen s pwe.opts_save_last = 1 (vychozi 0); cast testu nize overuje prave toto API. Vychozi chovani
+# (nic z requestu na disku) overuje t/26-user-security.t.
+$E->{'CONF'}->{'pwe'}->{'opts_save_last'} = 1;
+
 # --- novy request bez cookie -------------------------------------------------
 PWE::TestEnv::request($E, page => 'tPage', func => 'default');
 my $sid = $U->getSid();
-like($sid, qr/^C0[0-9A-F]{32}$/, 'vygenerovano nove sid C0 + md5hex (HTTP)');
+like($sid, qr/^C0[0-9A-F]{32}$/, 'vygenerovano nove sid C0 + 32 hex (HTTP)');
 is($U->getPage(), 'tPage', 'getPage');
 is($U->getFunc(), 'default', 'getFunc');
 is($U->getActivePage(), 'tPage', 'getActivePage');
@@ -120,6 +125,7 @@ ok($U->existLastParams(), 'existLastParams');
 is($U->getLastEnv('REMOTE_ADDR'), '10.0.0.1', 'getLastEnv');
 is($U->getValue('language'), 'EN', 'jazyk je perzistentni v opts');
 PWE::TestEnv::finish($E);
+$E->{'CONF'}->{'pwe'}->{'opts_save_last'} = 0;    # dal uz vychozi chovani enginu
 
 # --- validace cookie ---------------------------------------------------------
 PWE::TestEnv::request($E, sid => 'not-hex!');
@@ -197,7 +203,7 @@ SKIP: {
 PWE::TestEnv::request($E, page => 'tPage', func => 'default');
 my $before = $U->getSid();
 my $regen  = $U->regenerateSid();
-like($regen, qr/^C0[0-9A-F]{32}$/, 'regenerateSid: nove sid ma tvar C0 + md5hex (HTTP)');
+like($regen, qr/^C0[0-9A-F]{32}$/, 'regenerateSid: nove sid ma tvar C0 + 32 hex (HTTP)');
 isnt($regen, $before, 'regenerateSid: sid se zmenilo');
 is($U->getSid(), $regen, 'regenerateSid: getSid vraci nove sid (cookie_id pro printHttpHeader)');
 $U->setOpts('after', 'k4');
@@ -221,7 +227,7 @@ foreach my $bad ('C0ABC', 'C0' . ('A' x 31), 'C0' . ('A' x 33), 'C2' . ('A' x 32
     PWE::TestEnv::finish($E);
 }
 PWE::TestEnv::request($E, sid => 'C0' . ('a' x 32));
-is($U->getSid(), 'C0' . ('a' x 32), 'C0 + 32 hex znaku (male pismo) je platne sid');
+is($U->getSid(), 'C0' . ('A' x 32), 'C0 + 32 hex znaku malym pismem je platne sid, prevede se na velka pismena');
 PWE::TestEnv::finish($E);
 PWE::TestEnv::request($E, sid => 'C1' . ('F' x 32), env => {HTTPS => 'on'});
 is($U->getSid(), 'C1' . ('F' x 32), 'C1 + 32 hex znaku pres HTTPS je platne sid');

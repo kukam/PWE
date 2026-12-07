@@ -64,13 +64,13 @@ sub loadServices {
 =head2 B<[Private] registerServices()>
 
     Pro kazdou nactenou sluzbu provede injektaz ostatnich sluzeb (registerService).
-    Poradi nacitani je abecedni, injektaz probiha az po nacteni vsech - poradi tedy nehraje roli.
+    Poradi nacitani i injektaze je abecedni; injektaz probiha az po nacteni vsech sluzeb.
 
 =cut
 
 sub registerServices {
     my $self = shift;
-    foreach my $service (@{$self->getLoadServicesList()}) {
+    foreach my $service (sort @{$self->getLoadServicesList()}) {
         $LOG->delay("service_register_$service");
         $self->registerService($service);
         $LOG->delay("service_register_$service", "Registring dependency for service : $service");
@@ -151,41 +151,42 @@ sub findServices {
 
     Nacte modul Services::<service>::<service>, zavola konstruktor se singletony enginu
     a ulozi seznam verejnych metod. Pri chybe sluzbu odregistruje a vrati 0, jinak 1.
+    Nazev musi byt platny nazev balicku; modul se nacita pres require souboru a konstruktor
+    se vola jako metoda tridy (nazev adresare se nevyhodnocuje jako kod).
 
 =cut
 
 sub loadService {
     my ($self, $service) = @_;
 
-    eval "local \$SIG{__DIE__} = 'DEFAULT'; require Services::${service}::${service};";
+    unless (defined($service) and !ref($service) and $service =~ /\A[A-Za-z_][A-Za-z0-9_]*\z/) {
+        $LOG->error("loading service: invalid service name (must be a package name) [ SKIPPED ]");
+        return 0;
+    }
 
-    if ($@) {
+    my $class = "Services::${service}::${service}";
+
+    unless (eval { local $SIG{__DIE__} = 'DEFAULT'; require "Services/$service/$service.pm"; 1 }) {
         chomp($@);
         $LOG->error("$@");
         $LOG->error("loading service: failed to load $service");
         return 0;
     }
 
-    # BEZ TOHOTO SE NEDAJI PREDAT GLOBALNI PROMENE
-    my $log      = $LOG;
-    my $dbi      = $DBI;
-    my $web      = $WEB;
-    my $user     = $USER;
-    my $conf     = $CONF;
-    my $validate = $VALIDATE;
-    my $entities = $ENTITIES;
+    my $object = eval { local $SIG{__DIE__} = 'DEFAULT'; $class->new($CONF, $LOG, $VALIDATE, $DBI, $ENTITIES, $USER, $WEB); };
+    my $error  = $@;
+    $self->{'services'}->{$service} = $object if (!$error and ref($object));
 
-    eval "local \$SIG{__DIE__} = 'DEFAULT'; \$self->{'services'}->{\$service} = new Services::${service}::${service}(\$conf,\$log,\$validate,\$dbi,\$entities,\$user,\$web);";
-    if ($@ or !$self->isExistService($service)) {
-        chomp($@);
-        $LOG->error("$@");
+    if ($error or !$self->isExistService($service)) {
+        chomp($error);
+        $LOG->error("$error");
         $LOG->error("loading service: failed construction of $service [ FAILED ]");
         $self->unloadService($service);
         return 0;
     }
 
     # SET METHOD LIST
-    foreach my $method (@{Class::Inspector->methods("Services::$service\:\:$service", 'full', 'public')}) {
+    foreach my $method (@{Class::Inspector->methods($class, 'full', 'public') || []}) {
         $method =~ s/.*\:\://;
         $self->{'methods'}->{$service}->{$method} = 1;
     }
@@ -205,14 +206,16 @@ sub loadService {
 sub registerService {
     my ($self, $service) = @_;
 
+    return 0 unless ($self->isExistService($service));
+
     # REGISTR SERVICES OBJECTS
-    foreach my $method (keys %{$self->{'methods'}->{$service}}) {
+    foreach my $method (sort keys %{$self->{'methods'}->{$service}}) {
         if ($method =~ /^Service_(\S+)$/) {
             if ($self->isExistService($1)) {
                 my $SERVICE = $self->getServiceObject($1);
                 $self->callServiceMethod($service, "Service_$1", $SERVICE);
             } else {
-                $LOG->error("Registred service object $1 not exist!");
+                $LOG->error("Service $service: registred service object $1 not exist!");
                 $self->unloadService($service);
                 return 0;
             }
@@ -242,8 +245,13 @@ sub autostart {
 =head2 B<[Private] callServiceMethod($service,$method,$value)>
 
     Bezpecne (eval) zavola metodu sluzby s jednim argumentem. Vraci (1,$navrat) pri uspechu,
-    (0,undef) pokud sluzba/metoda neexistuje, (2,undef) pri padu - sluzba se odregistruje,
-    posle se e-mail report a sluzba se znovu nacte.
+    (0,undef) pokud sluzba/metoda neexistuje, (2,undef) pri padu - chyba se zaloguje a posle
+    se e-mail report.
+
+    Sluzba po padu zustava v registru jako TATAZ instance. Stranky, vzhledy a ostatni sluzby
+    ji dostaly pri startu pres Service_<X> a drzi ji ve svych promennych; nova instance by
+    dostavala newRequest()/flush() od enginu, zatimco kod webu by dal pracoval se starou,
+    kterou uz nikdo necisti (data jednoho navstevnika by videli dalsi).
 
 =cut
 
@@ -263,10 +271,8 @@ sub callServiceMethod {
         chomp($@);
         my $error = $@;
         $LOG->error($error);
-        $LOG->error("Loading service: $service [ CRASHED ]");
-        $self->unloadService($service);
+        $LOG->error("SERVICE : $service METHOD: $method [ CRASHED ]");
         $LOG->sendErrorReport("SERVICE", $service, $method, $error);
-        $self->loadService($service);
         return (2, undef);
     }
 
@@ -275,14 +281,13 @@ sub callServiceMethod {
 
 =head2 B<[Private] unloadService($service)>
 
-    Odregistruje sluzbu (smaze objekt a seznam metod).
+    Odregistruje sluzbu (smaze objekt a seznam metod). Pouziva se jen pri startu (sluzba,
+    ktera se nenacetla nebo ji chybi zavislost).
 
 =cut
 
 sub unloadService {
     my ($self, $service) = @_;
-
-    eval "no Services::${service}::${service};";
 
     delete $self->{'services'}->{$service};
     delete $self->{'methods'}->{$service};
@@ -293,7 +298,9 @@ sub unloadService {
 =head2 B<[Private] validate([ 'Services::<service>::<metoda>', $error_key, $value, @args ])>
 
     Zavola validacni metodu sluzby (z pravidel 'rules'). Definovany navrat = OK (undef),
-    undef = chyba -> vraci $error_key. Pri padu metody sluzbu odregistruje a die.
+    undef = chyba -> vraci $error_key. Pri padu metody zaloguje, posle report a die; sluzba
+    zustava nactena (tataz instance, viz callServiceMethod). Libs::Pages::callPageFunc
+    vyjimku odchyti a request skonci kodem 500.
 
 =cut
 
@@ -321,10 +328,8 @@ sub validate {
         my $error = $@;
         $LOG->error($error);
         $LOG->error("SERVICE : $service [ CRASHED ]");
-        $self->unloadService($service);
         $LOG->sendErrorReport("SERVICE", $service, $method, $error);
-        die "Internal error, unknown method service:$service, method:$method";
-        exit;
+        die "Internal error, unknown method service:$service, method:$method\n";
     }
 
     return $error unless (defined($result));
@@ -355,7 +360,8 @@ sub getServiceObject {
     if ($self->isExistService($service)) {
         return $self->{'services'}->{$service};
     } else {
-        $LOG->error("Unknown service $service !");
+        $LOG->error("Unknown service " . (defined($service) ? $service : '(undef)') . " !");
+        return undef;
     }
 }
 
@@ -397,14 +403,14 @@ sub KOMODO {
     return;
     require Libs::Config;
     require Libs::Log;
-    require Libs::DBI;
+    require Libs::MyDBI;
     require Libs::User;
     require Libs::Web;
     require Libs::Validate;
     require Libs::Entities;
     $LOG      = new Libs::Log;
     $CONF     = new Libs::Config;
-    $DBI      = new Libs::DBI;
+    $DBI      = new Libs::MyDBI;
     $USER     = new Libs::User;
     $WEB      = new Libs::Web;
     $VALIDATE = new Libs::Validate;

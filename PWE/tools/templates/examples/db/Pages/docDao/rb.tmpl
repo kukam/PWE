@@ -1,0 +1,32 @@
+[% # RESOURCE BUNDLE (CZE) - dokumentace: databaze - dotazy %]
+
+[% SET rb.h1 = "Databáze: dotazy" %]
+[% SET rb.intro = "Objekt <code>\$DBI</code> drží spojení s databázemi z konfigurace (<code>dbi.db1</code> v <code>conf/database.conf</code>). Tato stránka jen čte z tabulky <code>doc_peaks</code>, kterou spolu s daty založila migrace schématu (<code>conf/&lt;profil&gt;.dbversion</code>)." %]
+
+[% SET rb.select_title = "Výběr s vázanými hodnotami" %]
+[% SET rb.select_text = "<code>\$DBI-&gt;select(databáze, dotaz, hodnoty)</code>: dotaz se píše bez slova <code>SELECT</code> a hodnoty z requestu se předávají jen polem vázaných hodnot &ndash; nikdy se nespojují do textu dotazu, takže není co napadnout (SQL injection). Text dotazu se smí skládat jen z pevných řetězců. Zkus hledat <code>' OR 1=1 --</code> nebo <code>%</code>." %]
+[% SET rb.select_min = "Nejmenší výška v metrech" %]
+[% SET rb.select_q = "část názvu" %]
+[% SET rb.select_submit = "Hledat" %]
+[% SET rb.select_empty = "Žádný vrchol neodpovídá." %]
+[% SET rb.col_name = "Vrchol" %]
+[% SET rb.col_range = "Pohoří" %]
+[% SET rb.col_height = "Výška" %]
+[% SET rb.col_peaks = "Vrcholů" %]
+[% SET rb.col_highest = "Nejvyšší" %]
+[% SET rb.col_first = "První výstup" %]
+
+[% SET rb.aggregate_title = "Agregace a chyba dotazu" %]
+[% SET rb.aggregate_text = "Dotaz může obsahovat cokoli, co umí databáze &ndash; agregace, spojení tabulek, poddotazy. Dotaz bez hodnot dostane prázdné pole. Zda poslední dotaz skončil chybou, říká <code>\$DBI-&gt;error(databáze)</code>. Pro zápis jsou metody <code>insert</code>, <code>update</code>, <code>delete</code> a <code>commit</code>; nepotvrzený zápis engine na konci requestu vrátí zpět." %]
+
+[% SET rb.dao_title = "Řádek tabulky jako objekt DAO" %]
+[% SET rb.dao_text = "<code>\$DBI-&gt;getDAO(databáze, tabulka, id)</code> načte řádek podle primárního klíče jako objekt: sloupce jsou jeho metody, <code>hasPrimaryValue()</code> říká, zda řádek existuje. Stejný objekt umí řádek i změnit (<code>flush</code>, <code>commit</code>) &ndash; to ukazuje stránka o entitách. Klikni na název vrcholu v první tabulce." %]
+[% SET rb.dao_hint = "Zatím není vybrán žádný vrchol." %]
+[% SET rb.dao_missing = "Vrchol s tímto id neexistuje:" %]
+
+[% SET rb.msg.error_min = "Nejmenší výška musí být číslo (nejvýše pět číslic)." %]
+[% SET rb.msg.error_q = "Hledaný text smí mít nejvýše 40 bajtů a nesmí obsahovat řídicí znaky." %]
+[% SET rb.msg.error_id = "Neplatné id vrcholu." %]
+
+[% # POZOR: soubor rb*.tmpl musi koncit prazdnym radkem (bug parseru) %]
+

@@ -57,6 +57,7 @@ our @EXPORT_OK = qw(
     image_registry image_tag image_tag_valid image_version image_names profile_image dockerfile_base
     engine_image_excludes engine_image_entries
     write_file symlink_rel read_conf conf_languages run_cgi parse_response shell_quote
+    module_dirs core_allowed is_identifier
 );
 
 # Image PWE (bez registru a tagu) a zrusene image starsich usporadani (jen pro rady v hlaskach).
@@ -362,7 +363,9 @@ sub has_docker {
     skript z <repo>/PWE/tools/ se tedy spusti jako /PWE/PWE/tools/<skript>. Do kontejneru se
     predaji PWE_IMAGE_REGISTRY, PWE_IMAGE_TAG a PWE_TEST_IMAGE, aby tam image_tag() a
     docker_image() vracely totez co na hostiteli (PWE_IMAGE_TAG jen kdyz neni nastaveno
-    PWE_TEST_IMAGE - s nim se tag nepouziva ani nekontroluje). Neni-li image v lokalnim Dockeru,
+    PWE_TEST_IMAGE - s nim se tag nepouziva ani nekontroluje), a vsechny promenne PWE_CONF_*
+    volajiciho krome PWE_CONF_pwe_home a PWE_CONF_pwe_core (prepisy konfigurace webu plati
+    i v kontejneru; predava se jen jmeno promenne, hodnota neni v prikazove radce). Neni-li image v lokalnim Dockeru,
     vypise se rada, jak ho ziskat (docker ho jinak zkusi stahnout z registru). Pokud docker neni
     k dispozici, skonci chybou.
 
@@ -386,6 +389,12 @@ sub ensure_modules {
     if (length(_env('PWE_TEST_IMAGE'))) { push(@cmd, '-e', "PWE_TEST_IMAGE=$image"); }
     else                                { push(@cmd, '-e', 'PWE_IMAGE_TAG=' . image_tag()); }
     push(@cmd, '--user', "$<:" . (split(/\s+/, $())[0]) if ($^O eq 'linux');
+    # Prepisy konfigurace z prostredi volajiciho (PWE_CONF_<sekce>_<klic>) plati i v kontejneru - jinak by
+    # napr. smtp-test.pl bezel s jinym nastavenim nez na hostiteli. Predava se jen jmeno promenne (hodnota
+    # se nedostane do vypisu procesu); koreny pwe.home a pwe.core se nepredavaji (cesty hostitele v kontejneru neplati).
+    foreach my $name (sort grep { /^PWE_CONF_[A-Za-z0-9_]+$/ and !/^PWE_CONF_pwe_(?:home|core)$/ } keys %ENV) {
+        push(@cmd, '-e', $name);
+    }
     push(@cmd, $image, '-I/PWE/PWE/tools/lib', @args);
     print STDERR "[tools] chybi moduly @missing -> spoustim v kontejneru $image\n";
     print STDERR _image_missing_note($image);
@@ -444,7 +453,8 @@ sub _image_missing_note {
 =head2 B<[Public] write_file($cesta,$obsah,%volby)>
 
     Zapise soubor (vytvori chybejici adresare). Volba exec => 1 nastavi prava 0755.
-    Volba keep => 1 existujici soubor neprepise (vraci 0). Vraci 1 pri zapisu.
+    Volba keep => 1 existujici soubor neprepise (vraci 0). Vraci 1 pri zapisu; kdyz se zapis
+    nepovede (plny disk, kvota), skonci chybou - neuplny soubor se nehlasi jako vytvoreny.
 
 =cut
 
@@ -454,8 +464,8 @@ sub write_file {
     make_path(dirname($path)) unless (-d dirname($path));
     open(my $fh, '>', $path) or die "Nelze zapsat $path: $!\n";
     binmode($fh);
-    print $fh $content;
-    close($fh);
+    print {$fh} $content or die "Nelze zapsat $path: $!\n";
+    close($fh) or die "Nelze zapsat $path: $!\n";
     chmod(0755, $path) if ($o{'exec'});
     return 1;
 }
@@ -483,6 +493,8 @@ sub symlink_rel {
 =head2 B<[Public] read_conf($webapp)>
 
     Nacte conf/web.conf webu (Perl hash literal pres do()) bez enginu. Pri chybe die.
+    POZOR: soubor se vyhodnoti jako kod Perlu stejne jako v enginu (Libs::Config) - nastroje
+    proto nad cizim webem spoustej jen tehdy, kdyz jeho konfiguraci duverujes.
 
 =cut
 
@@ -493,6 +505,60 @@ sub read_conf {
     my $conf = do($file);
     die "Chyba v $file: " . ($@ || $! || 'nevraci hash') . "\n" unless (ref($conf) eq 'HASH');
     return $conf;
+}
+
+=head2 B<[Public] module_dirs($conf)>
+
+    Vraci hash { pages => 'Pages', sites => 'Sites', services => 'Services', entities => 'Entities' }
+    s adresari modulu webu podle conf pwe.<typ>_dir (bez lomitek). Chybejici klic = stejna vychozi
+    hodnota jako v enginu (Libs::Config::getModuleRoots): ucfirst(<typ>), tedy Pages, Sites, ...
+
+=cut
+
+sub module_dirs {
+    my ($conf) = @_;
+    my %dir;
+    foreach my $type (qw(pages sites services entities)) {
+        my $d = (ref($conf) eq 'HASH' and ref($conf->{'pwe'}) eq 'HASH') ? $conf->{'pwe'}->{"${type}_dir"} : undef;
+        $d = ucfirst($type) . "/" unless (defined($d) and length($d));
+        $d =~ s{/+$}{};
+        $d =~ s{^/+}{};
+        $dir{$type} = $d;
+    }
+    return %dir;
+}
+
+=head2 B<[Public] core_allowed($conf,$typ)>
+
+    Ktere moduly typu $typ (pages | sites | services | entities) si web bere z enginu podle conf
+    pwe.core_<typ> - stejna pravidla jako Libs::Config::getModuleRoots: pole nazvu, retezec nazvu
+    oddelenych carkou, "*" = vse; chybejici klic = vychozi seznam enginu (core_pages = css, errorPage,
+    systemPage; core_sites = Default; core_services a core_entities prazdne). Vraci hash
+    { nazev => 1 }, nebo undef = povoleno vse.
+
+=cut
+
+sub core_allowed {
+    my ($conf, $type) = @_;
+    my %def  = ('pages' => ['css', 'errorPage', 'systemPage'], 'sites' => ['Default'], 'services' => [], 'entities' => []);
+    my $list = (ref($conf) eq 'HASH' and ref($conf->{'pwe'}) eq 'HASH') ? $conf->{'pwe'}->{"core_$type"} : undef;
+    $list = ($def{$type} || []) unless (defined($list));
+    return {map { $_ => 1 } @{$list}} if (ref($list) eq 'ARRAY');
+    return undef if ($list eq '*');
+    return {map { $_ => 1 } grep { length } split(/\s*,\s*/, $list)};
+}
+
+=head2 B<[Public] is_identifier($retezec)>
+
+    Vraci 1, kdyz je $retezec platny nazev modulu (pismeno a dale pismena, cislice a podtrzitko,
+    nejvyse 64 znaku, bez koncoveho noveho radku), jinak 0. Nazvy z prikazove radky se vkladaji
+    do generovaneho kodu Perlu - nic jineho nez identifikator tam nesmi.
+
+=cut
+
+sub is_identifier {
+    my ($s) = @_;
+    return (defined($s) and $s =~ /\A[A-Za-z][A-Za-z0-9_]{0,63}\z/) ? 1 : 0;
 }
 
 =head2 B<[Public] conf_languages($conf)>

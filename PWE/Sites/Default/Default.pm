@@ -133,15 +133,6 @@ sub getResourceBundleList { my $self = shift; return $WEB->getResourceBundleList
 
 sub setIDP                { my $self = shift; return $WEB->setIDP(@_); }
 
-=head2 B<[Public] findResourceBundles(...)>
-
-    Deleguje na Libs::Web (metoda findResourceBundles v Libs::Web aktualne neexistuje -
-    volani skonci chybou; ponechano kvuli kompatibilite generovanych vzhledu).
-
-=cut
-
-sub findResourceBundles   { my $self = shift; return $WEB->findResourceBundles(@_); }
-
 =head2 B<[Public] setAjax($id,$html)>
 
     Deleguje na Libs::Web::setAjax (pridani polozky do AJAX odpovedi).
@@ -168,7 +159,8 @@ sub getValue              { my $self = shift; return $WEB->getValue(@_); }
 
 =head2 B<[Private] AUTOLOAD(...)>
 
-    Vse ostatni deleguje na Libs::Web - vzhled ma automaticky cele API render vrstvy.
+    Vse ostatni deleguje na Libs::Web - vzhled ma automaticky cele API render vrstvy
+    (getMessenger, redirect, url, absUrl, setMeta, ...).
 
 =cut
 
@@ -193,7 +185,7 @@ sub KOMODO {
     require Libs::Config;
     require Libs::Log;
     require Libs::Validate;
-    require Libs::DBI;
+    require Libs::MyDBI;
     require Libs::Entities;
     require Libs::User;
     require Libs::Web;
@@ -201,7 +193,7 @@ sub KOMODO {
     $CONF     = new Libs::Config;
     $LOG      = new Libs::Log;
     $VALIDATE = new Libs::Validate;
-    $DBI      = new Libs::DBI;
+    $DBI      = new Libs::MyDBI;
     $ENTITIES = new Libs::Entities;
     $USER     = new Libs::User;
     $WEB      = new Libs::Web;

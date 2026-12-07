@@ -32,7 +32,7 @@ use strict;
 
 # Vychozi moduly enginu, ktere web dostane, kdyz v conf nenastavi pwe.core_<typ>.
 my %DEFAULT_CORE = (
-    'pages'    => ['css', 'errorPage', 'systemPage', 'pweCreator'],
+    'pages'    => ['css', 'errorPage', 'systemPage'],
     'sites'    => ['Default'],
     'services' => [],
     'entities' => [],
@@ -51,6 +51,11 @@ my %DEFAULT_CORE = (
     klic, ktery v konfiguraci uz existuje (ochrana proti preklepum). Nazev sekce i klice smi
     obsahovat podtrzitko (napr. PWE_CONF_smtp_primary_authpw = sekce smtp_primary, klic authpw):
     zkousi se kazde rozdeleni jmena na "sekce_klic" a pouzije se prvni, kde sekce i klic existuji.
+
+    Prepinac pwe.development se po nacteni (vcetne prepisu z prostredi) prevede na 1/0 prisne:
+    vyvojovy rezim zapina jen 1, true, yes nebo on (bez ohledu na velikost pismen). Cokoli jineho
+    - i neprazdne retezce false, off, no - znamena 0, takze PWE_CONF_pwe_development=false
+    vyvojovy rezim NEZAPNE (viz isDevelopment).
 
     Pri chybejicim nebo neplatnem hlavnim konfiguraku metoda die (server nenastartuje).
 
@@ -99,7 +104,34 @@ sub new {
         $self->{'pwe'}->{$key} = _dir($self->{'pwe'}->{$key});
     }
 
+    # Vyvojovy rezim: prisne 1/0 (retezec "false" z prostredi je v Perlu pravdivy - nesmi rezim zapnout).
+    # Normalizuje se jen existujici klic, aby getValue() i sablony (conf_development) videly stejnou hodnotu.
+    if (exists($self->{'pwe'}->{'development'})) {
+        $self->{'pwe'}->{'development'} = _bool($self->{'pwe'}->{'development'});
+    }
+
     return $self;
+}
+
+# Prisny prevod prepinace z konfigurace nebo prostredi na 1/0: pravda je jen 1, true, yes, on.
+sub _bool {
+    my ($value) = @_;
+    return 0 unless (defined($value) and !ref($value));
+    return ($value =~ /\A\s*(?:1|true|yes|on)\s*\z/i) ? 1 : 0;
+}
+
+=head2 B<[Public] isDevelopment()>
+
+    Vraci 1, kdyz je zapnuty vyvojovy rezim (conf pwe.development, prepis PWE_CONF_pwe_development),
+    jinak 0. Zapina ho jen hodnota 1, true, yes nebo on; chybejici klic, 0, prazdna hodnota i retezce
+    false / off / no znamenaji vypnuto. Vyvojovy rezim je urcen jen pro vyvoj (vypis dat sablon,
+    u vygenerovaneho webu skupina admin pro kazdeho navstevnika) - v provozu musi byt vypnuty.
+
+=cut
+
+sub isDevelopment {
+    my $self = shift;
+    return _bool($self->getValue('pwe', 'development', 0));
 }
 
 # Normalizace cesty adresare: koncove lomitko; relativni cesta bez ./ dostane ./ (kvuli do()).
@@ -230,7 +262,7 @@ sub resolveDir {
       - adresar enginu (pwe.core, jen pokud se lisi od webu): allowed = hash povolenych nazvu
         podle conf pwe.core_<type> (pole nazvu, nebo retezec "*" = vse -> undef).
 
-    Vychozi hodnoty, kdyz conf klic chybi: core_pages = css, errorPage, systemPage, pweCreator;
+    Vychozi hodnoty, kdyz conf klic chybi: core_pages = css, errorPage, systemPage;
     core_sites = Default; core_services = []; core_entities = []. Web tak v conf/web.conf explicitne
     rika, co si z enginu bere, napr. core_services => ['Session', 'DBTable', 'Email'].
 

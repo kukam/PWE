@@ -1,0 +1,33 @@
+[% PROCESS templates/resource_bundle.tmpl %]
+[% WRAPPER Services/DocSource/page.html %]
+
+[% WRAPPER Services/DocSource/example.html title=rb.inject_title text=rb.inject_text code=[doc.source.injectDocSource, doc.source.show, doc.source.statsTemplate] %]
+[% # doc:begin statsTemplate %]
+<dl class="mb-0">
+  <dt>[% rb.stats_requests %]</dt><dd>[% stats.requests | html %]</dd>
+  <dt>[% rb.stats_uptime %]</dt><dd class="mb-0">[% stats.uptime | html %] s</dd>
+</dl>
+[% # doc:end statsTemplate %]
+[% END %]
+
+[% WRAPPER Services/DocSource/example.html title=rb.service_title text=rb.service_text code=[doc.source.constructor, doc.source.hook, doc.source.stats] %]
+<p class="mb-0">[% rb.service_result %]</p>
+[% END %]
+
+[% WRAPPER Services/DocSource/example.html title=rb.validator_title text=rb.validator_text code=[doc.source.attributes, doc.source.validator, doc.source.topic, doc.source.topicForm] %]
+[% # doc:begin topicForm %]
+<form action="[% script_name | html %]" method="GET" class="row g-2 mb-3">
+  <input type="hidden" name="page" value="docServices" />
+  <input type="hidden" name="func" value="topic" />
+  <div class="col"><input type="text" class="form-control" name="topic" maxlength="40" value="[% parameters.topic || 'docPage' | html %]" aria-label="[% rb.topic_label %]" /></div>
+  <div class="col-auto"><button type="submit" class="btn btn-primary">[% rb.topic_submit %]</button></div>
+</form>
+[% IF topic %]
+<p class="mb-0">[% rb.topic_found %] <a href="[% pwe.url(page=topic) | html %]">[% rb.doc_topic.$topic %]</a></p>
+[% ELSE %]
+<p class="mb-0 text-body-secondary">[% rb.topic_hint %]</p>
+[% END %]
+[% # doc:end topicForm %]
+[% END %]
+
+[% END %]

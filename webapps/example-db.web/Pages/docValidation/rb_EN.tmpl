@@ -1,0 +1,32 @@
+[% # RESOURCE BUNDLE (EN) - documentation: input validation %]
+
+[% SET rb.h1 = "Input validation" %]
+[% SET rb.intro = "Input is not checked by hand inside the action. In its constructor the page describes what the action expects and the engine runs the checks <strong>before</strong> calling it; when the input fails, the method named in the <code>error</code> attribute is called instead of the action." %]
+
+[% SET rb.rules_title = "The defined and rules attributes, a custom validator" %]
+[% SET rb.rules_text = "<code>defined</code> lists the required parameters, <code>rules</code> the rules for their values. A validator without a prefix is a method of <code>Libs::Validate</code> (<code>is_email</code>, <code>is_integer</code>, <code>is_between</code>, <code>is_regx</code>, <code>is_enum</code>, &hellip;), with the <code>Pages::</code> or <code>Services::</code> prefix it is a method of a page or a service. Anchor regular expressions with <code>\\A</code> and <code>\\z</code> &ndash; the <code>\$</code> character also accepts a value with a trailing newline. Try sending the empty form, the age 7 or the nickname <code>admin</code>." %]
+[% SET rb.field.email = "E-mail (required)" %]
+[% SET rb.field.age = "Age (required, 18 to 120)" %]
+[% SET rb.field.zip = "ZIP code (optional, five digits)" %]
+[% SET rb.field.nick = "Nickname (optional, 3 to 20 ASCII characters)" %]
+[% SET rb.form_submit = "Check" %]
+[% SET rb.checked_ok = "The input passed, the engine called the <code>check</code> action:" %]
+
+[% SET rb.error_title = "The error method and error texts" %]
+[% SET rb.error_text = "The <code>error</code> method receives an array of error keys. The engine template <code>templates/messenger.html</code> prints the text <code>rb.msg.&lt;key&gt;</code> from the page's <code>rb.tmpl</code> for each key. The form is filled in again with the submitted values from the <code>parameters</code> variable &ndash; always through the <code>| html</code> filter. The engine writes every failed rule to the log as an error; password and token values are masked in the log." %]
+[% SET rb.error_keys = "Error keys received by the <code>error</code> method:" %]
+[% SET rb.error_none = "No error yet &ndash; send the form with an invalid value." %]
+
+[% # doc:begin texts %]
+[% SET rb.msg.error_exist__email = "Fill in the e-mail." %]
+[% SET rb.msg.error_exist__age = "Fill in the age." %]
+[% SET rb.msg.error_email = "The e-mail is not valid." %]
+[% SET rb.msg.error_age = "The age must be a whole number." %]
+[% SET rb.msg.error_age_range = "The age must be between 18 and 120." %]
+[% SET rb.msg.error_zip = "A ZIP code has five digits, for example 110 00." %]
+[% SET rb.msg.error_nick = "A nickname may contain 3 to 20 ASCII letters, digits and underscores." %]
+[% SET rb.msg.error_nick_taken = "This nickname is taken." %]
+[% # doc:end texts %]
+
+[% # POZOR: soubor rb*.tmpl musi koncit prazdnym radkem (bug parseru) %]
+

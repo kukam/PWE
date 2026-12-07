@@ -1,0 +1,39 @@
+[% # RESOURCE BUNDLE (CZE) - dokumentace: databaze - entity %]
+
+[% SET rb.h1 = "Databáze: entity" %]
+[% SET rb.intro = "Entita je modul v <code>Entities/&lt;Název&gt;/</code> nad jednou tabulkou: její objekt je jeden řádek, sloupce jsou metody. Práci s entitami patří do služby, stránka jen předává zkontrolovaný vstup. Ukázka jsou poznámky: každý návštěvník vidí a mění jen své." %]
+
+[% SET rb.entity_title = "Entita a služba, která zapisuje" %]
+[% SET rb.entity_text = "Entita <code>DocNote</code> jen řekne, nad kterou tabulkou stojí; sloupce si engine načte z databáze při startu. Služba vytvoří objekt (<code>createEntityObject</code>), nastaví sloupce &ndash; setter hodnotu zkontroluje podle typu a délky sloupce &ndash; a zapíše: <code>flush()</code> pošle INSERT nebo UPDATE, <code>error()</code> ohlásí chybu, <code>commit()</code> zápis potvrdí a <code>rollback()</code> vrátí. Bez <code>commit</code> engine zápis na konci requestu vrátí zpět. Tabulku <code>doc_notes</code> založil krok migrace v <code>conf/&lt;profil&gt;.dbversion</code>; kostru entity vytvoří <code>make module TYPE=entity</code>." %]
+[% SET rb.note_title = "Nová poznámka" %]
+[% SET rb.note_add = "Přidat" %]
+[% SET rb.limit_owner = "Meze ukázky: poznámek na návštěvníka" %]
+[% SET rb.limit_total = "celkem" %]
+[% SET rb.limit_hours = "poznámka se smaže po" %]
+
+[% SET rb.page_title = "Stránka: jen POST, pravidla a přesměrování" %]
+[% SET rb.page_text = "Akce, které zapisují, přijímají jen POST (atribut <code>method</code>), formulář nese token proti CSRF a vstup má pravidla. Po zápisu stránka uloží zprávu a přesměruje. Zkus přidat poznámku <code>&lt;script&gt;alert(1)&lt;/script&gt;</code> &ndash; uloží se tak, jak je, a escapuje se až při výpisu." %]
+[% SET rb.page_result = "Formulář této akce je v prvním rámečku, seznam poznámek níže." %]
+
+[% SET rb.list_title = "Čtení: jen vlastní řádky" %]
+[% SET rb.list_text = "Sloupec <code>owner</code> nese otisk id session návštěvníka (samotné id session je přihlašovací údaj a jinam se neukládá). Podmínka na vlastníka je součástí každého dotazu, takže cizí poznámku nelze zobrazit ani změnit, i kdyby někdo její id uhodl. Hodnoty z databáze tiskne šablona přes <code>| html</code>." %]
+[% SET rb.list_empty = "Zatím nemáš žádnou poznámku." %]
+[% SET rb.note_done = "Hotovo" %]
+[% SET rb.note_undo = "Vrátit" %]
+[% SET rb.note_remove = "Smazat" %]
+
+[% SET rb.change_title = "Úprava a smazání řádku" %]
+[% SET rb.change_text = "Řádek se načte s podmínkou (<code>where</code> a vázané hodnoty <code>conds</code>) nebo podle primárního klíče. Objekt bez načteného řádku je prázdný a <code>flush()</code> by ho vložil jako nový, proto se nejdřív ptáme <code>hasPrimaryValue()</code>. Změna sloupce a <code>flush()</code> pošle UPDATE jen změněných sloupců, <code>DELETE_ROW()</code> řádek smaže. Protože je stránka veřejná, má zápis meze a staré poznámky se mažou." %]
+[% SET rb.change_result = "Tlačítka Hotovo, Vrátit a Smazat u poznámek v seznamu volají tento kód." %]
+
+[% SET rb.msg.ok_added = "Poznámka přidána." %]
+[% SET rb.msg.ok_removed = "Poznámka smazána." %]
+[% SET rb.msg.error_limit = "Poznámku se nepodařilo přidat: máš jich už maximum (smaž některou), nebo je tabulka plná." %]
+[% SET rb.msg.error_missing = "Taková poznámka neexistuje nebo není tvoje." %]
+[% SET rb.msg.error_exist__title = "Vyplň text poznámky." %]
+[% SET rb.msg.error_exist__id = "Chybí id poznámky." %]
+[% SET rb.msg.error_title = "Poznámka smí mít 1 až 80 bajtů a nesmí obsahovat řídicí znaky." %]
+[% SET rb.msg.error_id = "Neplatné id poznámky." %]
+
+[% # POZOR: soubor rb*.tmpl musi koncit prazdnym radkem (bug parseru) %]
+

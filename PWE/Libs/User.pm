@@ -8,9 +8,14 @@ Libs::User - stav requestu a uzivatele: session cookie, parametry, skupiny, opts
 
 use strict;
 use Storable;
-use Digest::MD5 qw(md5_hex);
+use Encode ();
+use Errno qw(EEXIST);
+use Fcntl qw(O_WRONLY O_CREAT O_EXCL O_TRUNC);
+use Time::HiRes ();
 use File::Path qw(make_path);
-use File::Basename qw(basename);
+use Digest::SHA qw(hmac_sha256_hex);
+use MIME::Base64 qw(encode_base64);
+use Unicode::Normalize ();
 
 =head1 DESCRIPTION
 
@@ -18,13 +23,19 @@ use File::Basename qw(basename);
     zapnuta volba pwe.enable_opt, uchovava uzivatelska data mezi requesty v souboru opts
     (pwe.save_opt_to = file) nebo je necha ulozit aplikaci (db, typicky Services::Session).
 
-    Pri kazdem requestu se ulozena data nactou a vlozi do atributu:
+    Pri requestu se ulozena data nactou a vlozi do atributu:
 
       language       = jazyk uzivatele
-      lastpage       = predchozi stranka
-      lastfunc       = predchozi funkce
-      lastparameters = webove parametry z predchoziho requestu
       options        = univerzalni odkladaci misto pro vsechny stranky a sluzby (setOpts/getOpts)
+
+    Soubor session (opts) vznikne az ve chvili, kdy je co ulozit (nejaka hodnota v options nebo
+    jiny nez vychozi jazyk), a prepisuje se jen pri zmene stavu. Navstevnik bez stavu (robot,
+    monitoring) zadny soubor nezanecha. Soubor starsi nez pwe.expire_opts_time hodin (cas posledni
+    aktivity) se nenacte a smaze; stare soubory prubezne uklizi cleanupOpts().
+
+    Data predchoziho requestu (lastpage, lastfunc, lastenv, lastparameters) se ukladaji jen
+    s pwe.opts_save_last = 1 (vychozi 0) - bez hesel, tokenu a hlavicek Cookie/Authorization.
+    Soubor se pak pise pri kazdem requestu jako drive.
 
     Trida ke svemu fungovani nepotrebuje databazi. Pokud opts vypnete, musi perzistenci
     techto hodnot zajistit aplikace jinym zpusobem.
@@ -33,12 +44,27 @@ use File::Basename qw(basename);
 
 my ($CONF, $LOG, $VALIDATE, $DBI);
 
+# Zdroj nahodnych bajtu pro genToken() a session id. Zadna nahrada generatorem rand() neexistuje.
+our $RANDOM_DEVICE = '/dev/urandom';
+
+# Pripony, ktere saveUploadFile() neulozi nikdy, pokud je volajici vyslovne nepovoli volbou ext:
+# soubory, ktere muze webserver spustit nebo ktere meni jeho nastaveni. Dalsi pripony (html, svg, js...)
+# pridava konfigurace pwe.upload_deny_ext.
+our @UPLOAD_DENY_EXT = qw(php php3 php4 php5 php7 php8 phtml phar pht phps pl pm cgi fcgi py rb sh bash
+    jsp jspx asp aspx cfm shtml tmpl tt htaccess htpasswd);
+
+# Promenne prostredi ukladane do lastenv (jen s pwe.opts_save_last = 1).
+my @LASTENV_KEYS = qw(REMOTE_ADDR HTTP_USER_AGENT HTTP_HOST HTTP_REFERER REQUEST_METHOD REQUEST_URI SCRIPT_FILENAME SERVER_NAME HTTPS);
+
+# Parametry requestu, ktere se do lastparameters neukladaji nikdy (hesla, tokeny, platebni udaje).
+my $SENSITIVE_PARAM = qr/pass|pwd|heslo|token|secret|csrf|card|cvv|cvc/i;
+
 =head2 B<[Public] new($conf,$log,$validate,$dbi)>
 
     Konstruktor objektu uzivatele/requestu. Objekt je singleton - stav se plni v newRequest()
     a nuluje ve flush(). Drzi: sid (session cookie), page/func, uid, skupiny (group), env,
     vstupni parametry (parameters), data z minuleho requestu (lastpage, lastfunc, lastenv,
-    lastparameters), jazyk a univerzalni uloziste options (opts).
+    lastparameters - jen s pwe.opts_save_last = 1), jazyk a univerzalni uloziste options (opts).
 
 =cut
 
@@ -66,6 +92,14 @@ sub new {
         'lastparameters' => {},
         'options'        => {},
         'CGI'            => {},                                                    # CGI object
+        'sid_new'        => 0,                                                     # sid vzniklo v tomto requestu
+        'opt_loaded'     => 0,                                                     # stav nacten ze souboru opts
+        'opt_image'      => undef,                                                 # otisk nacteneho stavu (zapis jen pri zmene)
+        'old_sids'       => [],                                                    # sid zrusena v tomto requestu (soubory smaze flush)
+        'opt_new_count'  => 0,                                                     # nove soubory opts tohoto procesu (cleanupOpts)
+        'csrf'           => undef,                                                 # [sid, token] aktualniho requestu
+        'messenger_old'  => 0,                                                     # zprava (messenger) cekala uz na zacatku requestu
+        'messenger_new'  => 0,                                                     # zprava vznikla v tomto requestu
     };
 
     bless $self, $class;
@@ -75,11 +109,16 @@ sub new {
 =head2 B<[Public] newRequest($page,$func,$sid,$opt,$env,$cgi)>
 
     Zacatek requestu (vola pwe.fcgi). Overi session cookie: musi mit presne tvar prefix C0 (HTTP)
-    nebo C1 (HTTPS) + 32 hexadecimalnich znaku (md5); jiny tvar (kratsi, delsi, nehexovy - napr.
-    podstrceny pri session fixation) nebo "prehozena" cookie (C0 pres HTTPS a naopak) se zahodi
-    a vygeneruje se nova (generateSid: uc("C0|C1" . md5_hex(cas.random))). Nastavi IP do logu,
-    vychozi skupinu 'guest' a pokud je $opt zapnuty a existuje soubor opts, nacte z nej data
-    uzivatele (importUserData). Soubor: pwe.home/pwe.opts_dir/<prvni 3 znaky sid>/<sid>.bin.
+    nebo C1 (HTTPS) + 32 hexadecimalnich znaku (bez koncoveho noveho radku; mala pismena se prevedou
+    na velka). Jiny tvar nebo "prehozena" cookie (C0 pres HTTPS a naopak) se zahodi a vygeneruje se
+    nove sid (generateSid, nahodne bajty z /dev/urandom). Kontrola tvaru je jen hygiena vstupu:
+    sid, ktere ma spravny tvar, se prijme, i kdyz ho server nikdy nevydal - ochranou proti session
+    fixation je vymena sid po prihlaseni (regenerateSid / Services::Session::regenerate).
+
+    $opt zapina nacteni a ulozeni opts pro tento request; plati jen spolecne s pwe.enable_opt
+    (hodnota z requestu tedy session vypnute v konfiguraci nezapne). Nastavi IP do logu, vychozi
+    skupinu 'guest' a pri pwe.save_opt_to = file nacte data uzivatele ze souboru
+    pwe.home/pwe.opts_dir/<prvni 3 znaky sid>/<sid>.bin (loadOpts).
 
 =cut
 
@@ -87,58 +126,79 @@ sub newRequest {
     my ($self, $page, $func, $sid, $opt, $env, $cgi) = @_;
 
     # Ochrana proti podstrceni jineho tvaru cookie nez je povoleno, NEMAZAT!!!
-    # Presne C0/C1 + 32 hex znaku; volnejsi kontrola (jen "hex") pustila i cookie typu C0ABC.
-    $sid = ((defined($sid) and $sid =~ /^C[01][0-9A-Fa-f]{32}$/) ? $sid : undef);
+    # Presne C0/C1 + 32 hex znaku; volnejsi kontrola (jen "hex") pustila i cookie typu C0ABC
+    # a vzor s $ misto \z i hodnotu s koncovym novym radkem.
+    $sid = ((defined($sid) and !ref($sid) and $sid =~ /\AC[01][0-9A-Fa-f]{32}\z/) ? uc($sid) : undef);
+
+    $self->{'page'} = $page;
+    $self->{'func'} = $func;
+    $self->{'CGI'}  = $cgi;
+    $self->{'env'}  = $env;
 
     # HTTPS/HTTP (C1/C0)
     # Bezpecnostni pojistka, aby lidi nemohli chodit po webu (http) a
     # pak se prihlasili (https) a meli stejnou cookis!
-    my $https = ((defined($env->{'HTTPS'}) and ($env->{'HTTPS'} eq 'on')) ? 1 : 0);
+    my $https = $self->isHttps();
+    $sid = undef if (defined($sid) and ((substr($sid, 1, 1) eq '1') xor $https));
 
-    if (!defined($sid)) {
+    # opts jen kdyz je povoli konfigurace; hodnota z requestu je muze pro request jen vypnout
+    $opt = (($opt and $CONF->getValue("pwe", "enable_opt", 0)) ? 1 : 0);
 
-        # zadna nebo neplatna cookie -> nize se vygeneruje nova
-    } elsif (($sid =~ /^C0/) and $https) {
-        $sid = undef;
-    } elsif (($sid =~ /^C1/) and !$https) {
-        $sid = undef;
-    } elsif ($sid !~ /^C[0-1]{1}/) {
-        $sid = undef;
-    }
+    $self->{'opt'}        = $opt;
+    $self->{'sid_new'}    = 0;
+    $self->{'opt_loaded'} = 0;
+    $self->{'opt_image'}  = undef;
+    $self->{'old_sids'}   = [];
+    $self->{'csrf'}       = undef;
 
-    $self->{'page'} = $page;
-    $self->{'func'} = $func;
-    $self->{'sid'}  = $sid;
-    $self->{'opt'}  = $opt;
-    $self->{'CGI'}  = $cgi;
-    $self->{'env'}  = $env;
+    $self->{'messenger_old'} = 0;
+    $self->{'messenger_new'} = 0;
 
-    my $ip  = $self->getIP;
-    my $who = $self->getUserAgent();
-
-    $LOG->setIP($ip);
+    $LOG->setIP($self->getIP);
 
     unless ($sid) {
         $sid = $self->generateSid($https);
-        $LOG->debug("Generated new cookie_id:$sid");
-        $self->{'sid'} = $sid;
+        $self->{'sid_new'} = 1;
+        $LOG->debug("Generated new cookie_id:" . $self->maskSid($sid));
     }
+    $self->{'sid'} = $sid;
 
     # SET DEFAULT GROUP
     $self->addGroup('guest');
 
-    # READ OPTIONS
-    my $home = $CONF->getValue("pwe", "home");
-    my $opts = $CONF->getValue("pwe", "opts_dir");
-    my $sdir = substr($sid, 0, 3) . "/";
-    my $dir  = $home . $opts . $sdir;
-    my $file = $dir . $sid . ".bin";
-
-    # Import user data (only if exists file and is enabled opt load)
-    if (-f $file and $opt) {
-        my $data = $self->readFile($file);
-        $self->importUserData($data);
+    # READ OPTIONS (jen soubory; nove sid soubor mit nemuze, pri save_opt_to = db se soubor necte)
+    if ($opt and !$self->{'sid_new'} and $CONF->getValue("pwe", "save_opt_to", "file") eq "file") {
+        $self->loadOpts($sid);
     }
+
+    # zprava nactena ze session ceka z drivejsiho requestu (viz isStaleMessenger)
+    $self->{'messenger_old'} = 1 if ($self->existMessenger());
+}
+
+=head2 B<[Public] isHttps()>
+
+    Vraci 1, kdyz request prisel pres HTTPS (promenna prostredi HTTPS = "on" nebo "1", bez ohledu
+    na velikost pismen), jinak 0. Podle toho se voli prefix session id (C1/C0).
+
+=cut
+
+sub isHttps {
+    my $self  = shift;
+    my $https = (ref($self->{'env'}) eq 'HASH' ? $self->{'env'}->{'HTTPS'} : undef);
+    return ((defined($https) and !ref($https) and $https =~ /\A(?:on|1)\z/i) ? 1 : 0);
+}
+
+=head2 B<[Public] isNewSid()>
+
+    Vraci 1, kdyz session id vzniklo az v tomto requestu (klient neposlal platnou cookie, nebo
+    probehlo regenerateSid / destroySession), jinak 0. Services::Session podle toho vynecha
+    hledani radku, ktery jeste existovat nemuze.
+
+=cut
+
+sub isNewSid {
+    my $self = shift;
+    return ($self->{'sid_new'} ? 1 : 0);
 }
 
 =head2 B<[Public] getPage()>
@@ -199,35 +259,186 @@ sub getSid {
 
 =head2 B<[Public] regenerateSid()>
 
-    Vygeneruje nove session id (stejne jako newRequest: C0/C1 podle env HTTPS + md5_hex), ulozi
+    Vygeneruje nove session id (stejne jako newRequest: C0/C1 podle HTTPS + nahodne bajty), ulozi
     ho do objektu a vrati. Dalsi printHttpHeader() posle nove sid v Set-Cookie automaticky
-    (cookie_id se bere z getSid pri kazdem volani), opts se ve flush() ulozi uz pod novym sid.
+    (cookie_id se bere z getSid pri kazdem volani). Stav (opts, jazyk) se ve flush() ulozi pod nove
+    sid a soubor stareho sid se smaze - stare sid tedy po requestu neplati. S novym sid se meni
+    i CSRF token (csrfToken).
     Ochrana proti session fixation: volat po prihlaseni uzivatele, aby utocnikem podstrcena cookie
-    po prihlazeni neplatila. Web s DB session vola misto toho Services::Session::regenerate(), ktera
+    po prihlaseni neplatila. Web s DB session vola misto toho Services::Session::regenerate(), ktera
     zaroven presune radek tabulky session pod nove sid.
 
 =cut
 
 sub regenerateSid {
     my $self = shift;
-    my $https = ((defined($self->{'env'}->{'HTTPS'}) and ($self->{'env'}->{'HTTPS'} eq 'on')) ? 1 : 0);
-    my $sid = $self->generateSid($https);
-    $LOG->debug("Regenerated cookie_id:$sid (old:" . (defined($self->{'sid'}) ? $self->{'sid'} : '') . ")");
-    $self->{'sid'} = $sid;
+    my $old  = $self->{'sid'};
+    my $sid  = $self->generateSid($self->isHttps());
+    $LOG->debug("Regenerated cookie_id:" . $self->maskSid($sid) . " (old:" . (defined($old) ? $self->maskSid($old) : '') . ")");
+    push(@{$self->{'old_sids'}}, $old) if (defined($old) and length($old));
+    $self->{'sid'}        = $sid;
+    $self->{'sid_new'}    = 1;
+    $self->{'opt_loaded'} = 0;
+    $self->{'opt_image'}  = undef;
+    $self->{'csrf'}       = undef;
+    return $sid;
+}
+
+=head2 B<[Public] destroySession()>
+
+    Zrusi session (odhlaseni): vymaze opts a data predchoziho requestu, vrati vychozi jazyk, zrusi
+    uid a vyda nove session id, ktere vrati. Soubor puvodniho sid smaze flush() na konci requestu;
+    hodnoty nastavene po volani (napr. zprava "byl jste odhlasen") uz patri nove session. Skupiny
+    uzivatele nemeni - ty v kazdem requestu nastavuje sluzba uctu. Novou cookie posle
+    printHttpHeader() sam. Web s DB session vola Services::Session::destroySession(), ktera navic
+    smaze radek tabulky session.
+
+=cut
+
+sub destroySession {
+    my $self = shift;
+    my $old  = $self->{'sid'};
+    my $sid  = $self->generateSid($self->isHttps());
+    $LOG->debug("Session destroyed, new cookie_id:" . $self->maskSid($sid) . " (old:" . (defined($old) ? $self->maskSid($old) : '') . ")");
+    push(@{$self->{'old_sids'}}, $old) if (defined($old) and length($old));
+    $self->{'sid'}            = $sid;
+    $self->{'sid_new'}        = 1;
+    $self->{'opt_loaded'}     = 0;
+    $self->{'opt_image'}      = undef;
+    $self->{'csrf'}           = undef;
+    $self->{'uid'}            = undef;
+    $self->{'language'}       = @{$CONF->getValue("http", "languages", ["CZE"])}[0];
+    $self->{'lastpage'}       = undef;
+    $self->{'lastfunc'}       = undef;
+    $self->{'lastenv'}        = {};
+    $self->{'lastparameters'} = {};
+    $self->{'options'}        = {};
+    $self->{'messenger_old'}  = 0;
+    $self->{'messenger_new'}  = 0;
     return $sid;
 }
 
 =head2 B<[Private] generateSid($https)>
 
-    Vrati nove session id: uc("C0" | "C1" . md5_hex(cas . nahodne cislo)), prefix C1 pro HTTPS.
-    Pouziva newRequest a regenerateSid.
+    Vrati nove session id: "C0" (HTTP) nebo "C1" (HTTPS) + 32 hexadecimalnich znaku velkymi pismeny
+    ze 16 nahodnych bajtu (genToken). Pouziva newRequest, regenerateSid a destroySession.
 
 =cut
 
 sub generateSid {
     my ($self, $https) = @_;
-    my $ckey = time() . int(rand(999999999));
-    return uc(($https ? "C1" : "C0") . md5_hex($ckey));
+    return ($https ? "C1" : "C0") . uc($self->genToken(16));
+}
+
+=head2 B<[Private] randomBytes($count)>
+
+    Vrati $count nahodnych bajtu z jadra systemu ($RANDOM_DEVICE = /dev/urandom). Kdyz zarizeni
+    nejde otevrit nebo neda dost bajtu, skonci vyjimkou (die) - generator rand() se nepouzije nikdy.
+
+=cut
+
+sub randomBytes {
+    my ($self, $count) = @_;
+    my $device = $RANDOM_DEVICE;
+    open(my $fh, '<:raw', $device) or die "Libs::User: cannot open random device $device: $!\n";
+    my $bytes = '';
+    while (length($bytes) < $count) {
+        my $read = sysread($fh, $bytes, $count - length($bytes), length($bytes));
+        unless ($read) {
+            close($fh);
+            die "Libs::User: short read from random device $device\n";
+        }
+    }
+    close($fh);
+    return $bytes;
+}
+
+=head2 B<[Public] genToken($bytes)>
+
+    Vrati nahodny token: $bytes nahodnych bajtu (vychozi 16, nejvys 1024) z /dev/urandom zapsanych
+    hexadecimalne malymi pismeny, tj. retezec dlouhy 2 * $bytes znaku. Pro odkazy na obnovu hesla,
+    potvrzeni e-mailu, API klice, nazvy souboru apod. Pri chybe zdroje nahody konci vyjimkou.
+
+    my $token = $USER->genToken();      # 32 znaku
+    my $key   = $USER->genToken(32);    # 64 znaku
+
+=cut
+
+sub genToken {
+    my ($self, $bytes) = @_;
+    $bytes = 16   unless (defined($bytes) and !ref($bytes) and $bytes =~ /\A[0-9]+\z/ and $bytes > 0);
+    $bytes = 1024 if ($bytes > 1024);
+    return unpack('H*', $self->randomBytes($bytes));
+}
+
+=head2 B<[Public] genTokenUrl($bytes)>
+
+    Jako genToken(), ale token je zapsany v base64url (znaky A-Z a-z 0-9 - _) bez vyplne "=" -
+    kratsi zapis vhodny do URL (16 bajtu = 22 znaku).
+
+=cut
+
+sub genTokenUrl {
+    my ($self, $bytes) = @_;
+    $bytes = 16   unless (defined($bytes) and !ref($bytes) and $bytes =~ /\A[0-9]+\z/ and $bytes > 0);
+    $bytes = 1024 if ($bytes > 1024);
+    my $token = encode_base64($self->randomBytes($bytes), '');
+    $token =~ tr{+/}{-_};
+    $token =~ s/=+\z//;
+    return $token;
+}
+
+=head2 B<[Public] csrfToken()>
+
+    Vrati CSRF token aktualni session (32 hexadecimalnich znaku) pro skryte pole formulare
+    (parametr csrf_token) nebo hlavicku AJAX requestu. Token je odvozen ze session id
+    (HMAC-SHA256, klicem je sid), takze se nikam neuklada: nezaklada soubor ani radek session,
+    funguje stejne pri save_opt_to = file i db a plati, dokud plati sid. Po regenerateSid(),
+    destroySession() nebo pro jine sid je token jiny. Ze znalosti tokenu nejde sid zjistit.
+
+=cut
+
+sub csrfToken {
+    my $self = shift;
+    my $sid  = $self->{'sid'};
+    return '' unless (defined($sid) and length($sid));
+    unless (ref($self->{'csrf'}) eq 'ARRAY' and $self->{'csrf'}->[0] eq $sid) {
+        $self->{'csrf'} = [$sid, substr(hmac_sha256_hex('pwe-csrf-token-v1', $sid), 0, 32)];
+    }
+    return $self->{'csrf'}->[1];
+}
+
+=head2 B<[Public] checkCsrfToken($value)>
+
+    Porovna hodnotu z requestu s CSRF tokenem aktualni session (csrfToken) v konstantnim case.
+    Vraci 1 pri shode, jinak 0; prazdna hodnota, undef nebo reference je vzdy 0.
+
+=cut
+
+sub checkCsrfToken {
+    my ($self, $value) = @_;
+    return 0 unless (defined($value) and !ref($value) and length($value));
+    my $token = $self->csrfToken();
+    return 0 unless (length($token) and length($value) == length($token));
+    my $diff = 0;
+    foreach my $i (0 .. length($token) - 1) {
+        $diff |= ord(substr($value, $i, 1)) ^ ord(substr($token, $i, 1));
+    }
+    return ($diff == 0 ? 1 : 0);
+}
+
+=head2 B<[Public] maskSid($text)>
+
+    Vrati $text, ve kterem je kazde session id (C0/C1 + 32 hex) zkracene na prvnich 8 znaku a "...".
+    Pro zapis do logu: cele sid je prihlasovaci udaj a do logu nepatri.
+
+=cut
+
+sub maskSid {
+    my ($self, $text) = @_;
+    return '' unless (defined($text));
+    $text =~ s/(C[01][0-9A-Fa-f]{6})[0-9A-Fa-f]{26}/$1.../g;
+    return $text;
 }
 
 =head2 B<[Public] getUid()>
@@ -328,12 +539,77 @@ sub getValue {
     }
 }
 
+=head2 B<[Private] optsFile($sid)>
+
+    Vrati cestu k souboru opts daneho sid: pwe.home/pwe.opts_dir/<prvni 3 znaky sid>/<sid>.bin.
+
+=cut
+
+sub optsFile {
+    my ($self, $sid) = @_;
+    return $CONF->getValue("pwe", "home", "") . $CONF->getValue("pwe", "opts_dir", "") . substr($sid, 0, 3) . "/" . $sid . ".bin";
+}
+
+=head2 B<[Private] optsExpire()>
+
+    Vrati dobu platnosti souboru opts v sekundach podle pwe.expire_opts_time (hodiny, i desetinne).
+    0, chybejici nebo neciselna hodnota = soubory neexpiruji.
+
+=cut
+
+sub optsExpire {
+    my $self  = shift;
+    my $hours = $CONF->getValue("pwe", "expire_opts_time", 0);
+    return 0 unless (defined($hours) and !ref($hours) and $hours =~ /\A[0-9]+(?:\.[0-9]+)?\z/ and $hours > 0);
+    return int($hours * 3600);
+}
+
+=head2 B<[Private] loadOpts($sid)>
+
+    Nacte stav session ze souboru opts (vola newRequest pri save_opt_to = file). Soubor, od jehoz
+    posledni zmeny uplynulo vic nez pwe.expire_opts_time hodin, nenacte a smaze (session expirovala).
+    Po nacteni si zapamatuje otisk stavu, aby flush() zapisoval jen pri zmene; soubor ve starem
+    formatu (s parametry minuleho requestu) se pri flush prepise vzdy. Aktivni session cas souboru
+    obcas obnovi (utime), jinak by pri zapisu jen pri zmene expirovala i pri pouzivani.
+    Vraci 1, kdyz byl stav nacten, jinak 0.
+
+=cut
+
+sub loadOpts {
+    my ($self, $sid) = @_;
+
+    my $file = $self->optsFile($sid);
+    my @stat = stat($file);
+    return 0 unless (@stat and -f _);
+
+    my $expire = $self->optsExpire();
+    my $age    = time() - $stat[9];
+    if ($expire and $age > $expire) {
+        unlink($file);
+        $LOG->debug("Opts of " . $self->maskSid($sid) . " expired (pwe.expire_opts_time), file removed");
+        return 0;
+    }
+
+    my $data = $self->readFile($file);
+    return 0 unless (ref($data) eq "HASH");
+
+    $self->importUserData($data);
+    $self->{'opt_loaded'} = 1;
+
+    my $last   = ($CONF->getValue("pwe", "opts_save_last", 0) ? 1 : 0);
+    my $legacy = ((exists($data->{'lastenv'}) or exists($data->{'lastparameters'}) or exists($data->{'lastpage'})) ? 1 : 0);
+    $self->{'opt_image'} = (($last or $legacy) ? undef : $self->freezeUserData());
+
+    utime(undef, undef, $file) if ($expire and $age > $expire / 8);
+    return 1;
+}
+
 =head2 B<[Private] readFile($file)>
 
     Metoda nacte (Storable::retrieve) serializovana uzivatelska data (opts) ze souboru
     a vrati je jako hash. Pokud soubor neexistuje, vraci undef. Pokud je soubor poskozeny
     a nejde nacist, zaloguje chybu, soubor smaze a vrati undef.
-    Vola se z newRequest(), kdyz je zapnute enable_opt a save_opt_to = "file".
+    Vola se z loadOpts(), kdyz je zapnute enable_opt a save_opt_to = "file".
 
 =cut
 
@@ -349,38 +625,52 @@ sub readFile {
     eval { local $SIG{__DIE__} = 'DEFAULT'; $result = retrieve($file); };
     if ($@) {
         chomp($@);
-        $LOG->error("$@");
-        $LOG->error("REMOVE OPTS FILE: $file [ FAILED ]");
+        $LOG->error($self->maskSid("$@"));
+        $LOG->error("REMOVE OPTS FILE: " . $self->maskSid($file) . " [ FAILED ]");
         unlink($file);
         return undef;
     }
 
-    $LOG->delay("read_file", "Reading opts file $file");
+    $LOG->delay("read_file", "Reading opts file " . $self->maskSid($file));
     return $result;
 }
 
 =head2 B<[Private] importUserData($data)>
 
-    Metoda prevezme hash nacteny z opts (viz readFile) a prepise z nej atributy
-    lastpage, lastfunc, language, lastenv, lastparameters a options. Ostatni klice ignoruje.
+    Metoda prevezme hash nacteny z opts (viz readFile) a prepise z nej atributy language a options;
+    s pwe.opts_save_last = 1 take lastpage, lastfunc, lastenv a lastparameters. Ostatni klice
+    ignoruje. Hodnoty neocekavaneho typu preskoci a jazyk prevezme jen tehdy, kdyz je stale
+    v http.languages (jinak zustava vychozi jazyk).
 
 =cut
 
 sub importUserData {
     my ($self, $data) = @_;
 
-    if (ref($data) eq "HASH") {
-        foreach my $key (@{['lastpage', 'lastfunc', 'language', 'lastenv', 'lastparameters', 'options']}) {
-            next unless (exists($data->{$key}));
-            $self->{$key} = $data->{$key};
-        }
+    return unless (ref($data) eq "HASH");
+
+    $self->{'options'} = $data->{'options'} if (ref($data->{'options'}) eq "HASH");
+
+    my $lang = $data->{'language'};
+    $self->{'language'} = $lang if (defined($lang) and !ref($lang) and defined($VALIDATE->is_language($lang)));
+
+    return unless ($CONF->getValue("pwe", "opts_save_last", 0));
+
+    foreach my $key ('lastpage', 'lastfunc') {
+        $self->{$key} = $data->{$key} if (defined($data->{$key}) and !ref($data->{$key}));
+    }
+    $self->{'lastenv'} = $data->{'lastenv'} if (ref($data->{'lastenv'}) eq "HASH");
+    if (ref($data->{'lastparameters'}) eq "HASH") {
+        my $last = $data->{'lastparameters'};
+        $self->{'lastparameters'} = {map { $_ => $last->{$_} } grep { ref($last->{$_}) eq "ARRAY" } keys %{$last}};
     }
 }
 
 =head2 B<[Public] getOpts($key,$value,$def)>
 
     Metoda vraci hodnotu ulozenou v uzivatelskem nastaveni (options) pres setOpts() pod klicem
-    $key, pripadne pod podklicem $value. Pokud zaznam neexistuje, vraci $def.
+    $key, pripadne pod podklicem $value. Pokud zaznam neexistuje, vraci $def. $def vraci i tehdy,
+    kdyz je klic pouzit jinak, nez byl ulozen (bez podklice nad klicem s podklici a naopak).
 
     my $basket = $USER->getOpts("eshop", "basket", []);
 
@@ -389,13 +679,15 @@ sub importUserData {
 sub getOpts {
     my ($self, $key, $value, $def) = @_;
 
-    if ($value) {
-        return $def if (!$self->existOpts($key, $value));
-        return @{$self->{'options'}->{$key}->{$value}}[0];
-    } else {
-        return $def if (!$self->existOpts($key));
-        return @{$self->{'options'}->{$key}}[0];
+    return $def unless ($self->existOpts($key, $value));
+
+    my $item = $self->{'options'}->{$key};
+    if (defined($value) and length($value)) {
+        return $def unless (ref($item) eq "HASH");
+        $item = $item->{$value};
     }
+    return $def unless (ref($item) eq "ARRAY");
+    return $item->[0];
 }
 
 =head2 B<[Public] getParam($key,$value,$def)>
@@ -419,7 +711,7 @@ sub getParam {
 
     if ($value eq "all") {
         return $self->{'parameters'}->{$key};
-    } elsif ($value =~ /^\d+$/) {
+    } elsif ($value =~ /\A[0-9]+\z/) {
         return $def if (@{$self->{'parameters'}->{$key}} < ($value + 1));
         return @{$self->{'parameters'}->{$key}}[$value];
     } else {
@@ -457,6 +749,8 @@ sub getParamsList {
     Metoda vraci hodnotu parametru $key z predchoziho requestu (nacteno z opts). Jinak funguje
     stejne jako getParam(): $value je pozice v poli, 'all' vraci cele pole, undef prvni hodnotu.
     Pokud parametr nebo pozice neexistuje, vraci $def.
+    Parametry predchoziho requestu se ukladaji jen s pwe.opts_save_last = 1 (vychozi 0 - metoda
+    pak vraci vzdy $def) a nikdy mezi nimi nejsou hesla a tokeny (viz exportParameters).
 
 =cut
 
@@ -467,7 +761,7 @@ sub getLastParam {
 
     if ($value eq "all") {
         return $self->{'lastparameters'}->{$key};
-    } elsif ($value =~ /^\d+$/) {
+    } elsif ($value =~ /\A[0-9]+\z/) {
         return $def if (@{$self->{'lastparameters'}->{$key}} < ($value + 1));
         return @{$self->{'lastparameters'}->{$key}}[$value];
     } else {
@@ -480,6 +774,7 @@ sub getLastParam {
 
     Metoda vraci hodnotu promenne prostredi $key z predchoziho requestu (atribut lastenv,
     nacteny z opts). Pokud promenna neexistuje nebo ma prazdnou (nepravdivou) hodnotu, vraci $def.
+    Uklada se jen s pwe.opts_save_last = 1 a jen vybrane promenne (viz exportEnv).
 
 =cut
 
@@ -512,9 +807,11 @@ sub getRequestMethod {
 =head2 B<[Public] setOpts($data,$key,$value)>
 
     Metoda ulozi hodnotu $data (skalar nebo reference) do uzivatelskeho nastaveni (options)
-    pod klic $key, pripadne pod podklic $value. Uklada se hluboka kopie (Storable::dclone).
+    pod klic $key, pripadne pod podklic $value (podklicem je kazda neprazdna hodnota vcetne 0).
+    Uklada se hluboka kopie (Storable::dclone).
     Nastaveni se na konci requestu serializuje do opts souboru (flush) a je dostupne
-    v dalsich requestech pres getOpts().
+    v dalsich requestech pres getOpts(). Klic pouzivejte bud vzdy s podklicem, nebo vzdy bez nej:
+    zapis s podklicem nahradi hodnotu ulozenou bez podklice a naopak.
 
     $USER->setOpts(\@basket, "eshop", "basket");
 
@@ -523,7 +820,8 @@ sub getRequestMethod {
 sub setOpts {
     my ($self, $data, $key, $value) = @_;
 
-    if ($value) {
+    if (defined($value) and length($value)) {
+        $self->{'options'}->{$key} = {} unless (ref($self->{'options'}->{$key}) eq "HASH");
         $self->{'options'}->{$key}->{$value} = Storable::dclone([$data]);
     } else {
         $self->{'options'}->{$key} = Storable::dclone([$data]);
@@ -539,8 +837,8 @@ sub setOpts {
 
 sub delOpts {
     my ($self, $key, $value) = @_;
-    if ($value) {
-        delete $self->{'options'}->{$key}->{$value};
+    if (defined($value) and length($value)) {
+        delete $self->{'options'}->{$key}->{$value} if (ref($self->{'options'}->{$key}) eq "HASH");
     } else {
         delete $self->{'options'}->{$key};
     }
@@ -548,24 +846,61 @@ sub delOpts {
 
 =head2 B<[Private] exportUserData()>
 
-    Metoda vrati hash se stavem uzivatele pro ulozeni do opts: lastpage/lastfunc
-    (aktualni page/func), language, kopii env, kopii parametru (viz exportParameters)
-    a kopii options. Vola se z flush().
+    Metoda vrati hash se stavem uzivatele pro ulozeni do opts: language a options (odkaz na ziva
+    data, bez kopie - hash se hned serializuje). S pwe.opts_save_last = 1 navic lastpage/lastfunc
+    (aktualni page/func), vybrane promenne prostredi (exportEnv) a parametry requestu bez
+    citlivych hodnot (exportParameters). Vola se z flush().
 
 =cut
 
 sub exportUserData {
     my $self = shift;
 
-    return {
-        'lastpage'       => $self->{'page'},
-        'lastfunc'       => $self->{'func'},
-        'language'       => $self->{'language'},
-        'lastenv'        => Storable::dclone($self->{'env'}),
-        'lastparameters' => $self->exportParameters(),
-        'options'        => Storable::dclone($self->{'options'}),
+    my $data = {
+        'language' => $self->{'language'},
+        'options'  => (ref($self->{'options'}) eq "HASH" ? $self->{'options'} : {}),
     };
 
+    if ($CONF->getValue("pwe", "opts_save_last", 0)) {
+        $data->{'lastpage'}       = $self->{'page'};
+        $data->{'lastfunc'}       = $self->{'func'};
+        $data->{'lastenv'}        = $self->exportEnv();
+        $data->{'lastparameters'} = $self->exportParameters();
+    }
+
+    return $data;
+}
+
+=head2 B<[Private] freezeUserData()>
+
+    Vrati otisk stavu uzivatele (exportUserData serializovany s razenim klicu), kterym flush()
+    pozna, jestli se stav od nacteni zmenil. Kdyz stav nejde serializovat, vraci undef.
+
+=cut
+
+sub freezeUserData {
+    my $self = shift;
+    my $data = shift || $self->exportUserData();
+    local $Storable::canonical = 1;
+    return scalar(eval { local $SIG{__DIE__} = 'DEFAULT'; Storable::nfreeze($data) });
+}
+
+=head2 B<[Private] exportEnv()>
+
+    Vraci kopii promennych prostredi requestu urcenou k ulozeni do opts (lastenv): jen adresu
+    klienta, User-Agent, host, referer, metodu, URI, skript a HTTPS. Hlavicky Cookie a Authorization
+    ani promenne PWE_CONF_* (hesla k databazi a SMTP) se neukladaji nikdy.
+
+=cut
+
+sub exportEnv {
+    my $self = shift;
+    my $env  = (ref($self->{'env'}) eq "HASH" ? $self->{'env'} : {});
+    my $copy = {};
+    foreach my $key (@LASTENV_KEYS) {
+        $copy->{$key} = "$env->{$key}" if (defined($env->{$key}) and !ref($env->{$key}));
+    }
+    return $copy;
 }
 
 =head2 B<[Private] exportParameters()>
@@ -574,13 +909,18 @@ sub exportUserData {
     Hodnoty uploadu (objekty CGI Fh - GLOB) nelze serializovat, uklada se jen
     jejich textova podoba (jmeno souboru). Bez teto upravy padal flush()
     s chybou "Can't store GLOB items" po kazdem requestu s uploadem.
+    Parametry, jejichz nazev obsahuje pass, pwd, heslo, token, secret, csrf, card, cvv nebo cvc,
+    se vynechaji - hesla a tokeny na disk nepatri.
 
 =cut
 
 sub exportParameters {
     my $self = shift;
     my $copy = {};
-    while (my ($key, $values) = each(%{$self->{'parameters'}})) {
+    foreach my $key (keys %{$self->{'parameters'}}) {
+        next if ($key =~ $SENSITIVE_PARAM);
+        my $values = $self->{'parameters'}->{$key};
+        next unless (ref($values) eq "ARRAY");
         $copy->{$key} = [map { (ref($_) ? "$_" : $_) } @{$values}];
     }
     return $copy;
@@ -589,7 +929,8 @@ sub exportParameters {
 =head2 B<[Private] writeFile($data,$file)>
 
     Ulozi hash $data (Storable::store) do souboru $file atomicky: zapise do $file.<pid>.tmp a pak
-    rename. Vraci 1/0; chybu zaloguje a docasny soubor smaze. Vola flush().
+    rename. Soubor ma prava 0600 bez ohledu na umask procesu. Vraci 1/0; chybu zaloguje a docasny
+    soubor smaze (puvodni soubor zustava). Vola flush().
 
 =cut
 
@@ -599,13 +940,19 @@ sub writeFile {
 
     # Atomicky zapis: do docasneho souboru a rename. Soubezny request (3 FastCGI procesy nad jednim
     # adresarem sessions) tak nikdy necte rozepsany soubor; posledni zapis vyhrava.
-    my $tmp = "$file.$$.tmp";
-    my $ok  = eval { store($data, $tmp); 1 };
+    my $tmp   = "$file.$$.tmp";
+    my $umask = umask(077);
+    # store() pri chybe zapisu vraci undef (die jen pri vazne chybe) - oboji je neuspech
+    my $ok = eval { local $SIG{__DIE__} = 'DEFAULT'; store($data, $tmp) };
+    my $err = ($ok ? '' : ($@ || $! || 'store failed'));
+    umask($umask);
     if ($ok and rename($tmp, $file)) {
-        $LOG->delay("write_file", "Saving file $file");
+        $LOG->delay("write_file", "Saving file " . $self->maskSid($file));
         return 1;
     }
-    $LOG->error("Saving opts file $file FAILED: " . ($@ || $!));
+    $err ||= $!;
+    chomp($err);
+    $LOG->error("Saving opts file " . $self->maskSid($file) . " FAILED: " . $self->maskSid("$err"));
     unlink($tmp);
     return 0;
 }
@@ -637,7 +984,7 @@ sub setParameter {
     my ($self, $parameter, $value, $position) = @_;
     if (ref($value) eq "ARRAY") {
         $self->{'parameters'}->{$parameter} = $value;
-    } elsif ((defined($value)) and ($position =~ /^\d+$/)) {
+    } elsif ((defined($value)) and (defined($position)) and ($position =~ /\A[0-9]+\z/)) {
         splice(@{$self->{'parameters'}->{$parameter}}, $position, 1, $value);
     }
 }
@@ -654,6 +1001,41 @@ sub setParameter {
 sub setMessenger {
     my ($self, $html) = @_;
     $self->setOpts($html, "messenger");
+    $self->{'messenger_new'} = 1;
+}
+
+=head2 B<[Public] markMessenger($state)>
+
+    Oznami, odkud je zprava (messenger) ulozena mimo opts - vola ji uloziste zprav, ktere neni
+    v Libs::User (Services::Session uklada zpravu do sloupce tabulky session):
+
+      'old' = zprava cekala v ulozisti uz na zacatku requestu (zustala z drivejsiho requestu)
+      'new' = zprava vznikla v tomto requestu
+
+    Zpravy v opts (setMessenger) si stav vedou samy. Podle stavu pozna chybova stranka zpravu,
+    ktera na ni nepatri (isStaleMessenger). Jina hodnota nedela nic.
+
+=cut
+
+sub markMessenger {
+    my ($self, $state) = @_;
+    return unless (defined($state) and !ref($state));
+    $self->{'messenger_old'} = 1 if ($state eq 'old');
+    $self->{'messenger_new'} = 1 if ($state eq 'new');
+}
+
+=head2 B<[Public] isStaleMessenger()>
+
+    Vraci 1, kdyz zprava (messenger), ktera ceka na zobrazeni, zustala z drivejsiho requestu
+    a v tomto requestu zadna nova nevznikla; jinak 0 (i kdyz zadna zprava neni, nebo ji drzi
+    uloziste, ktere stav nehlasi - viz markMessenger). Chybova stranka (Pages::errorPage) takovou
+    zpravu nezobrazi misto textu chyby a necha ji pro dalsi beznou stranku.
+
+=cut
+
+sub isStaleMessenger {
+    my $self = shift;
+    return (($self->{'messenger_old'} and !$self->{'messenger_new'}) ? 1 : 0);
 }
 
 =head2 B<[Public] setLanguage($language)>
@@ -692,72 +1074,242 @@ sub setFunc {
     $self->{'func'} = $func;
 }
 
-=head2 B<[Public] saveUploadFile($parameter_name,$home,$path,$rewrite_enable)>
+=head2 B<[Public] saveUploadFile($parameter_name,$home,$path,$rewrite_enable,$opts)>
 
     Metoda ulozi soubor(y) nahrane formularem v parametru $parameter_name do adresare
-    $home.$path (adresar se vytvori, pokud neexistuje; nevytvari se rekurzivne).
-    Nazev souboru se prebira od klienta a ocisti na holy basename (ochrana proti "../").
+    $home.$path (adresar se vytvori i rekurzivne, pokud neexistuje).
+
+    Nazev souboru od klienta se nikdy nepouzije primo: vezme se jen jmeno bez cesty (unix i windows),
+    diakritika se prevede na ASCII a vsechny znaky mimo A-Z a-z 0-9 . _ - se nahradi podtrzitkem
+    (cleanFileName). Soubor, jehoz jmeno zacina teckou (.htaccess), a soubor se spustitelnou
+    priponou (@UPLOAD_DENY_EXT: php, pl, cgi, tmpl ...; dalsi pripony pridava konfigurace
+    pwe.upload_deny_ext, napr. html, svg, js) se odmitne. Kontroluje se kazda cast jmena za teckou
+    (x.php.jpg).
+
+    Volitelny 5. argument je hash s omezenimi:
+      ext       => ['jpg', 'png']   povolene pripony (bez ohledu na velikost pismen); soubor s jinou
+                                    priponou nebo bez pripony se odmitne. Vyslovne povolena pripona
+                                    ma prednost pred seznamem zakazanych.
+      max_size  => 5 * 1048576      nejvetsi velikost jednoho souboru v bajtech
+      max_files => 5                nejvyssi pocet souboru v parametru
+      rename    => 'slug'           vychozi: ocistene jmeno od klienta
+                   'random'         nahodny nazev (genToken) + puvodni pripona malymi pismeny
+                   sub { ... }      vlastni nazev: sub dostane (ocistene jmeno, pripona, poradi od 0)
+                                    a vrati nazev souboru, ktery se znovu ocisti a zkontroluje
+
+    Vsechny soubory se nejdriv zkontroluji a teprve potom zapisuji - pri chybe typu, velikosti,
+    poctu nebo existence se nezapise zadny.
 
     Metoda vraci seznam ($error, @filelist), kde $error je undef pri uspechu, nebo klic chyby:
-      'error_parameter_is_empty' - v parametru neni nahrany soubor
+      'error_parameter_is_empty' - v parametru neni nahrany soubor (ani kdyz prisel jako text)
+      'error_file_type'          - nepovoleny nazev nebo pripona
+      'error_file_size'          - soubor je vetsi nez max_size
+      'error_file_count'         - souboru je vic nez max_files
       'error_file_is_exist'      - soubor jiz existuje a $rewrite_enable je vypnuty
-      'error_file_write'         - soubor se nepodarilo otevrit pro zapis
-    @filelist obsahuje nazvy (basename) zpracovanych souboru.
+      'error_file_write'         - soubor (nebo adresar) se nepodarilo zapsat
+    @filelist obsahuje nazvy skutecne ulozenych souboru (tak, jak jsou na disku).
 
-    my ($error, @files) = $USER->saveUploadFile("photo", $home, "upload/images/", 0);
+    my ($error, @files) = $USER->saveUploadFile("photo", $home, "upload/images/", 0,
+        {ext => ['jpg', 'png'], max_size => 5 * 1048576, rename => 'random'});
 
 =cut
 
 sub saveUploadFile {
-    my ($self, $parameter_name, $home, $path, $rewrite_enable) = @_;
+    my ($self, $parameter_name, $home, $path, $rewrite_enable, $opts) = @_;
+
+    $opts = {} unless (ref($opts) eq "HASH");
 
     my @filelist;
 
-    my $CGI = $self->getCGI();
+    my $CGI   = $self->getCGI();
     my $param = $self->getParam($parameter_name, 0, undef);
 
-    unless (ref($param) or UNIVERSAL::can($param, 'can')) {
+    # Nahrany soubor prichazi jako objekt (CGI::File::Temp); textova hodnota upload neni.
+    my @handles;
+    if (ref($param) and ref($CGI) and UNIVERSAL::can($CGI, 'upload')) {
+        @handles = grep { defined($_) } $CGI->upload($parameter_name);
+    }
+    unless (@handles) {
         $LOG->error("SaveUploadFile, parameter:$parameter_name is empty");
         return ("error_parameter_is_empty", @filelist);
     }
 
-    mkdir($home . $path) unless (-d $home . $path);
+    my $max_files = $opts->{'max_files'};
+    if (defined($max_files) and $max_files =~ /\A[0-9]+\z/ and @handles > $max_files) {
+        $LOG->error("SaveUploadFile, parameter:$parameter_name has " . scalar(@handles) . " files, max_files:$max_files");
+        return ("error_file_count", @filelist);
+    }
 
-    my @lightweight_fh = $CGI->upload($parameter_name);
+    my $dir      = $home . $path;
+    my $max_size = $opts->{'max_size'};
+    $max_size = undef unless (defined($max_size) and $max_size =~ /\A[0-9]+\z/);
+    my $rename = $opts->{'rename'};
 
-    foreach my $fh (@lightweight_fh) {
+    # 1. kontrola vsech souboru (nic se zatim nezapisuje)
+    my (@plan, %used);
+    my $index = 0;
+    foreach my $fh (@handles) {
+        my $name = $self->cleanFileName("$fh");
+        unless (defined($name) and $self->checkUploadType($name, $opts->{'ext'})) {
+            $LOG->error("SaveUploadFile, file name or type is not allowed (parameter:$parameter_name)");
+            return ("error_file_type", @filelist);
+        }
 
-        # undef may be returned if it's not a valid file handle
-        if (defined $fh) {
-
-            # Upgrade the handle to one compatible with IO::Handle:
-            my $io_handle = $fh->handle;
-
-            # Jmeno souboru od klienta se ocisti na holy basename (ochrana proti "../" v nazvu).
-            my $fname = basename("$fh");
-
-            if (-f $home . $path . $fname and !$rewrite_enable) {
-                $LOG->error("SaveUploadFile, file exists: $path$fname, rewrite_enable:$rewrite_enable");
-                return ("error_file_is_exist", @filelist);
+        my ($ext) = ($name =~ /\.([A-Za-z0-9]+)\z/);
+        $ext = (defined($ext) ? lc($ext) : '');
+        if (ref($rename) eq "CODE") {
+            $name = $self->cleanFileName($rename->($name, $ext, $index));
+            unless (defined($name) and $self->checkUploadType($name, $opts->{'ext'})) {
+                $LOG->error("SaveUploadFile, renamed file name or type is not allowed (parameter:$parameter_name)");
+                return ("error_file_type", @filelist);
             }
+        } elsif (defined($rename) and !ref($rename) and $rename eq 'random') {
+            $name = $self->genToken(16) . (length($ext) ? ".$ext" : '');
+        }
 
-            push(@filelist, $fname);
+        my $io_handle = $fh->handle;
+        if (defined($max_size)) {
+            my $size = -s $io_handle;
+            if (defined($size) and $size > $max_size) {
+                $LOG->error("SaveUploadFile, file $path$name is too big: $size > max_size:$max_size");
+                return ("error_file_size", @filelist);
+            }
+        }
 
-            $LOG->info("SaveUploadFile new file to: $path$fname");
-            $LOG->delay("SaveUploadFile");
-            unless (open(OUTFILE, '>', $home . $path . $fname)) {
-                $LOG->error("SaveUploadFile, cannot write $path$fname: $!");
-                return ("error_file_write", @filelist);
-            }
-            binmode(OUTFILE);
-            while (my $bytesread = $io_handle->read(my $buffer, 1024)) {
-                print OUTFILE $buffer;
-            }
-            close(OUTFILE);
-            $LOG->delay("SaveUploadFile", "upload file to: $path$fname");
+        if (!$rewrite_enable and ($used{$name} or -e $dir . $name)) {
+            $LOG->error("SaveUploadFile, file exists: $path$name, rewrite_enable:" . ($rewrite_enable ? 1 : 0));
+            return ("error_file_is_exist", @filelist);
+        }
+        $used{$name} = 1;
+
+        push(@plan, [$io_handle, $name]);
+        $index++;
+    }
+
+    # 2. zapis
+    unless (-d $dir) {
+        unless (eval { local $SIG{__DIE__} = 'DEFAULT'; make_path($dir); 1 }) {
+            my $err = $@;
+            chomp($err);
+            $LOG->error("SaveUploadFile, cannot create directory $path: $err");
+            return ("error_file_write", @filelist);
         }
     }
+
+    foreach my $item (@plan) {
+        my ($io_handle, $name) = @{$item};
+        my $target = $dir . $name;
+
+        $LOG->info("SaveUploadFile new file to: $path$name");
+        $LOG->delay("SaveUploadFile");
+
+        # bez prepisu O_EXCL: existenci hlida az otevreni souboru (zadne okno mezi kontrolou a zapisem)
+        my $out;
+        unless (sysopen($out, $target, O_WRONLY | O_CREAT | ($rewrite_enable ? O_TRUNC : O_EXCL), 0666)) {
+            my $exists = (($! == EEXIST) ? 1 : 0);
+            $LOG->error("SaveUploadFile, cannot write $path$name: $!");
+            return (($exists ? "error_file_is_exist" : "error_file_write"), @filelist);
+        }
+        binmode($out);
+        eval { $io_handle->seek(0, 0); };
+
+        my ($ok, $total, $toobig) = (1, 0, 0);
+        while (my $bytesread = $io_handle->read(my $buffer, 65536)) {
+            $total += $bytesread;
+            if (defined($max_size) and $total > $max_size) {
+                ($ok, $toobig) = (0, 1);
+                last;
+            }
+            unless (print {$out} $buffer) {
+                $ok = 0;
+                last;
+            }
+        }
+        $ok = 0 unless (close($out));
+        unless ($ok) {
+            $LOG->error("SaveUploadFile, " . ($toobig ? "file $path$name is bigger than max_size:$max_size" : "write of $path$name failed: $!"));
+            unlink($target);
+            return (($toobig ? "error_file_size" : "error_file_write"), @filelist);
+        }
+
+        push(@filelist, $name);
+        $LOG->delay("SaveUploadFile", "upload file to: $path$name");
+    }
     return (undef, @filelist);
+}
+
+=head2 B<[Private] cleanFileName($name)>
+
+    Z nazvu souboru od klienta udela bezpecny nazev: vezme jen cast za poslednim lomitkem (/ i \),
+    diakritiku prevede na ASCII (UTF-8 -> NFKD bez kombinujicich znaku), kazdou skupinu znaku mimo
+    A-Z a-z 0-9 . _ - nahradi jednim podtrzitkem, odstrani koncove tecky a zkrati nazev na 200 znaku
+    (pripona zustava). Vraci undef pro prazdny nazev, nazev zacinajici teckou (skryte soubory,
+    .htaccess) a nazev bez jedineho pismena nebo cislice.
+
+=cut
+
+sub cleanFileName {
+    my ($self, $name) = @_;
+
+    return undef unless (defined($name));
+    $name = "$name";
+    $name =~ s{\A.*[/\\]}{}s;
+
+    my $chars = $name;
+    unless (utf8::is_utf8($chars)) {
+        $chars = eval { local $SIG{__DIE__} = 'DEFAULT'; Encode::decode('UTF-8', $name, Encode::FB_CROAK | Encode::LEAVE_SRC) };
+    }
+    if (defined($chars)) {
+        $chars = Unicode::Normalize::NFKD($chars);
+        $chars =~ s/\p{Mn}+//g;
+        $name = $chars;
+    }
+
+    $name =~ s/[^A-Za-z0-9._-]+/_/g;
+    $name =~ s/\.+\z//;
+
+    return undef if ($name eq '' or $name =~ /\A\./ or $name !~ /[A-Za-z0-9]/);
+
+    if (length($name) > 200) {
+        my ($ext) = ($name =~ /(\.[A-Za-z0-9]{1,16})\z/);
+        $ext = '' unless (defined($ext));
+        $name = substr($name, 0, 200 - length($ext)) . $ext;
+    }
+    return $name;
+}
+
+=head2 B<[Private] checkUploadType($name,$allowed)>
+
+    Rozhodne, jestli se soubor s (ocistenym) nazvem $name smi ulozit. $allowed je volitelny seznam
+    povolenych pripon (volba ext metody saveUploadFile): je-li zadan, musi v nem byt posledni
+    pripona souboru. Ostatni casti nazvu za teckou (a bez seznamu i posledni pripona) nesmi byt mezi
+    zakazanymi priponami: @UPLOAD_DENY_EXT a konfigurace pwe.upload_deny_ext (pole, nebo retezec
+    oddeleny carkami ci mezerami). Vraci 1/0.
+
+=cut
+
+sub checkUploadType {
+    my ($self, $name, $allowed) = @_;
+
+    my @parts = split(/\./, lc($name));
+    shift(@parts);
+    my $ext = (@parts ? $parts[-1] : '');
+
+    my $conf = $CONF->getValue("pwe", "upload_deny_ext", []);
+    my @conf = (ref($conf) eq "ARRAY" ? @{$conf} : (defined($conf) ? split(/[\s,]+/, $conf) : ()));
+    my %deny = map { my $e = lc($_); $e =~ s/\A\.//; ($e => 1) } grep { defined($_) and length($_) } (@UPLOAD_DENY_EXT, @conf);
+
+    if (ref($allowed) eq "ARRAY") {
+        my %allow = map { my $e = lc($_); $e =~ s/\A\.//; ($e => 1) } grep { defined($_) and length($_) } @{$allowed};
+        return 0 unless (length($ext) and $allow{$ext});
+        pop(@parts);
+        delete @deny{keys %allow};
+    }
+
+    foreach my $part (@parts) {
+        return 0 if ($deny{$part});
+    }
+    return 1;
 }
 
 =head2 B<[Public] getMessenger()>
@@ -788,19 +1340,19 @@ sub existMessenger {
 =head2 B<[Private] existOpts($key,$value)>
 
     Metoda vraci 1, pokud v uzivatelskem nastaveni (options) existuje zaznam pod klicem $key,
-    pripadne pod podklicem $value; jinak undef.
+    pripadne pod podklicem $value; jinak undef. S podklicem vraci undef i tehdy, kdyz je pod
+    klicem ulozena hodnota bez podklicu.
 
 =cut
 
 sub existOpts {
     my ($self, $key, $value) = @_;
-    if (ref($self->{'options'}->{$key}) eq 'HASH' and $value) {
-        return undef if (!exists($self->{'options'}->{$key}->{$value}));
-        return 1;
-    } else {
-        return undef if (!exists($self->{'options'}->{$key}));
-        return 1;
-    }
+
+    my $options = $self->{'options'};
+    return undef unless (defined($key) and ref($options) eq "HASH" and exists($options->{$key}));
+    return 1 unless (defined($value) and length($value));
+    return undef unless (ref($options->{$key}) eq "HASH" and exists($options->{$key}->{$value}));
+    return 1;
 }
 
 =head2 B<[Public] existGroup($group)>
@@ -836,6 +1388,7 @@ sub existParam {
 
 sub existLastParam {
     my ($self, $parameter) = @_;
+    return 0 unless (ref($self->{'lastparameters'}) eq "HASH");
     return 0 if (!exists($self->{'lastparameters'}->{$parameter}));
     return 1;
 }
@@ -848,22 +1401,23 @@ sub existLastParam {
 
 sub existLastParams {
     my $self = shift;
-    foreach (keys %{$self->{'lastparameters'}}) { return 1; }
-    return 0;
+    return ((ref($self->{'lastparameters'}) eq "HASH" and %{$self->{'lastparameters'}}) ? 1 : 0);
 }
 
 =head2 B<[Public] isdefinedParam($parameter)>
 
     Metoda vraci 1, pokud vstupni parametr $parameter existuje a jeho prvni hodnota neni prazdny
-    retezec ''; jinak 0. Pouziva se v deklarativni validaci (Libs::Pages) pro kontrolu
-    povinnych parametru.
+    retezec '' (ani undef); jinak 0. Hodnota tvorena jen novym radkem prazdna neni. Pouziva se
+    v deklarativni validaci (Libs::Pages) pro kontrolu povinnych parametru.
 
 =cut
 
 sub isdefinedParam {
     my ($self, $parameter) = @_;
     return 0 if (!$self->existParam($parameter));
-    return 0 if (@{$self->{'parameters'}->{$parameter}}[0] =~ /^$/);
+    my $value = @{$self->{'parameters'}->{$parameter}}[0];
+    return 0 unless (defined($value));
+    return 0 if ("$value" eq '');
     return 1;
 }
 
@@ -881,8 +1435,9 @@ sub deleteGroup {
 =head2 B<[Public] flush()>
 
     Konec requestu (vola pwe.fcgi). Pokud je enable_opt zapnuty a pwe.save_opt_to = "file",
-    ulozi exportUserData() do opts souboru (adresar se vytvori rekurzivne). Pak kompletne
-    vynuluje stav requestu (sid, page, func, uid, skupiny, parametry, env, options, jazyk).
+    ulozi stav uzivatele do opts souboru (saveOpts) - jen kdyz je co ulozit a stav se zmenil.
+    Pak kompletne vynuluje stav requestu (sid, page, func, uid, skupiny, parametry, env, options,
+    jazyk); to plati i tehdy, kdyz ulozeni selze (chyba se jen zaloguje, proces nespadne).
     Pri save_opt_to = "db" musi perzistenci zajistit aplikace (napr. Services::Session).
 
 =cut
@@ -890,19 +1445,10 @@ sub deleteGroup {
 sub flush {
     my $self = shift;
 
-    my $sid  = $self->getSid();
-    my $opt  = $self->getValue("opt", undef, 1);
-    my $home = $CONF->getValue("pwe", "home");
-    my $opts = $CONF->getValue("pwe", "opts_dir");
-    my $sdir = substr($sid, 0, 3) . "/";
-    my $dir  = $home . $opts . $sdir;
-    my $file = $dir . $sid . ".bin";
-    my $save = (($CONF->getValue("pwe", "save_opt_to", "file") eq "file") ? 1 : 0);
-
-    if ($opt and $save) {
-        make_path($dir) unless (-d $dir);
-        my $exp = $self->exportUserData();
-        $self->writeFile($exp, $file);
+    unless (eval { local $SIG{__DIE__} = 'DEFAULT'; $self->saveOpts(); 1 }) {
+        my $err = $@;
+        chomp($err);
+        eval { $LOG->error("Saving opts FAILED: " . $self->maskSid("$err")); };
     }
 
     # CLEAR USER DATA
@@ -921,6 +1467,119 @@ sub flush {
     $self->{'lastenv'}        = {};
     $self->{'lastparameters'} = {};
     $self->{'options'}        = {};
+    $self->{'sid_new'}        = 0;
+    $self->{'opt_loaded'}     = 0;
+    $self->{'opt_image'}      = undef;
+    $self->{'old_sids'}       = [];
+    $self->{'csrf'}           = undef;
+    $self->{'messenger_old'}  = 0;
+    $self->{'messenger_new'}  = 0;
+}
+
+=head2 B<[Private] saveOpts()>
+
+    Ulozi stav session do souboru opts (vola flush pri save_opt_to = file):
+
+      - nova session (bez nacteneho souboru) se zapise, jen kdyz ma stav: neco v options, jiny nez
+        vychozi jazyk, nebo je zapnute pwe.opts_save_last;
+      - nactena session se prepise jen pri zmene stavu proti otisku z loadOpts (pozna i zmenu dat
+        vracenych getOpts bez volani setOpts);
+      - nactena session, jejiz soubor mezitim zmizel (zrusil ji soubezny request), se neobnovuje.
+
+    Nejdriv smaze soubory sid zrusenych v tomto requestu (regenerateSid, destroySession).
+    Adresar se zaklada rekurzivne s pravy 0700, soubor ma 0600. Po zalozeni noveho souboru
+    prilezitostne uklidi expirovane soubory (cleanupOpts). Vraci 1, kdyz zapsala, jinak 0.
+
+=cut
+
+sub saveOpts {
+    my $self = shift;
+
+    my $sid = $self->getSid();
+    return 0 unless (defined($sid) and length($sid));
+    return 0 unless ($CONF->getValue("pwe", "save_opt_to", "file") eq "file");
+
+    # sid zrusena v tomto requestu uz neplati - jejich soubory pryc (stav se ulozi pod novym sid);
+    # maze se jako prvni, aby stare sid neprezilo ani pripadnou chybu zapisu
+    foreach my $old (@{$self->{'old_sids'}}) {
+        next if ($old eq $sid);
+        unlink($self->optsFile($old));
+    }
+
+    my $written = 0;
+
+    if ($self->getValue("opt", undef, 1)) {
+        my $file  = $self->optsFile($sid);
+        my $exp   = $self->exportUserData();
+        my $write = 0;
+
+        if ($self->{'opt_loaded'}) {
+            my $image = $self->freezeUserData($exp);
+            $write = 1 unless (defined($image) and defined($self->{'opt_image'}) and $image eq $self->{'opt_image'});
+            $write = 0 if ($write and !-f $file);
+        } else {
+            my $default = @{$CONF->getValue("http", "languages", ["CZE"])}[0];
+            $write = 1 if (exists($exp->{'lastpage'}) or %{$exp->{'options'}});
+            $write = 1 if (defined($exp->{'language'}) and defined($default) and $exp->{'language'} ne $default);
+        }
+
+        if ($write) {
+            my $new = (-e $file ? 0 : 1);
+            my $dir = $file;
+            $dir =~ s{[^/]+\z}{};
+            unless (-d $dir) {
+                my $umask = umask(077);
+                my $ok    = eval { local $SIG{__DIE__} = 'DEFAULT'; make_path($dir); 1 };
+                my $err   = $@;
+                umask($umask);
+                die $err unless ($ok);
+            }
+            $written = $self->writeFile($exp, $file);
+            $self->cleanupOpts($dir) if ($written and $new);
+        }
+    }
+
+    return $written;
+}
+
+=head2 B<[Private] cleanupOpts($dir)>
+
+    Prilezitostny uklid adresare se soubory opts: pri prvnim novem souboru zalozenem timto procesem
+    a pak pri kazdem pwe.opts_cleanup_every-tem (vychozi 20; 0 = vypnuto) projde adresar $dir (jeden
+    z 16 podadresaru podle zacatku sid) a smaze soubory *.bin a *.tmp starsi nez
+    pwe.expire_opts_time hodin. Bez expirace (0) nedela nic. Jeden pruchod trva nejvys asi 0,25 s -
+    velmi plny adresar se uklidi postupne. Vraci pocet smazanych souboru.
+
+=cut
+
+sub cleanupOpts {
+    my ($self, $dir) = @_;
+
+    my $expire = $self->optsExpire();
+    return 0 unless ($expire);
+
+    my $every = $CONF->getValue("pwe", "opts_cleanup_every", 20);
+    return 0 unless (defined($every) and !ref($every) and $every =~ /\A[0-9]+\z/ and $every > 0);
+
+    my $count = $self->{'opt_new_count'}++;
+    return 0 if ($count % $every);
+
+    opendir(my $dh, $dir) or return 0;
+
+    my $limit = time() - $expire;
+    my $stop  = Time::HiRes::time() + 0.25;
+    my ($seen, $removed) = (0, 0);
+    while (defined(my $name = readdir($dh))) {
+        last if (!(++$seen % 256) and Time::HiRes::time() > $stop);
+        next unless ($name =~ /\.(?:bin|tmp)\z/);
+        my @stat = lstat($dir . $name);
+        next unless (@stat and -f _ and $stat[9] < $limit);
+        $removed++ if (unlink($dir . $name));
+    }
+    closedir($dh);
+
+    $LOG->debug("Opts cleanup: $removed expired files removed from " . $self->maskSid($dir)) if ($removed);
+    return $removed;
 }
 
 =head2 B<[Private] KOMODO()>
@@ -935,11 +1594,11 @@ sub KOMODO {
     return;
     require Libs::Config;
     require Libs::Log;
-    require Libs::DBI;
+    require Libs::MyDBI;
     require Libs::Validate;
     $LOG      = new Libs::Log;
     $CONF     = new Libs::Config;
-    $DBI      = new Libs::DBI;
+    $DBI      = new Libs::MyDBI;
     $VALIDATE = new Libs::Validate;
 }
 

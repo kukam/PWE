@@ -14,7 +14,8 @@ PWE/tools/smtp-test.pl - odesle jeden testovaci e-mail pres SMTP server z konfig
     Nacte konfiguraci webu stejne jako engine (Libs::Config vcetne prepisu PWE_CONF_*), navic
     nacte promenne ze souboru --env-file (vychozi <web>/conf/local.env, pokud existuje - stejny
     soubor cte docker compose), vypise vysledne SMTP nastaveni (heslo maskovane) a posle kratky
-    testovaci e-mail. --dry-run jen vypise nastaveni a nic neposila. --debug zapne vypis SMTP
+    testovaci e-mail (vcetne auth_require_tls, ssl_verify a ssl_ca_file; upozorni na prihlaseni
+    bez sifrovani). --dry-run jen vypise nastaveni a nic neposila. --debug zapne vypis SMTP
     dialogu (Net::SMTP Debug) na STDERR - pozor, obsahuje AUTH.
 
     Odesilatel: --from, jinak web.email_from, web.company_email, web.email_admin.
@@ -89,13 +90,21 @@ my $to = (defined($opt{'to'}) ? $opt{'to'} : $CONF->getValue('web', 'email_admin
 die "Chybi adresa prijemce (--to nebo web.email_admin)\n" unless (defined($to) and length($to));
 die "Chybi adresa odesilatele (--from nebo web.email_from / company_email / email_admin)\n" unless (defined($from) and length($from));
 
-foreach my $key (qw(host port ssl starttls authid authpw timeout hello debug)) {
+foreach my $key (qw(host port ssl starttls authid authpw auth_require_tls ssl_verify ssl_ca_file timeout hello debug)) {
     my $v = $smtp->{$key};
-    $v = ($key eq 'authpw' and defined($v) and length($v)) ? ('*' x 8) : (defined($v) ? $v : '(nenastaveno)');
-    printf("%-10s %s\n", "$key:", $v);
+    $v = ($key eq 'authpw' and defined($v) and length($v)) ? ('*' x 8) : ((defined($v) and length($v)) ? $v : '(nenastaveno)');
+    printf("%-17s %s\n", "$key:", $v);
 }
-printf("%-10s %s\n%-10s %s\n", 'from:', $from, 'to:', $to);
+printf("%-17s %s\n%-17s %s\n", 'from:', $from, 'to:', $to);
 print "POZOR: ssl i starttls zaroven - obvykle je spravne jen jedno (465 = ssl, 587 = starttls)\n" if ($smtp->{'ssl'} and $smtp->{'starttls'});
+# stejna podminka jako v Libs::Send::send: prihlaseni bez sifrovani mimo localhost
+if (defined($smtp->{'authid'}) and length($smtp->{'authid'}) and !$smtp->{'ssl'} and !$smtp->{'starttls'}
+    and (defined($smtp->{'host'}) ? $smtp->{'host'} : '') !~ /\A(?:localhost|127(?:\.\d+){3}|\[?::1\]?)\z/i) {
+    print(($smtp->{'auth_require_tls'})
+        ? "POZOR: authid bez ssl/starttls a auth_require_tls = 1 - Libs::Send odeslani odmitne (nastav ssl nebo starttls)\n"
+        : "POZOR: authid bez ssl/starttls - jmeno a heslo jdou siti nesifrovane (nastav ssl nebo starttls a auth_require_tls => 1)\n");
+}
+print "POZOR: ssl_verify = 0 - certifikat SMTP serveru se neoveruje\n" if (exists($smtp->{'ssl_verify'}) and defined($smtp->{'ssl_verify'}) and !$smtp->{'ssl_verify'} and ($smtp->{'ssl'} or $smtp->{'starttls'}));
 print "POZOR: authid bez hesla\n" if (defined($smtp->{'authid'}) and length($smtp->{'authid'}) and !(defined($smtp->{'authpw'}) and length($smtp->{'authpw'})));
 
 if ($opt{'dry-run'}) {

@@ -1,0 +1,8 @@
+[% PROCESS templates/resource_bundle.tmpl %]
+[% # doc:begin echoTemplate %]
+[% IF echo %]
+<p class="mb-0">[% rb.echo_result %] <strong>[% echo.text | html %]</strong> (<span>[% echo.length | html %]</span> [% rb.echo_bytes %])</p>
+[% ELSE %]
+<p class="mb-0 text-body-secondary">[% rb.echo_empty %]</p>
+[% END %]
+[% # doc:end echoTemplate %]

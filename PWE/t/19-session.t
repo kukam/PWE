@@ -103,7 +103,7 @@ require Services::Session::Session;
     $S->setValue('lang',  'EN');
 
     my $new = $S->regenerate();
-    like($new, qr/^C0[0-9A-F]{32}$/, 'regenerate vraci nove sid (C0 + md5hex)');
+    like($new, qr/^C0[0-9A-F]{32}$/, 'regenerate vraci nove sid (C0 + 32 hex)');
     isnt($new, $old, 'sid se zmenilo');
     is($U->getSid(), $new, '$USER->getSid vraci nove sid');
     ok(!exists($EN->{'rows'}->{$old}), 'stary radek session smazan (DELETE_ROW)');

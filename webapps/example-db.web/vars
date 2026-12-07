@@ -3,7 +3,7 @@
 #   . vars
 #   QUERY_STRING='page=default&func=default' perl /PWE/PWE/pwe.fcgi
 #
-# Pohodlneji z hostitele (z korene repozitare): PWE/tools/pwe-cgi.sh example-db.web 'page=default&func=default'
+# Pohodlneji z hostitele (z korene repozitare): PWE/tools/pwe-cgi.sh <web> 'page=default&func=default'
 
 export PERL5LIB="$(pwd):/PWE/PWE"
 export PWE_CONF_pwe_home="$(pwd)/"

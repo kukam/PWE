@@ -1,0 +1,32 @@
+[% # RESOURCE BUNDLE (CZE) - dokumentace: validace vstupu %]
+
+[% SET rb.h1 = "Validace vstupu" %]
+[% SET rb.intro = "Vstup se nekontroluje ručně v akci. Stránka v konstruktoru popíše, co akce očekává, a engine kontrolu provede <strong>před</strong> jejím zavoláním; když vstup neprojde, zavolá místo akce metodu z atributu <code>error</code>." %]
+
+[% SET rb.rules_title = "Atributy defined a rules, vlastní validátor" %]
+[% SET rb.rules_text = "<code>defined</code> vyjmenuje povinné parametry, <code>rules</code> pravidla pro jejich hodnoty. Validátor bez prefixu je metoda <code>Libs::Validate</code> (<code>is_email</code>, <code>is_integer</code>, <code>is_between</code>, <code>is_regx</code>, <code>is_enum</code>, &hellip;), s prefixem <code>Pages::</code> nebo <code>Services::</code> metoda stránky či služby. Regulární výrazy kotvi <code>\\A</code> a <code>\\z</code> &ndash; znak <code>\$</code> přijme i hodnotu s novým řádkem na konci. Zkus odeslat prázdný formulář, věk 7 nebo přezdívku <code>admin</code>." %]
+[% SET rb.field.email = "E-mail (povinný)" %]
+[% SET rb.field.age = "Věk (povinný, 18 až 120)" %]
+[% SET rb.field.zip = "PSČ (nepovinné, pět číslic)" %]
+[% SET rb.field.nick = "Přezdívka (nepovinná, 3 až 20 znaků bez diakritiky)" %]
+[% SET rb.form_submit = "Zkontrolovat" %]
+[% SET rb.checked_ok = "Vstup prošel, engine zavolal akci <code>check</code>:" %]
+
+[% SET rb.error_title = "Metoda error a texty chyb" %]
+[% SET rb.error_text = "Metoda <code>error</code> dostane pole klíčů chyb. Šablona <code>templates/messenger.html</code> z enginu ke každému klíči vypíše text <code>rb.msg.&lt;klíč&gt;</code> z <code>rb.tmpl</code> stránky. Formulář se znovu vyplní odeslanými hodnotami z proměnné <code>parameters</code> &ndash; vždy přes filtr <code>| html</code>. Každé nesplněné pravidlo zapíše engine do logu jako chybu, hodnoty hesel a tokenů v logu maskuje." %]
+[% SET rb.error_keys = "Klíče chyb, které metoda <code>error</code> dostala:" %]
+[% SET rb.error_none = "Zatím žádná chyba &ndash; odešli formulář s neplatnou hodnotou." %]
+
+[% # doc:begin texts %]
+[% SET rb.msg.error_exist__email = "Vyplň e-mail." %]
+[% SET rb.msg.error_exist__age = "Vyplň věk." %]
+[% SET rb.msg.error_email = "E-mail nemá platný tvar." %]
+[% SET rb.msg.error_age = "Věk musí být celé číslo." %]
+[% SET rb.msg.error_age_range = "Věk musí být od 18 do 120." %]
+[% SET rb.msg.error_zip = "PSČ má pět číslic, například 110 00." %]
+[% SET rb.msg.error_nick = "Přezdívka smí obsahovat 3 až 20 písmen bez diakritiky, číslic a podtržítek." %]
+[% SET rb.msg.error_nick_taken = "Tato přezdívka je obsazená." %]
+[% # doc:end texts %]
+
+[% # POZOR: soubor rb*.tmpl musi koncit prazdnym radkem (bug parseru) %]
+

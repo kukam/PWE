@@ -1,0 +1,114 @@
+package [% pages_dir %]::[% pagename %]::[% pagename %];
+
+=head1 NAME
+
+[% pages_dir %]::[% pagename %]::[% pagename %] - stranka [% pagename %]
+
+=cut
+
+use strict;
+
+my ([% variables %]);
+
+=head2 B<[Public] new($self,$conf,$log,$validate,$dbi,$entities,$user,$web)>
+
+    Konstruktor stranky (vola ho loader pri startu enginu). Registruje akce
+    (?page=[% pagename %]&func=<akce>) a jejich validaci:
+      default - vykresli [% pages_dir %]/[% pagename %]/main.html
+
+=cut
+
+sub new {
+    my ($class, $self, $conf, $log, $validate, $dbi, $entities, $user, $web) = @_;
+
+    $DBI      = $dbi;
+    $LOG      = $log;
+    $CONF     = $conf;
+    $USER     = $user;
+    $WEB      = $web;
+    $VALIDATE = $validate;
+    $ENTITIES = $entities;
+
+    $self->{'func'}->{'default'} = [];
+
+    $self->{'error'}->{'default'} = "error";
+
+    bless $self, $class;
+    return $self;
+}
+[% IF defsitename %]
+=head2 B<[Private] Site_[% defsitename %]($site)>
+
+    Injektaz vzhledu [% defsitename %] (vola loader) - $WEB je od te chvile vzhled webu.
+
+=cut
+
+sub Site_[% defsitename %] {
+    my ($self, $input) = @_;
+    $WEB = $input;
+}
+[% END %][% FOREACH s = services %]
+=head2 B<[Private] Service_[% s %]($service)>
+
+    Injektaz sluzby [% s %] (vola loader).
+
+=cut
+
+sub Service_[% s %] {
+    my ($self, $input) = @_;
+    [% servicemap.$s %] = $input;
+}
+[% END %]
+# KOMODO-IDE/KOMODO-EDIT
+sub KOMODO {
+    return;
+    require Libs::Config;
+    require Libs::Log;
+    require Libs::Validate;
+    require Libs::MyDBI;
+    require Libs::Entities;
+    require Libs::User;
+    require [% IF defsitename %][% sites_dir %]::[% defsitename %]::[% defsitename %];[% ELSE %]Libs::Web;[% END %][% FOREACH s = services %]
+    require [% services_dir %]::[% s %]::[% s %];[% END %]
+    $CONF     = new Libs::Config;
+    $LOG      = new Libs::Log;
+    $VALIDATE = new Libs::Validate;
+    $DBI      = new Libs::MyDBI;
+    $ENTITIES = new Libs::Entities;
+    $USER     = new Libs::User;
+    $WEB      = new [% IF defsitename %][% sites_dir %]::[% defsitename %]::[% defsitename %];[% ELSE %]Libs::Web;[% END %][% FOREACH s = services %]
+    [% servicemap.$s %] = new [% services_dir %]::[% s %]::[% s %];[% END %]
+}
+
+=head2 B<[Public] default()>
+
+    Vychozi akce: vykresli [% pages_dir %]/[% pagename %]/main.html v layoutu vzhledu.
+
+=cut
+
+sub default {
+    my $self = shift;
+
+    $WEB->setIDP("[% pagename %]");
+    $WEB->printHttpHeader();
+    $WEB->printHtmlHeader();
+    $WEB->printHtmlLayout(html_main => "[% pages_dir %]/[% pagename %]/main.html");
+    return;
+}
+
+=head2 B<[Public] error($error)>
+
+    Chyby validace (pole klicu error_*): zobrazi je v messengeru; pri AJAX requestu vrati 400,
+    jinak znovu vykresli stranku.
+
+=cut
+
+sub error {
+    my ($self, $error) = @_;
+
+    $WEB->setMessenger("[% pages_dir %]/[% pagename %]/msg.html", msg_error => $error);
+    return 400 if ($USER->getParam("ajax_request", 0, undef));
+    return $self->default();
+}
+
+1;

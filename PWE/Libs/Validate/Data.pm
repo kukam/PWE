@@ -150,6 +150,11 @@ sub is_integer {
 	return unless defined($value);
 	return unless defined(is_numeric($value));    # for efficiency
 
+	# PWE: jen zapis cislicemi s volitelnym minusem - stejny tvar, jaky nize vyzaduje vetev pro kratka
+	# cisla. Bez teto kontroly prosel exponentovy zapis ("1e999999999") az do Math::BigInt, ktery
+	# z nej udelal cislo s miliardou cislic (vycerpani CPU a pameti jednim requestem).
+	return unless ($value =~ /\A-?[0-9]+\z/);
+
 	# see if we can parse it to an number without loss
 
 	my $int = $value;
@@ -232,12 +237,16 @@ sub is_numeric {
 
 	return unless defined($value);
 
+	# PWE: objekt (upload) ma pretizeny ciselny kontext a looks_like_number by ho prijal
+	return if ref($value);
+
 	return unless looks_like_number($value);
 
-	# looks like it really is a number.  Untaint it and return
-	($value) = $value =~ /([\d\.\-+e]+)/;
+	# PWE: jen desetinny zapis. looks_like_number prijima i nekonecno, NaN, exponent ("1e5"),
+	# okolni mezery a "0 but true" - takova hodnota pak v aritmetice stranky dava Inf/NaN.
+	return unless $value =~ /\A([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+))\z/;
 
-	return $value;
+	return $1;
 }
 
 # -------------------------------------------------------------------------------
@@ -413,7 +422,8 @@ sub is_between {
 
 	# issues with very large numbers.  Fall over to using
 	# arbitrary precisions math.
-	if (length($value) > 10) {
+	# PWE: jen pro cela cisla - dlouhe desetinne cislo Math::BigInt prevedl na NaN (vzdy mimo rozsah).
+	if (length($value) > 10 and $value =~ /\A[+-]?[0-9]+\z/) {
 
 		my $i = Math::BigInt->new($value);
 

@@ -168,6 +168,8 @@ sub exit_status {
       timeout   - sekundy na pripojeni
       body      - telo requestu: request je pak POST (application/x-www-form-urlencoded,
                   CONTENT_LENGTH podle tela)
+      content_type - s body: jiny typ tela (napr. multipart/form-data; boundary=...)
+      params    - hash dalsich parametru FastCGI (promenne prostredi requestu, napr. HTTP_COOKIE)
       hold      - s body: kolik bajtu tela poslat hned. Zbytek requestu (ostatni zaznamy STDIN)
                   funkce neposle a v seznamovem kontextu ho vrati jako druhou hodnotu - test ho
                   posle pozdeji sam (print $socket $zbytek), napr. az po signalu
@@ -182,7 +184,8 @@ sub fcgi_send {
     my %p = ('SCRIPT_FILENAME' => ($o{'script'} || '/pwe.fcgi'), 'QUERY_STRING' => $query, 'REQUEST_METHOD' => 'GET', 'REMOTE_ADDR' => '127.0.0.1',
         'HTTP_HOST' => 'localhost', 'SERVER_NAME' => 'localhost', 'GATEWAY_INTERFACE' => 'CGI/1.1', 'CONTENT_LENGTH' => '', 'CONTENT_TYPE' => '');
     my $body = $o{'body'};
-    @p{'REQUEST_METHOD', 'CONTENT_LENGTH', 'CONTENT_TYPE'} = ('POST', length($body), 'application/x-www-form-urlencoded') if (defined($body));
+    @p{'REQUEST_METHOD', 'CONTENT_LENGTH', 'CONTENT_TYPE'} = ('POST', length($body), ($o{'content_type'} || 'application/x-www-form-urlencoded')) if (defined($body));
+    %p = (%p, %{$o{'params'}}) if (ref($o{'params'}) eq 'HASH');
     print $s $rec->(1, pack('nCx5', 1, ($o{'keep_conn'} ? 1 : 0)));
     if ($o{'delay'}) {
         $s->flush;

@@ -12,7 +12,8 @@ my ($CONF, $LOG, $VALIDATE, $DBI, $ENTITIES, $USER, $WEB);
 
 =head2 B<[Public] new($self,$conf,$log,$validate,$dbi,$entities,$user,$web)>
 
-    Ukazkova stranka s responzivnim vzhledem Sites::Responsive (Bootstrap 3).
+    Ukazkova stranka ve vzhledu Sites::Responsive: nahled webu v ramu (iframe) s prepinanim
+    sirky podle zarizeni (desktop, tablet, mobil).
 
 =cut
 
@@ -42,6 +43,32 @@ sub new {
 sub Site_Responsive {
     my ($self, $input) = @_;
     $WEB = $input;
+}
+
+=head2 B<[Private] KOMODO()>
+
+    Mrtvy kod pro IDE (Komodo/VS Code), aby umelo doplnit typy globalnich promennych.
+    Nikdy se nevola - prvni prikaz je return.
+
+=cut
+
+# KOMODO-IDE/KOMODO-EDIT
+sub KOMODO {
+    return;
+    require Libs::Config;
+    require Libs::Log;
+    require Libs::Validate;
+    require Libs::MyDBI;
+    require Libs::Entities;
+    require Libs::User;
+    require Sites::Responsive::Responsive;
+    $CONF     = new Libs::Config;
+    $LOG      = new Libs::Log;
+    $VALIDATE = new Libs::Validate;
+    $DBI      = new Libs::MyDBI;
+    $ENTITIES = new Libs::Entities;
+    $USER     = new Libs::User;
+    $WEB      = new Sites::Responsive::Responsive;
 }
 
 =head2 B<[Public] default()>

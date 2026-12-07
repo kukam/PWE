@@ -83,9 +83,12 @@ dávají stejný výsledek, hlídají `PWE/t/14-tools.t` a `PWE/t/21-image-tools
 | `pwe_image_missing_hint <image> [nástroj]` | — (interně `_image_missing_note()`) | když image v místním Dockeru není, třířádková rada na stderr (viz níže); vždy kód 0 |
 
 `PWE::ToolEnv` má navíc `dockerfile_base($profil)` (řádek `FROM` šablony `Dockerfile` webu),
-`engine_image_excludes()` (položky `PWE/`, které se do image webu nekopírují: `t`, `docker`)
+`engine_image_excludes()` (položky `PWE/`, které se do image webu nekopírují: `t`, `docker`, `tools`)
 a `engine_image_entries([$kořen])` (položky enginu, které image webu obsahuje) — používají je generátor
-webu a `make check`. Funkce `pwe_image_branch` a `pwe_image_tag_sanitize` (v `PWE::ToolEnv`
+webu a `make check`. Pro nástroje nad webem jsou tu `module_dirs($conf)` (adresáře modulů podle
+`pwe.<typ>_dir`, výchozí jako v enginu `Pages`, `Sites`, `Services`, `Entities`), `core_allowed($conf, $typ)`
+(co si web bere z enginu podle `pwe.core_<typ>`, stejná pravidla jako `Libs::Config`) a
+`is_identifier($nazev)` (platný název modulu). Funkce `pwe_image_branch` a `pwe_image_tag_sanitize` (v `PWE::ToolEnv`
 `image_tag_sanitize()`) z doby tagů podle větve zanikly.
 
 ```bash
@@ -213,11 +216,46 @@ PWE/tools/new-webapp.pl <nazev> [--db none|mariadb|mysql|postgres] [--title "Naz
 ```
 
 Vytvoří `webapps/<nazev>/` (viz [03 — Struktura webu](03-struktura-webu.md)): `Pages/default`
-(úvodní stránka + `setlanguage`), `Sites/Default` (layouty s Bootstrapem 5.3.8, menu, messenger),
+(úvodní stránka + `setlanguage`), `Sites/Default` (layouty s Bootstrapem 5.3.8, menu, messenger,
+`<html lang="[% lang_code | html %]">` a `templates/meta.html` s metadaty a tokenem `csrf-token`),
 `Services/UserAccount` (účet a skupiny nad `Session`), `conf/web.conf` s `require_core` a
-`core_*`, DB konfigurace a migrace (`dbtable`, `session`) při `--db` (a symlink `conf/database.conf`
-na zvolený profil), `static/css/site.css`, `Dockerfile`, `.htaccess`, `robots.txt`, `vars`,
-`README.md`, dočasné adresáře. `conf/<profil>.conf` obsahuje i klíče zámku migrace
+`core_*`, DB konfigurace a migrace (jediný krok: tabulka `session`) při `--db` (a symlink `conf/database.conf`
+na zvolený profil), `static/css/site.css`, `Dockerfile`, `.htaccess`, `.gitignore`, `robots.txt`, `vars`,
+`README.md`, dočasné adresáře.
+
+**Výchozí hodnoty jsou bezpečné pro provoz**; co potřebuje vývoj, se zapíná výslovně:
+
+| Co | Výchozí | Jak změnit |
+| --- | --- | --- |
+| vývojový režim (`pwe.development`: výpis dat šablon, skupina `admin` pro každého návštěvníka) | `0`; `Dockerfile` zapéká `PWE_CONF_pwe_development=0` | pro vývoj `PWE_CONF_pwe_development=1` v `conf/local.env` |
+| stránky enginu (`pwe.core_pages`) | `css`, `errorPage`, `systemPage` | `--examples` přidá ukázky `ajaxExamples`, `formExamples`, `responsive` a do webu zkopíruje [stránky dokumentace](#stránky-dokumentace---examples) (jen pro vývoj) |
+| nahrávání souborů | vypnuté (`cgi_disableupload => 1`), tělo requestu nejvýš 1 MB | `conf/web.conf`; s `--examples` zapnuté s limitem 10 MB |
+| servírování `uploadfile/` enginem a výpis adresáře | vypnuté (`assets_dir` bez `uploadfile/`, `assets_browse_dir => ""`) | `conf/web.conf`; s `--examples` zapnuté |
+| `.htaccess` (Apache) | veřejné jen `assets/`, `static/`, `uploadfile/`, `favicon.ico`, `robots.txt` | — |
+| ochrana proti CSRF | zapnutá (`http.csrf_check => 1`) | formuláře POST potřebují `[% INCLUDE templates/csrf.html %]`; výjimka pro akci: `$self->{'csrf'}->{<akce>} = 0` |
+| metody HTTP | `http.allowed_methods => ["GET","HEAD","POST","OPTIONS"]`, ostatní 405 | `conf/web.conf` (web s REST API přidá `PUT`, `PATCH`, `DELETE`) |
+| cookie session | `HttpOnly`, `SameSite=Lax`, `Secure` podle requestu (`cookie_secure => "auto"`), bez `Domain` | `http.cookie_*` |
+| bezpečnostní hlavičky | `X-Content-Type-Options`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy` (`http.security_headers`) | `conf/web.conf` (hash nejde přepsat proměnnou prostředí) |
+| validace vstupu | přísná (`pwe.strict_validation => 1`: akce s validací bez metody `error` vrátí při chybě 400), neplatné UTF-8 = 400 (`pwe.utf8_check => 1`) | `conf/web.conf` |
+| stav session (opts) | soubor vzniká až se stavem, parametry minulého requestu se neukládají (`opts_save_last => 0`), expirace 48 h | `pwe.opts_*`, `pwe.expire_opts_time` |
+| nahrané soubory | přípony `html htm xhtml svg xml js mjs` se odmítají navíc ke spustitelným (`pwe.upload_deny_ext`) | `conf/web.conf` |
+| sonda | `pwe.health_path => "/healthz"` (odpověď `200 ok` bez session) | `conf/web.conf` |
+| SMTP | přihlášení jen přes TLS (`auth_require_tls => 1`), certifikát se ověřuje (`ssl_verify => 1`) | sekce `smtp_primary` |
+| log | hodnoty SQL dotazů se nelogují (`log.sql_values => 0`), řádek nejvýš 16384 znaků | sekce `log` |
+| inline šablony | bloky `[% PERL %]` v inline šablonách vypnuté (`tmpl.evalperl_inline => 0`) | `conf/web.conf` |
+| `.gitignore` webu | dočasná data, `conf/local.env`, soukromé klíče | — |
+
+Generátor zapisuje do `conf/web.conf` i klíče s výchozí hodnotou, aby šly přepsat proměnnou
+`PWE_CONF_<sekce>_<klic>` (ta mění jen klíč, který v souboru je). Záměrně **nezapisuje**
+`pwe.static_deny_status`, `pwe.assets_untrusted_dir`, `http.cookie_legacy_cleanup`, `http.lang_codes`
+a `http.ajax_content_type` — kdo je potřebuje, doplní je do `conf/web.conf` ručně. Všechny klíče
+s výchozí hodnotou enginu i generátoru: [03 — Struktura webu](03-struktura-webu.md#confwebconf).
+`require_core` nového webu je `">=3.0"`.
+
+Volba `--dir <cesta>` je vždy **cesta k adresáři** (relativní se bere od aktuálního adresáře), ne název
+webu ve `webapps/`; `--force` přepíše i upravené generované soubory (`Pages/default`, `Sites/Default`,
+`conf/web.conf`, `README.md`). Jazyky v `--lang` smějí obsahovat jen písmena, číslice a podtržítko
+(2–8 znaků), jinak generátor skončí chybou a nic nevytvoří. `conf/<profil>.conf` obsahuje i klíče zámku migrace
 `dbversion_session_lock => 1` a `dbversion_legacy_lock_wait => 300`
 ([03 — Migrace schématu](03-struktura-webu.md#migrace-schématu-confdriverdbversion)), aby šly přepsat
 proměnnou prostředí. `Dockerfile` má jediný `FROM` — závislostní image `pwe-<profil>`, u webu bez
@@ -231,6 +269,60 @@ image webu ho dědí ze základního image ([17 — Nasazení](17-nasazeni.md#im
 `Dockerfile`.
 Potřebuje jen základní Perl (běží i na hostiteli). Přes `make new` je `WEB` povinný (viz výše).
 
+### Stránky dokumentace (`--examples`)
+
+Volba `--examples` kromě ukázek enginu (`ajaxExamples`, `formExamples`, `responsive`) zkopíruje do
+webu **stránky dokumentace pro vývojáře**: položka menu **Dokumentace** (`?page=docs&func=default`)
+vede na rozcestník stránek, z nichž každá vysvětluje jedno téma a ukazuje **zdrojový kód vedle živého
+výsledku**. Stránky jsou vlastní moduly webu (ne `pwe.core_pages`) a fungují v provozním režimu i pro
+nepřihlášeného návštěvníka.
+
+| Kde | Moduly |
+| --- | --- |
+| každý web | `Pages/docs` (rozcestník) a témata `docPage` (stránka, akce, návratové kódy), `docValidation` (validace vstupu), `docTemplates` (šablony, texty, escapování), `docForms` (POST, atribut `method`, token proti CSRF, přesměrování po zápisu), `docAjax`, `docMessages` (messenger), `docSite` (vzhled, `setMeta`), `docServices` (injektor, vlastní služba); služba `Services/DocSource` |
+| jen web s databází | `Pages/docDao` (`$DBI->select`, `getDAO`), `docEntity` (zápis přes `$ENTITIES`), `docDBTable` (`Services::DBTable`), `docSession` (`Services::Session`); služba `Services/DocNotes`, entita `Entities/DocNote` a kroky migrace s tabulkami `doc_peaks` (14 řádků ukázkových dat, jen ke čtení) a `doc_notes` (poznámky návštěvníků stránky `docEntity`: každý vidí a mění jen své, nejvýš 5 na návštěvníka a 500 celkem, starší než den se mažou) |
+
+Kroky migrace stránek dokumentace jsou v `conf/<profil>.dbversion` nového webu hned za krokem enginu
+(1 = tabulka `session`): MariaDB a MySQL **2–4**, PostgreSQL **2–5** — vlastní kroky webu pak začínají
+číslem 5, resp. 6 (bez `--examples` číslem 2). Vzorový web `example-db.web` má z historie čísla jiná
+(stránky dokumentace 6–8, resp. 18–21) a jako poslední krok maže tabulku `dbtable`, kterou služba
+`DBTable` od verze 3.0.0 nepoužívá (MariaDB a MySQL krok 9, PostgreSQL 22).
+
+**Kód na stránce není opsaný do šablony.** Služba `Services::DocSource` ho čte ze skutečných souborů
+webu, takže stránka ukazuje kód, který na ní právě běží:
+
+- úsek kódu ohraničují řádky se značkami `# doc:begin nazev` a `# doc:end nazev` (v šabloně
+  `[% # doc:begin nazev %]` a `[% # doc:end nazev %]`); úseky se smějí překrývat i vnořovat a celý
+  soubor je navíc dostupný pod názvem souboru bez přípony;
+- `$DOC->getDoc(@soubory)` vrací data pro šablonu (`topics` pro menu, `source` = úseky kódu z
+  `getSource(@soubory)` ve tvaru `{ nazev => { file, code } }`); `getTopics()` a `hasPage($page)`
+  zjistí, které stránky web má, `is_topic` je validátor pro `rules`;
+- služba čte jen soubory modulů webu `Pages|Services|Sites|Entities/<Modul>/<soubor>.pm|html|tmpl`
+  (žádné `..`, konfigurace ani absolutní cesty) a cesty jsou pevné řetězce v kódu stránky, nikdy
+  hodnota z requestu;
+- šablona `Services/DocSource/source.html` tiskne úsek přes `| html`, `Services/DocSource/example.html`
+  je `WRAPPER` jedné ukázky — vlevo kód, vpravo výsledek (obsah bloku):
+
+```html
+[% WRAPPER Services/DocSource/example.html title=rb.ex_title code=[doc.source.action, doc.source.template] %]
+  …živý výsledek…
+[% END %]
+```
+
+**Do vlastního webu stránky nepatří.** Před provozem smaž `Pages/docs`, `Pages/doc*`,
+`Services/DocSource` (u webu s databází i `Services/DocNotes` a `Entities/DocNote`), položku menu
+v `Sites/Default/layout_body.html` a text `rb.menu_docs` v `Sites/Default/rb*.tmpl`; generátor to po
+vytvoření webu vypíše a popisuje to i `README.md` webu. Tabulky `doc_peaks` a `doc_notes` pak nikdo
+nepoužívá.
+
+**Údržba.** Zdroj stránek jsou obyčejné soubory v `PWE/tools/templates/examples/common` (každý web)
+a `PWE/tools/templates/examples/db` (jen web s databází). Generátor je kopíruje beze změny (funkce
+`put_examples`); jen texty rozdělí podle `--lang` — první jazyk dostane `rb.tmpl`, další
+`rb_<LANG>.tmpl`, čeština ze zdrojového `rb.tmpl`, každý jiný jazyk z `rb_EN.tmpl`. Stejné soubory mají
+vzorové weby `webapps/example.web` a `webapps/example-db.web`: **po změně zdroje je přenes do obou
+vzorových webů** (a obráceně). Shodu zdroj = výstup generátoru = vzorové weby, konvence stránek i jejich
+běh hlídá `PWE/t/33-example-docs.t` ([18 — Testy](18-testy.md)).
+
 ## `PWE/tools/new-module.pl` — kostra modulu
 
 ```
@@ -241,11 +333,23 @@ PWE/tools/new-module.pl entity  <web> <Nazev> --table <tabulka> [--dbid db1]
                                   [--force]
 ```
 
-Renderuje šablony `PWE/Pages/pweCreator/{page,service,site,entity}.tmpl` — tytéž, které používá
-stránka `pweCreator` v prohlížeči. Ke stránce vytvoří `main.html`, `msg.html` a `rb*.tmpl` pro
-všechny jazyky z `http.languages`; k službě a vzhledu `rb*.tmpl`; vzhled dostane proxy metody na
-rodičovský vzhled (`--parent`) nebo na `Libs::Web`. Po vytvoření modulu je nutný restart enginu
+Renderuje šablony `PWE/tools/templates/{page,service,site,entity}.tmpl` — jediný zdroj koster modulů
+(do image webu se adresář `PWE/tools` nekopíruje). Tytéž kostry jsou vypsané v dokumentaci pro ruční
+založení modulu: [stránka](04-stranky.md#kostra), [vzhled](07-vzhled-site.md#modul-vzhledu),
+[služba](08-sluzby.md#kontrakt), [entita](09-databaze-a-entity.md#definice); shodu dokumentace se
+šablonami hlídá `PWE/t/29-tools-security.t`. Kostra má POD (`=head1 NAME`, blok u každé metody)
+a blok `KOMODO`. Ke stránce vytvoří `main.html`, `msg.html` a `rb*.tmpl` pro
+všechny jazyky z `http.languages`; k službě, vzhledu a entitě `rb*.tmpl`; vzhled dostane proxy metody na
+rodičovský vzhled (`--parent`) nebo na `Libs::Web` — kromě hooků `newRequest`, `flush` a `autostart`,
+které engine volá na každém vzhledu sám. Po vytvoření modulu je nutný restart enginu
 (`make restart`).
+
+Název modulu i hodnoty voleb `--site`, `--services`, `--parent` a `--table` se vkládají do kódu Perlu:
+smí to být jen identifikátor (písmeno a dál písmena, číslice, podtržítko), `--dbid` má tvar `db<číslo>`.
+Cokoli jiného skript odmítne a nic nevytvoří. Adresáře modulů bere z `pwe.<typ>_dir`; když klíč
+v `conf/web.conf` chybí, platí výchozí hodnota enginu (`Pages`, `Sites`, `Services`, `Entities`).
+Nástroj `conf/web.conf` webu **vyhodnocuje jako kód Perlu** (stejně jako engine a `make check`, i na
+hostiteli) — nad cizím webem ho spouštěj, jen když jeho konfiguraci věříš.
 
 ## `PWE/tools/check-webapp.pl` — kontrola webu
 
@@ -256,7 +360,9 @@ PWE/tools/check-webapp.pl <web> [--static] [--request 'page=X&func=Y'] [--verbos
 | Kontrola | Co hlídá |
 | --- | --- |
 | struktura | `conf/web.conf`, adresáře modulů, žádné symlinky na engine |
-| konfigurace | načtení `web.conf`, `http.languages`, existence `pwe.default_page`, `require_core` vs `PWE/VERSION`, názvy v `core_*` existují v enginu, `save_opt_to = db` jen s DB a službou `Session` |
+| konfigurace | načtení `web.conf` (vyhodnotí se jako kód Perlu, i s `--static` a na hostiteli), `http.languages`, existence `pwe.default_page`, `require_core` vs `PWE/VERSION`, názvy v `core_*` existují v enginu, `save_opt_to = db` jen s DB a službou `Session` |
+| provoz | jen **varování** na nastavení, která do provozu nepatří: `WARN pwe.development je zapnuty v conf/web.conf …` (vývojový režim), `WARN vyvojovy rezim v image: Dockerfile nenastavuje ENV PWE_CONF_pwe_development=0 …` (Dockerfile ze starší šablony), `WARN pwe.core_pages povoluje ukazkovou stranku enginu formExamples - ukazka formulare s nahravanim souboru (nahravat smi prihlaseny uzivatel, ve vyvojovem rezimu kdokoli) …`, `WARN pwe.cgi_maxfilesize = N MB …` (nad 20 MB), `WARN http.csrf_check je vypnuty …` nebo `… v conf/web.conf chybi (vychozi hodnota enginu je 0) …` (web není chráněný proti CSRF), `WARN http.cookie_httponly je vypnuty …`. Web v pořádku má řádky `OK   pwe.development vypnuty (provozni rezim)` a `OK   http.csrf_check zapnuty (…)` |
+| šablony | `WARN` na každý formulář s `method="post"` bez tokenu proti CSRF (`<soubor>:<řádek>`; token = `[% INCLUDE templates/csrf.html %]` nebo pole `csrf_token`) — se zapnutým `http.csrf_check` engine jeho odeslání odmítne (403). Hlavička vzhledu (soubor se značkou `<head>`) bez `templates/meta.html` je jen informační řádek, ne chyba |
 | moduly | `<Dir>/<X>/<X>.pm`, správný `package`, blok `KOMODO`, registrace `func`, injektory `Site_*`/`Service_*` ukazují na existující moduly (web nebo `core_*`), žádné `use Libs::…` |
 | rb soubory | `rb.tmpl` + `rb_<LANG>.tmpl` pro každý jazyk, koncový prázdný řádek |
 | `Dockerfile` | odpovídá šabloně generátoru: `FROM` závislostního image (`pwe-base` u webu bez databáze, `pwe-<profil>` u webu s databází) a `COPY` každé položky enginu z `PWE/` (kromě `t`, `docker` a `tools`). Jinak jen **varování** — `WARN Dockerfile je ze stare sablony (<znaky>): … Vygeneruj novy: PWE/tools/new-webapp.pl <web> [--db <profil>] --dir <docasny adresar> a prevezmi z nej Dockerfile (vlastni upravy prenes rucne)`; znaky jsou např. `2x FROM - image pwe jako zdroj enginu`, `ARG PWE_ENGINE_TAG`, `COPY --from=engine`, `zaklad pwe-static - image byl zrusen`, `engine se nekopiruje z kontextu sestaveni (zadne COPY PWE/...)`, `chybi COPY polozek enginu: PWE/…`, `vychozi PWE_IMAGE_TAG=master`, `vlastni ENTRYPOINT / entrypoint.sh`. Dále `WARN Dockerfile je pro web bez databaze (PWE_PROFILE=static, zaklad pwe-base nema ovladace databaze), ale web ma conf/…` (web dostal databázi až po založení) a `WARN Dockerfile: radek FROM vysledneho image (…) se lisi od sablony generatoru (…)` (i u záměrně přepsaného `FROM` — registr a tag patří do `--build-arg`). V pořádku: `OK Dockerfile: FROM a kopie enginu podle sablony generatoru` |
@@ -290,10 +396,15 @@ Každá volba vyžaduje hodnotu (i prázdnou: `--post ''`); volba bez hodnoty sk
 
 ```bash
 PWE/tools/pwe-cgi.sh example-db.web 'page=default&func=default' --loglevel 4
-PWE/tools/pwe-cgi.sh example-db.web --post 'page=dbTableExamples&func=form'                    # POST: page/func v těle
+PWE/tools/pwe-cgi.sh mujweb.web --post 'page=kontakt&func=form&email=a@b.cz'                   # POST: page/func v těle
 PWE/tools/pwe-cgi.sh example.web --script /assets/javascript/pwe.js                          # statický soubor
-PWE/tools/pwe-cgi.sh example-db.web 'page=default' --cookie 'PWE-EXAMPLE-GENERIC-PAGE=C0...'   # s existující session
+PWE/tools/pwe-cgi.sh example-db.web 'page=default' --cookie 'PWE-EXAMPLE-DB-WEB=C0...'         # s existující session
 ```
+
+**POST na web s ochranou proti CSRF** (`http.csrf_check => 1`, výchozí u webu z generátoru): bez tokenu
+engine odpoví 403. Token patří k session — nejdřív načti stránku (GET), z odpovědi vezmi cookie
+(`Set-Cookie`) a token (`<meta name="csrf-token" content="…">`) a pošli obojí:
+`--cookie 'PWE-MUJWEB-WEB=C0…' --post '…&csrf_token=<token>'`.
 
 Ručně uvnitř kontejneru (např. `docker compose exec fcgi bash`):
 
@@ -313,8 +424,11 @@ docker compose exec fcgi perl /PWE/PWE/tools/smtp-test.pl /PWE/webapps/mujweb.we
 
 Načte konfiguraci webu přesně jako engine (`Libs::Config` včetně `PWE_CONF_*`), navíc proměnné ze
 souboru `--env-file` (výchozí `webapps/<web>/conf/local.env`, stejný soubor čte compose), vypíše
-`host/port/ssl/starttls/authid` (heslo maskované), odesílatele a příjemce a pošle krátký e-mail přes
-`Libs::Send`. Odesílatel: `--from`, jinak `web.email_from`, `web.company_email`, `web.email_admin`;
+`host/port/ssl/starttls/authid` (heslo maskované), `auth_require_tls`, `ssl_verify` a `ssl_ca_file`,
+odesílatele a příjemce a pošle krátký e-mail přes `Libs::Send`. Na přihlášení bez šifrování upozorní
+(`POZOR: authid bez ssl/starttls …` — s `auth_require_tls = 1` `Libs::Send` odeslání odmítne), stejně
+na vypnuté ověření certifikátu (`POZOR: ssl_verify = 0 …`).
+Odesílatel: `--from`, jinak `web.email_from`, `web.company_email`, `web.email_admin`;
 příjemce `--to`, jinak `web.email_admin`. Návratový kód 1 při chybě (spojení, TLS, AUTH, odmítnutí).
 Mimo kontejner se spustí v image nástrojů (`pwe-debugger`), takže SMTP server musí být dosažitelný z Dockeru; vývojový
 `mailpit` z compose sítě odtud dostupný není — pro něj použijte variantu `docker compose exec`.
@@ -430,23 +544,49 @@ vzorových.
 Přehled: [17 — Nasazení](17-nasazeni.md#kubernetes), postup a řešení potíží:
 [`kubernetes/README.md`](../kubernetes/README.md).
 
-## `pweCreator` — generátor v prohlížeči
-
-`?page=pweCreator&func=default` (jen skupina `admin`; v tutoriálu po přihlášení). Formuláře
-pro stránku (s výběrem vzhledu a služeb), službu, vzhled (s rodičem) a entitu (výběr tabulky
-z DAO mapy). Soubory zapisuje přímo do adresáře webu; po vytvoření je nutný restart enginu.
-
 ## Ladění
 
 ### Log
 
 `log.loglevel` 4 a `logout => "STDERR"` ve vývoji (compose nastavuje `PWE_CONF_log_loglevel=3`
-v `docker-compose/docker-compose_common.env`); `make logs` nebo `docker compose logs fcgi`. Užitečné řádky:
+v `docker-compose/docker-compose_common.env`); `make logs` nebo `docker compose logs fcgi`.
+
+Každý záznam je **jeden řádek** tvaru
+
+```
+[čas] ip [pid:id requestu] [E|W|I|D|d] Balíček:řádek :: text
+```
+
+- **id requestu** spojuje všechny řádky jednoho requestu. Engine ho přebírá z hlavičky requestu
+  `X-Request-Id` (znaky `A-Z a-z 0-9 . _ -`, nejvýš 64), jinak vygeneruje náhodné (12 hex znaků); mimo
+  request je `-`. Aby šel request dohledat přes proxy i engine, nastav hlavičku na webserveru
+  (nginx: `fastcgi_param HTTP_X_REQUEST_ID $request_id;`) — vzorové konfigurace compose a Kubernetes
+  ji nenastavují a engine ji do odpovědi sám nepřidává. V kódu je id k dispozici jako
+  `$LOG->getRequestId()`.
+- Znak nového řádku v textu se zapisuje jako `\n`, ostatní řídicí znaky jako `\xNN` — hodnotou
+  z requestu nejde do logu podvrhnout řádek. Delší záznam než `log.max_line_length` (výchozí 16384
+  znaků) se zkrátí.
+- **Hodnoty parametrů se maskují**: parametr, jehož název obsahuje `pass`, `pwd`, `heslo`, `secret`,
+  `token`, `csrf`, `authpw`, `api_key`, `cookie` nebo `authorization` (a názvy z `log.mask_params`), je
+  v záznamech validace `***`; session id se zapisuje zkrácené. Ve vlastních záznamech použij
+  `$LOG->mask($nazev, $hodnota)`.
+- Hodnoty vázané na SQL dotazy se logují jen s `log.sql_values => 1` (výchozí 0 — v logu je dotaz
+  se zástupnými znaky).
+- E-mailový report chyby obsahuje z prostředí requestu jen bezpečné proměnné v plném znění, ostatní
+  jako `[skryto, N znaku]` (výjimky `log.error_report_env_allow`).
+
+Užitečné řádky:
 
 | Řádek | Význam |
 | --- | --- |
-| `Page printed : PID:… page:… func:… result:'200, OK'` | každý obsloužený request |
-| `[E] … Not-defined input parameter` / `Invalid rule` / `Invalid input parameter` | validační chyba vstupu (ne chyba enginu) |
+| `Page printed : PID:… page:… func:… result:'200, OK' script:'…' method:GET` | každý obsloužený request |
+| `[W] … Not-defined input parameter` / `Invalid rule` / `Invalid input parameter` | validační chyba vstupu (ne chyba enginu); úroveň určuje `log.validation_level` |
+| `[E] … nema atribut 'error' a validace selhala (pwe.strict_validation) -> 400` | akce má validaci, ale ne metodu `error` — s `pwe.strict_validation => 1` se nezavolá ([04](04-stranky.md#atributy-stránky)) |
+| `[W] … CSRF token missing or invalid page:…, func:…, method:…` | request jinou metodou než GET/HEAD/OPTIONS bez platného tokenu → 403 ([11 — CSRF](11-uzivatele-a-prava.md#csrf)) |
+| `[E] … Response already started (page:… func:…): error page <kód> is not appended, the client got a truncated response` | akce spadla nebo vrátila chybový kód až po odeslání hlaviček |
+| `[E] … Uncommitted write rolled back at the end of request (missing commit) dbid:… dbidpool:…` | akce zapsala do databáze a nezavolala `commit` — zápis se na konci requestu zahodil ([09](09-databaze-a-entity.md#transakce-a-pool-spojení)) |
+| `[E] … redirect: target is not a local URL, redirected to the web root` | `$WEB->redirect()` dostal cizí adresu ([04 — Přesměrování](04-stranky.md#přesměrování)) |
+| `REQUEST page:… func:… [ CRASHED ]` | výjimka mimo akci (hook služby či vzhledu, engine) → 500, proces běží dál |
 | `[E] … Registred service object X not exist!` | stránka injektuje neexistující službu/vzhled → není načtena |
 | `[E] … Unknown DAO MAP dbid:db1, table:x` | entita nad neexistující tabulkou (chybí migrace) |
 | `PAGE : x [ CRASHED ]` + traceback | pád metody stránky (500); e-mail report |
@@ -458,8 +598,10 @@ v `docker-compose/docker-compose_common.env`); `make logs` nebo `docker compose 
 
 ### DataDump
 
-Ve vývojovém režimu (`pwe.development = 1`) má vygenerovaný layout v menu odkaz **DataDump**
-— modal s výpisem všech proměnných šablony (`templates/DumpData.tmpl`). AJAX odpovědi `pwe.js`
+Ve vývojovém režimu (`pwe.development = 1`; výchozí 0, zapni ho lokálně řádkem
+`PWE_CONF_pwe_development=1` v `conf/local.env`) má vygenerovaný layout v menu odkaz **DataDump**
+— modal s výpisem všech proměnných šablony (`templates/DumpData.tmpl`). Šablona data vypíše jen ve
+vývojovém režimu, i když ji layout vloží vždy. AJAX odpovědi `pwe.js`
 zapisuje do téhož elementu `#DATA_DUMPER`.
 
 ### Měření času

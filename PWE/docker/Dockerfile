@@ -50,15 +50,13 @@ RUN set -eux; \
         # CGI, CGI::Fast   = zpracovani requestu a FastCGI smycka (pwe.fcgi)
         # Template         = sablony (Libs::Web)
         # Class::Inspector = loadery stranek, sluzeb, vzhledu a entit (reflexe)
-        # Moose            = Class::MOP pro vestavenou stranku Pages/pweCreator
-        # JSON, JSON::XS   = Libs::Web (AJAX odpovedi), Services::DBTable; XS = rychly backend modulu JSON
+        # JSON, JSON::XS   = Libs::Web (AJAX odpovedi); XS = rychly backend modulu JSON
         # DBI              = Libs::MyDBI (nacita se vzdy; ovladace DBD::* jsou az v profilovych image)
         perl \
         libcgi-pm-perl \
         libcgi-fast-perl \
         libtemplate-perl \
         libclass-inspector-perl \
-        libmoose-perl \
         libjson-perl \
         libjson-xs-perl \
         libdbi-perl \
@@ -109,7 +107,7 @@ RUN set -eux; \
     test -x /usr/bin/convert; \
     test -x /usr/bin/openssl; \
     test -f /usr/share/zoneinfo/Europe/Prague; \
-    perl -MCGI::Fast -MTemplate -MClass::Inspector -MClass::MOP -MJSON -MJSON::XS -MDBI \
+    perl -MCGI::Fast -MTemplate -MClass::Inspector -MJSON -MJSON::XS -MDBI \
          -MMail::RFC822::Address -MCz::Cstocs -MLWP::MediaTypes -MIO::Socket::SSL -MAuthen::SASL \
          -MImage::Magick -MCrypt::OpenSSL::RSA -MURI -MHTML::Parser -e 1
 

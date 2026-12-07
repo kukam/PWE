@@ -1,0 +1,68 @@
+[% PROCESS templates/resource_bundle.tmpl %]
+[% WRAPPER Services/DocSource/page.html %]
+
+[% WRAPPER Services/DocSource/example.html title=rb.select_title text=rb.select_text code=[doc.source.rules, doc.source.default, doc.source.select, doc.source.rows] %]
+<form action="[% script_name | html %]" method="GET" class="row g-2 mb-3">
+  <input type="hidden" name="page" value="docDao" />
+  <input type="hidden" name="func" value="default" />
+  <div class="col-4"><input type="text" class="form-control" name="min" maxlength="5" value="[% min | html %]" aria-label="[% rb.select_min %]" /></div>
+  <div class="col"><input type="text" class="form-control" name="q" maxlength="40" value="[% q | html %]" placeholder="[% rb.select_q %]" aria-label="[% rb.select_q %]" /></div>
+  <div class="col-auto"><button type="submit" class="btn btn-primary">[% rb.select_submit %]</button></div>
+</form>
+[% # doc:begin rows %]
+<table class="table table-sm mb-0">
+  <thead>
+    <tr><th>[% rb.col_name %]</th><th>[% rb.col_range %]</th><th class="text-end">[% rb.col_height %]</th></tr>
+  </thead>
+  <tbody>
+    [% FOREACH row IN peaks %]
+    <tr>
+      <td><a href="[% pwe.url(page='docDao', func='default', min=min, q=q, id=row.id) | html %]">[% row.name | html %]</a></td>
+      <td>[% row.range_name | html %]</td>
+      <td class="text-end">[% row.height | html %] m</td>
+    </tr>
+    [% END %]
+    [% UNLESS peaks.size %]
+    <tr><td colspan="3" class="text-body-secondary">[% rb.select_empty %]</td></tr>
+    [% END %]
+  </tbody>
+</table>
+[% # doc:end rows %]
+[% END %]
+
+[% WRAPPER Services/DocSource/example.html title=rb.aggregate_title text=rb.aggregate_text code=[doc.source.aggregate] %]
+<table class="table table-sm mb-0">
+  <thead>
+    <tr><th>[% rb.col_range %]</th><th class="text-end">[% rb.col_peaks %]</th><th class="text-end">[% rb.col_highest %]</th><th class="text-end">[% rb.col_first %]</th></tr>
+  </thead>
+  <tbody>
+    [% FOREACH row IN ranges %]
+    <tr>
+      <td>[% row.range_name | html %]</td>
+      <td class="text-end">[% row.peaks | html %]</td>
+      <td class="text-end">[% row.highest | html %] m</td>
+      <td class="text-end">[% row.first | html %]</td>
+    </tr>
+    [% END %]
+  </tbody>
+</table>
+[% END %]
+
+[% WRAPPER Services/DocSource/example.html title=rb.dao_title text=rb.dao_text code=[doc.source.dao, doc.source.detail] %]
+[% # doc:begin detail %]
+[% IF peak %]
+<dl class="mb-0">
+  <dt>[% rb.col_name %]</dt><dd>[% peak.name | html %]</dd>
+  <dt>[% rb.col_range %]</dt><dd>[% peak.range_name | html %]</dd>
+  <dt>[% rb.col_height %]</dt><dd>[% peak.height | html %] m</dd>
+  <dt>[% rb.col_first %]</dt><dd class="mb-0">[% peak.first_ascent | html %]</dd>
+</dl>
+[% ELSIF id.defined %]
+<p class="mb-0">[% rb.dao_missing %] <strong>[% id | html %]</strong></p>
+[% ELSE %]
+<p class="mb-0 text-body-secondary">[% rb.dao_hint %]</p>
+[% END %]
+[% # doc:end detail %]
+[% END %]
+
+[% END %]

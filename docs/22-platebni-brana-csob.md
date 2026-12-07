@@ -120,7 +120,7 @@ web => {
 | `csob.private_key`, `csob.public_key` | cesty ke klíčům; relativní cesta je vůči `pwe.home` (`$CONF->getHome()`), absolutní se použije tak, jak je; soubor musí existovat a být čitelný (jinak `error_payment_keys`) |
 | `csob.api_url` | základ URL eAPI bez koncového lomítka |
 | `csob.return_url` | návratová URL (absolutní, `http(s)://…`). V `test`/`production` **povinná** — prázdná hodnota znamená `error_payment_config` a platbu nelze založit. Z requestu se **neodvozuje**: hlavičku `Host` posílá klient (nginx bez `server_name` ji propustí) a útočník by bráně mohl podstrčit cizí návratovou adresu; navíc brána v produkci vyžaduje HTTPS. Jen v simulátoru se prázdná hodnota odvodí jako `http(s)://<HTTP_HOST>/pwe.fcgi?page=objednavka&func=navrat` (schéma podle `HTTP_X_FORWARDED_PROTO` nebo `HTTPS`, mimo HTTP request `http.base_url`). Max. 300 znaků. |
-| `csob.return_method` | `GET` (výchozí) nebo `POST`. **Pozor:** při POST čte engine `page`/`func` jen z těla requestu (CGI.pm ignoruje query string), takže by návrat z brány nebyl směrován na stránku `objednavka`. Nechte `GET`. |
+| `csob.return_method` | `GET` (výchozí) nebo `POST`. **Pozor:** při POST bere engine z query stringu jen `page` a `func` (ostatní parametry čte CGI.pm z těla) a s `http.csrf_check => 1` by návrat z brány — POST z cizího webu bez tokenu — odmítl kódem 403, dokud akce `navrat` nemá `$self->{'csrf'}->{'navrat'} = 0` (pravost návratu ověřuje podpis brány). Nechte `GET`. |
 | `web.cron_key` | tajný parametr `key` stránky `cron`; prázdný nebo kratší než 8 znaků cron vypíná |
 
 Tajemství (`merchant_id`, `cron_key`) patří do prostředí: `PWE_CONF_csob_merchant_id=…`,
@@ -205,6 +205,8 @@ if ($r and $r->{'url'}) {             # nová nebo probíhající platba
 ```
 
 Stránka `objednavka::create` pošle `printHttpHeader(type => 'redirect', redirect_link => $url)`.
+Adresa brány je cizí host: s `$WEB->redirect()` z verze 3.0.0 je proto nutná volba `external => 1`
+(`$WEB->redirect($r->{'url'}, external => 1)`), jinak engine cíl nahradí kořenem webu.
 
 ### 5.3 Návrat (`returnUrl`) — `handleReturn(\%params)`
 
@@ -279,8 +281,9 @@ rovný `web.cron_key` (porovnání v konstantním čase; chybí/nesedí → 401)
 | `?page=cron&func=mail&key=…` | `Services::Email::sendAllEmail()` — odešle frontu `mailqueue`; poté smaže expirované řádky `session` (`DELETE FROM session WHERE expire < <teď>`) | `OK sent N, pending M` |
 | `?page=cron&func=platby&key=…` | pro objednávky `status = new`, `payment_method = card`, s `pay_id`, mladší než 2 dny zavolá `checkStatus` | `OK checked N, paid M, paid_cancelled K, failed F` (`K` = platby přijaté ke stornované objednávce, viz §5.3) |
 
-Úklid tabulky `session` je v akci `mail` záměrně: engine (`Services::Session`) maže prošlý řádek jen
-tehdy, když se stejný `sid` znovu ohlásí. Každý návštěvník bez cookie — a každé volání cronu přes
+Úklid tabulky `session` je v akci `mail` z doby před enginem 2.2.0, kdy `Services::Session` mazala
+prošlý řádek jen tehdy, když se stejný `sid` znovu ohlásil (od 2.2.0 uklízí sama při každé
+`http.session_cleanup_every`-té nové session, úklid z cronu je pak jen pojistka). Každý návštěvník bez cookie — a každé volání cronu přes
 HTTP, protože `curl` cookie neposílá — tak založí řádek, který by jinak zůstal navždy (~1440 řádků
 denně při volání každou minutu). Sloupec `expire` je unixový čas, porovnání s `time()` je přenosné
 mezi MariaDB i Postgres (`UNIX_TIMESTAMP()` na Postgresu neexistuje). Počet smazaných řádků

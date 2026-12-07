@@ -1,0 +1,52 @@
+[% PROCESS templates/resource_bundle.tmpl %]
+[% WRAPPER Services/DocSource/page.html %]
+
+[% WRAPPER Services/DocSource/example.html title=rb.entity_title text=rb.entity_text code=[doc.source.entity, doc.source.injectDocNotes, doc.source.add, doc.source.save] %]
+[% # doc:begin addForm %]
+<form action="[% script_name | html %]" method="POST" class="row g-2 mb-3">
+  [% INCLUDE templates/csrf.html %]
+  <input type="hidden" name="page" value="docEntity" />
+  <input type="hidden" name="func" value="add" />
+  <div class="col"><input type="text" class="form-control" name="title" maxlength="80" required aria-label="[% rb.note_title %]" placeholder="[% rb.note_title %]" /></div>
+  <div class="col-auto"><button type="submit" class="btn btn-primary">[% rb.note_add %]</button></div>
+</form>
+[% # doc:end addForm %]
+<p class="small text-body-secondary mb-0">[% rb.limit_owner %] <strong>[% limits.owner | html %]</strong>, [% rb.limit_total %] <strong>[% limits.total | html %]</strong>, [% rb.limit_hours %] <strong>[% limits.hours | html %]</strong> h.</p>
+[% END %]
+
+[% WRAPPER Services/DocSource/example.html title=rb.page_title text=rb.page_text code=[doc.source.attributes, doc.source.addAction, doc.source.addForm] %]
+<p class="mb-0">[% rb.page_result %]</p>
+[% END %]
+
+[% WRAPPER Services/DocSource/example.html title=rb.list_title text=rb.list_text code=[doc.source.owner, doc.source.list, doc.source.default, doc.source.listTemplate] %]
+[% # doc:begin listTemplate %]
+[% FOREACH note IN notes %]
+<div class="d-flex align-items-center gap-2 border-bottom py-2">
+  <span class="flex-grow-1[% IF note.done %] text-decoration-line-through text-body-secondary[% END %]">[% note.title | html %]</span>
+  <form action="[% script_name | html %]" method="POST">
+    [% INCLUDE templates/csrf.html %]
+    <input type="hidden" name="page" value="docEntity" />
+    <input type="hidden" name="func" value="toggle" />
+    <input type="hidden" name="id" value="[% note.id | html %]" />
+    <button type="submit" class="btn btn-sm btn-outline-success">[% IF note.done %][% rb.note_undo %][% ELSE %][% rb.note_done %][% END %]</button>
+  </form>
+  <form action="[% script_name | html %]" method="POST">
+    [% INCLUDE templates/csrf.html %]
+    <input type="hidden" name="page" value="docEntity" />
+    <input type="hidden" name="func" value="remove" />
+    <input type="hidden" name="id" value="[% note.id | html %]" />
+    <button type="submit" class="btn btn-sm btn-outline-danger">[% rb.note_remove %]</button>
+  </form>
+</div>
+[% END %]
+[% UNLESS notes.size %]
+<p class="mb-0 text-body-secondary">[% rb.list_empty %]</p>
+[% END %]
+[% # doc:end listTemplate %]
+[% END %]
+
+[% WRAPPER Services/DocSource/example.html title=rb.change_title text=rb.change_text code=[doc.source.load, doc.source.toggle, doc.source.remove, doc.source.toggleAction, doc.source.purge] %]
+<p class="mb-0">[% rb.change_result %]</p>
+[% END %]
+
+[% END %]

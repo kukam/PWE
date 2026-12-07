@@ -2,7 +2,7 @@ package Sites::Responsive::Responsive;
 
 =head1 NAME
 
-Sites::Responsive::Responsive - ukazkovy responzivni vzhled (Bootstrap 3) s vlastnimi layouty
+Sites::Responsive::Responsive - ukazkovy vzhled s vlastnimi layouty (nahled webu v ramu podle sirky zarizeni)
 
 =cut
 
@@ -10,12 +10,14 @@ use strict;
 
 our ($AUTOLOAD);
 
-my ($CONF, $LOG, $VALIDATE, $DBI, $ENTITIES, $USER, $WEB, $SESSION);
+my ($CONF, $LOG, $VALIDATE, $DBI, $ENTITIES, $USER, $WEB);
 
 =head2 B<[Public] new($conf,$log,$validate,$dbi,$entities,$user,$web)>
 
-    Ukazkovy responzivni vzhled (Bootstrap 3) s vlastnimi layouty Sites/Responsive/layout_header.html
-    a layout_body.html. Do stranek se injektuje metodou Site_Responsive.
+    Ukazkovy vzhled s vlastnimi layouty Sites/Responsive/layout_header.html a layout_body.html
+    (jQuery, Font Awesome a assets/css/responsive.css z enginu). Do stranek se injektuje metodou
+    Site_Responsive. Meni jen printHtmlHeader a printHtmlLayout (doplni sve layouty a vychozi
+    promenne sablon), vse ostatni deleguje na Libs::Web (AUTOLOAD).
 
 =cut
 
@@ -51,32 +53,23 @@ sub new {
 sub getDefaultTemplateValues {
     my $self = shift;
 
-    my %hash;
-
-    my $uid = $USER->getUid;
-    my $sid = $USER->getSid;
-
-    $hash{'web_site'}    = $self->{'web_site'};
-    $hash{'web_index'}   = $self->{'web_index'};
-    $hash{'layout_body'} = $self->{'layout_body'};
-
-    return %hash;
+    return (
+        'web_site'    => $self->{'web_site'},
+        'web_index'   => $self->{'web_index'},
+        'layout_body' => $self->{'layout_body'},
+    );
 }
 
 =head2 B<[Public] printHtmlHeader(%tmpl)>
 
-    Vytiskne hlavicku HTML s layoutem vzhledu (pokud stranka nepreda vlastni layout_header)
-    a promennou css (conf css.src_css).
+    Vytiskne hlavicku HTML s layoutem vzhledu (pokud stranka nepreda vlastni layout_header).
 
 =cut
 
 sub printHtmlHeader {
     my ($self, %tmpl) = @_;
-
     $tmpl{'layout_header'} = $self->{'layout_header'} unless (exists($tmpl{'layout_header'}));
-    $tmpl{'css'} = $CONF->getValue("css", "src_css", "static");
-
-    $WEB->printHtmlHeader(%tmpl);
+    return $WEB->printHtmlHeader(%tmpl);
 }
 
 =head2 B<[Public] printHtmlLayout(%tmpl)>
@@ -95,87 +88,48 @@ sub printHtmlLayout {
         $tmpl{$key} = $def{$key} unless (exists($tmpl{$key}));
     }
 
-    $WEB->printHtmlLayout(%tmpl);
+    return $WEB->printHtmlLayout(%tmpl);
 }
 
-=head2 B<[Public] getValue($key,$def)>
+=head2 B<[Private] AUTOLOAD(...)>
 
-    Deleguje na Libs::Web::getValue.
-
-=cut
-
-sub getValue              { my $self = shift; return $WEB->getValue(@_); }
-
-=head2 B<[Public] findResourceBundles(...)>
-
-    Deleguje na Libs::Web (metoda v Libs::Web aktualne neexistuje, ponechano kvuli kompatibilite).
+    Vse ostatni deleguje na Libs::Web - vzhled ma automaticky cele API render vrstvy
+    (printHttpHeader, genTmpl, setMessenger, printAjaxLayout, setIDP, url, redirect, ...).
 
 =cut
 
-sub findResourceBundles   { my $self = shift; return $WEB->findResourceBundles(@_); }
+sub AUTOLOAD {
+    my $self = shift;
+    my $name = $AUTOLOAD;
+    $name =~ s/.*://;
+    return if ($name =~ /^DESTROY$/);
+    return $WEB->$name(@_);
+}
 
-=head2 B<[Public] getResourceBundleList($page,$lang)>
+=head2 B<[Private] KOMODO()>
 
-    Deleguje na Libs::Web::getResourceBundleList.
-
-=cut
-
-sub getResourceBundleList { my $self = shift; return $WEB->getResourceBundleList(@_); }
-
-=head2 B<[Public] genTmpl($src,%tmpl)>
-
-    Deleguje na Libs::Web::genTmpl.
-
-=cut
-
-sub genTmpl               { my $self = shift; return $WEB->genTmpl(@_); }
-
-=head2 B<[Public] printHttpHeader(%tmpl)>
-
-    Deleguje na Libs::Web::printHttpHeader.
+    Mrtvy kod pro IDE (Komodo/VS Code), aby umelo doplnit typy globalnich promennych.
+    Nikdy se nevola - prvni prikaz je return.
 
 =cut
 
-sub printHttpHeader       { my $self = shift; return $WEB->printHttpHeader(@_); }
-
-=head2 B<[Public] convertToRewrite($value)>
-
-    Deleguje na Libs::Web::convertToRewrite.
-
-=cut
-
-sub convertToRewrite      { my $self = shift; return $WEB->convertToRewrite(@_); }
-
-=head2 B<[Public] renderReplaceJSON()>
-
-    Deleguje na Libs::Web::renderReplaceJSON.
-
-=cut
-
-sub renderReplaceJSON     { my $self = shift; return $WEB->renderReplaceJSON(@_); }
-
-=head2 B<[Public] setAjax($id,$html)>
-
-    Deleguje na Libs::Web::setAjax.
-
-=cut
-
-sub setAjax               { my $self = shift; return $WEB->setAjax(@_); }
-
-=head2 B<[Public] getScriptName()>
-
-    Deleguje na Libs::Web::getScriptName.
-
-=cut
-
-sub getScriptName         { my $self = shift; return $WEB->getScriptName(@_); }
-
-=head2 B<[Public] setIDP($idp)>
-
-    Deleguje na Libs::Web::setIDP.
-
-=cut
-
-sub setIDP                { my $self = shift; return $WEB->setIDP(@_); }
+# KOMODO-IDE/KOMODO-EDIT
+sub KOMODO {
+    return;
+    require Libs::Config;
+    require Libs::Log;
+    require Libs::Validate;
+    require Libs::MyDBI;
+    require Libs::Entities;
+    require Libs::User;
+    require Libs::Web;
+    $CONF     = new Libs::Config;
+    $LOG      = new Libs::Log;
+    $VALIDATE = new Libs::Validate;
+    $DBI      = new Libs::MyDBI;
+    $ENTITIES = new Libs::Entities;
+    $USER     = new Libs::User;
+    $WEB      = new Libs::Web;
+}
 
 1;

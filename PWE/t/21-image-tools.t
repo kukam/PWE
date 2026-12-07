@@ -1427,7 +1427,7 @@ if [ "$1" = run ]; then
             web="example-db.web"
             if [ "$name" = pwe-example-static ]; then web="example.web"; fi
             if ! in_list "$name" "${FAKE_SMOKE_NOWARN:-}"; then
-                echo "[entrypoint] VAROVANI: bezi vzorovy web $web zapeceny v image (ukazka: kazdy navstevnik ma skupinu admin vcetne generatoru kodu pweCreator) - neni urcen pro verejny provoz" >&2
+                echo "[entrypoint] VAROVANI: bezi vzorovy web $web zapeceny v image (ukazka: stranky s priklady vcetne nahravani souboru jsou dostupne komukoli) - neni urcen pro verejny provoz" >&2
             fi
             if in_list "$name" "${FAKE_SMOKE_WARN_EXTRA:-}"; then echo "[entrypoint] VAROVANI: neznamy PWE_PROFILE='x'" >&2; fi
             ;;

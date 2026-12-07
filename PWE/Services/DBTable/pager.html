@@ -7,33 +7,49 @@
     [% SET endpage = table.endpage %]
 [% END %]
 
+[% # Nic se neuklada: odkaz nese cely stav tabulky. pagestate = "tableid=<id>" a razeni a pocet radku, pokud se lisi
+   # od vychozich hodnot stranky. Rucne sestaveny hash table bez pagestate: jen tableid. %]
+[% SET tstate = table.pagestate || "tableid=$table.id" %]
 [% IF script && table.appendurl %]
-    [% SET script = "$script&tableid=$table.id&$table.appendurl&gopage=" %]
+    [% SET script = "$script&$tstate&$table.appendurl&gopage=" %]
 [% ELSIF table.appendurl %]
-  [% SET script = "$table.script&tableid=$table.id&$table.appendurl&gopage=" %]
+  [% SET script = "$table.script&$tstate&$table.appendurl&gopage=" %]
 [% ELSIF script %]
-  [% SET script = "$script&tableid=$table.id&gopage=" %]
+  [% SET script = "$script&$tstate&gopage=" %]
 [% ELSE %]
-  [% SET script = "$table.script&tableid=$table.id&gopage=" %]
+  [% SET script = "$table.script&$tstate&gopage=" %]
 [% END %]
 
-[% UNLESS enable_ajax %]
-  [% SET enable_ajax = 0 %]
+[% # enable_ajax/ajaxjson = odkaz pres replaceHTML (JSON), ajaxhtml = replaceHTMLSimple; jinak bezny odkaz %]
+[% IF enable_ajax %]
+    [% SET ajaxjson = 1 %]
+    [% SET ajaxhtml = 0 %]
+[% ELSIF ajaxjson %]
+    [% SET ajaxjson = 1 %]
+    [% SET ajaxhtml = 0 %]
+[% ELSIF ajaxhtml %]
+    [% SET ajaxjson = 0 %]
+    [% SET ajaxhtml = 1 %]
+[% ELSE %]
+    [% SET ajaxjson = 0 %]
+    [% SET ajaxhtml = 0 %]
+    [% SET enable_ajax = 0 %]
 [% END %]
 
 <nav aria-label="pager">
   <ul class="pagination justify-content-between">
     [% IF gopage == 1 %]
-        <li class="page-item disabled"><a class="page-link" tabindex="-1" aria-disabled="true" [% INCLUDE templates/href.tmpl href="$script$gopage" ajaxjson="$enable_ajax" %]><span aria-hidden="true">&larr;</span> [% rb.dbtable_older %]</a></li>
+        <li class="page-item disabled"><a class="page-link" tabindex="-1" aria-disabled="true" [% INCLUDE templates/href.tmpl href="$script$gopage" ajaxjson="$ajaxjson" ajaxhtml="$ajaxhtml" %]><span aria-hidden="true">&larr;</span> [% rb.dbtable_older %]</a></li>
     [% ELSE %]
         [% SET older = (gopage - 1) %]
-        <li class="page-item"><a class="page-link" [% INCLUDE templates/href.tmpl href="$script$older" ajaxjson="$enable_ajax" %]><span aria-hidden="true">&larr;</span> [% rb.dbtable_older %]</a></li>
+        <li class="page-item"><a class="page-link" [% INCLUDE templates/href.tmpl href="$script$older" ajaxjson="$ajaxjson" ajaxhtml="$ajaxhtml" %]><span aria-hidden="true">&larr;</span> [% rb.dbtable_older %]</a></li>
     [% END %]
-    [% IF endpage == gopage %]
-        <li class="page-item disabled"><a class="page-link" tabindex="-1" aria-disabled="true" [% INCLUDE templates/href.tmpl href="$script$endpage" ajaxjson="$enable_ajax" %]>[% rb.dbtable_newer %] <span aria-hidden="true">&rarr;</span></a></li>
+    [% # prazdny vysledek ma endpage 0: neni kam listovat %]
+    [% IF endpage == gopage || endpage < 2 %]
+        <li class="page-item disabled"><a class="page-link" tabindex="-1" aria-disabled="true" [% INCLUDE templates/href.tmpl href="$script$gopage" ajaxjson="$ajaxjson" ajaxhtml="$ajaxhtml" %]>[% rb.dbtable_newer %] <span aria-hidden="true">&rarr;</span></a></li>
     [% ELSE %]
         [% SET next = (gopage + 1) %]
-        <li class="page-item"><a class="page-link" [% INCLUDE templates/href.tmpl href="$script$next" ajaxjson="$enable_ajax" %]>[% rb.dbtable_newer %] <span aria-hidden="true">&rarr;</span></a></li>
+        <li class="page-item"><a class="page-link" [% INCLUDE templates/href.tmpl href="$script$next" ajaxjson="$ajaxjson" ajaxhtml="$ajaxhtml" %]>[% rb.dbtable_newer %] <span aria-hidden="true">&rarr;</span></a></li>
     [% END %]
   </ul>
 </nav>

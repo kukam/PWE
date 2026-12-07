@@ -62,7 +62,7 @@ is_deeply($S->{'attachments'}, ['/tmp/neexistuje.txt'], 'setAttachment');
 
 # pomocne metody
 like($S->_boundry(), qr/^[a-z0-9]{29}$/, '_boundry 29 alfanumerickych znaku');
-like($S->_messageID('From Name <from@example.cz>'), qr/^<\d{8}_\d{6}_\d{6}\.from\@example\.cz>$/, '_messageID');
+like($S->_messageID('From Name <from@example.cz>'), qr/^<\d{8}_\d{6}_[0-9a-f]{24}\.from\@example\.cz>$/, '_messageID (nahodna cast z /dev/urandom, drive rand)');
 like($S->_dateAndTime(), qr/^\w{3}, \d+ \w{3} \d{4} \d\d:\d\d:\d\d [+-]\d{4}$/, '_dateAndTime RFC format');
 is($S->_encodeSubject('abc', 'UTF-8'), 'abc', '_encodeSubject ascii');
 

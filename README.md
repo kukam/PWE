@@ -101,10 +101,11 @@ závislosti — kód enginu ani web v nich není; čtyři **image vzorových web
 | `pwe-example-static` | `pwe-base` + engine + vzorový web `example.web` |
 | `pwe-example-mariadb`, `pwe-example-mysql`, `pwe-example-postgres` | `pwe-<profil>` + engine + vzorový web `example-db.web` |
 
-Image `pwe-example-*` jsou **ukázka a nejsou určené pro veřejný provoz**: každý návštěvník vzorového
-webu je ve skupině `admin` včetně generátoru kódu `pweCreator`.
+Image `pwe-example-*` jsou **ukázka a nejsou určené pro veřejný provoz**: stránky s příklady
+vzorového webu (formuláře, zakládání záznamů) jsou dostupné komukoli; nahrávat soubory smí v ukázce
+jen přihlášený uživatel (ve vývojovém režimu kdokoli).
 
-Každý image má právě dva tagy: **verzi enginu** (obsah `PWE/VERSION`, např. `2.2.1`) a **`latest`**;
+Každý image má právě dva tagy: **verzi enginu** (obsah `PWE/VERSION`, např. `3.0.0`) a **`latest`**;
 tagy podle větve gitu neexistují a nástroje berou tag z `PWE/VERSION`. Image staví pipeline GitHub
 Actions (`.github/workflows/images.yml`) při každém `push`, který mění engine (`PWE/`), vzorové weby
 nebo definici image: v čerstvém `pwe-base` spustí testy enginu a kouřové kontroly všech image.
@@ -118,7 +119,7 @@ a zkontroluje `make images-check`. Image webu vzniká z generovaného `Dockerfil
 v `PWE/tools/new-webapp.pl`) a staví se **vždy z kořene repozitáře**: závislostní image (`pwe-<profil>`,
 web bez databáze `pwe-base`) + engine zkopírovaný z adresáře `PWE/` + adresář webu; vstupní skript dědí
 ze základu (web vlastní `entrypoint.sh` nemá). Závislosti lze připnout na verzi
-(`--build-arg PWE_IMAGE_TAG=2.2.1`), verzi enginu v image určuje pracovní kopie. Vývojový stack
+(`--build-arg PWE_IMAGE_TAG=3.0.0`), verzi enginu v image určuje pracovní kopie. Vývojový stack
 (`make run`) pouští závislostní image profilu nad namountovaným repozitářem; přímé
 `COMPOSE_PROFILES=static docker compose up` potřebuje navíc `PWE_FCGI_IMAGE=pwe-base` (`make run` to
 nastavuje sám).
