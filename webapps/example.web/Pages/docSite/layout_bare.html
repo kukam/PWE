@@ -1,9 +1,0 @@
-<body class="bg-body-tertiary">
-[% PROCESS templates/resource_bundle.tmpl %]
-<div class="container py-4">
-  <p><a class="btn btn-sm btn-outline-primary" href="[% pwe.url(page='docSite', func='default') | html %]">[% rb.bare_back %]</a></p>
-  <div id="messenger">[% messenger %]</div>
-  [% INCLUDE $html_main %]
-</div>
-</body>
-</html>

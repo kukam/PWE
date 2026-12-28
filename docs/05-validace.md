@@ -4,7 +4,9 @@ PWE validuje vstupy **deklarativně**: stránka v konstruktoru popíše, co má 
 jakého tvaru to má být a co má existovat v databázi. Engine (`Libs::Pages::checkInputData`)
 to zkontroluje **před** zavoláním akce. Při chybě sestaví pole klíčů chyb a zavolá metodu
 z `$self->{'error'}->{<akce>}`; akce bez atributu `error` skončí podle `pwe.strict_validation` kódem
-400, nebo se zavolá s polem chyb ([04 — Stránky](04-stranky.md#error--chybová-metoda-validace)). Klíče
+400, nebo se zavolá s polem chyb — engine na ni při startu upozorní varováním `[W] … bez atributu
+'error' …` ([04 — Stránky](04-stranky.md#error--chybová-metoda-validace)). Akce s atributem `json`
+odpoví 400 s chybami podle parametru a atribut `error` mít nemusí. Klíče
 se v šabloně flash zprávy přeloží z resource bundle (`rb.msg.<klíč>`).
 
 Pořadí vrstev je pevné; běh se zastaví na první, která vrátí chyby:
@@ -23,6 +25,10 @@ přeskakují — povinnost řeší `defined`.
 > — tím šla validace obejít.) Vrstva `defined` posuzuje dál **první hodnotu** (`$USER->isdefinedParam`).
 > Prázdné hodnoty vícehodnotového parametru validací neprocházejí — akce, která čte všechny hodnoty
 > (`$USER->getParam('ids', 'all', [])`), je má sama vynechat.
+
+Úplné stránky s ověřenými requesty: pravidla, vlastní validátor a texty chyb v
+[Ukázkách 02 — Validace vstupu](ukazky/02-validace-vstupu.md), formulář s chybou u pole v
+[Ukázkách 05 — Formuláře](ukazky/05-formulare.md).
 
 ## `defined` — povinné parametry
 
@@ -222,6 +228,44 @@ Texty klíčů patří do `rb.tmpl` stránky:
 
 Chybějící překlad se zobrazí jako `[msg.<klíč>]` — snadno se tak najde.
 
+### Chyby podle parametru
+
+Pole `$error` říká, **co** je špatně; ke kterému parametru chyba patří, vrací `$USER->getFieldErrors()`:
+
+```perl
+my $chyby = $USER->getFieldErrors();           # { email => ['error_email'], title => ['error_exist__title'] }
+my $email = $USER->getFieldErrors('email');    # ['error_email']; prázdné pole = parametr je v pořádku
+$USER->addFieldError('password', 'error_login');   # chyba, kterou zjistil až kód akce
+```
+
+Engine ho plní při deklarativní validaci (`defined`, `validate`, `rules`); chyby vrstev `exist` a `unique`
+se k parametru nepřiřazují. Platí pro jeden request. Akce s atributem `json` ho posílá klientovi v klíči
+`fields` chybové odpovědi ([04](04-stranky.md#json--tělo-requestu-a-chybové-odpovědi-ve-formátu-json)).
+
+### Chyby u polí formuláře
+
+Šablona má chyby k dispozici v proměnné `field_errors` a pole formuláře s chybou, vrácenou hodnotou
+a popiskem vykreslí pomocná šablona `templates/form_field.html`
+([06 — Pole formuláře](06-sablony-a-i18n.md#pole-formuláře-templatesform_fieldhtml)):
+
+```
+[% INCLUDE templates/form_field.html field={ name='email' type='email' label=rb.kontakt.email required=1 } %]
+```
+
+Chybová metoda pak formulář jen znovu vykreslí — text chyby stojí pod polem, kterého se týká, a souhrnná
+zpráva nahoře je volitelná:
+
+```perl
+sub error {
+    my ($self, $error) = @_;
+    $WEB->addMessage(level => 'danger', key => 'error_form');     # "Formulář obsahuje chyby."
+    return $self->default();
+}
+```
+
+Chybu, kterou zjistí až kód akce (obsazený e-mail, špatné heslo), přiřaď poli sám:
+`$USER->addFieldError('email', 'error_email_taken')` a formulář vykresli znovu.
+
 > Validační chyby engine loguje úrovní `[W]` (`Not-defined input parameter`, `Invalid rule`,
 > `Invalid input parameter`). Jsou to chyby vstupu uživatele, ne chyba aplikace — do verze 2.x se
 > zapisovaly úrovní `[E]`; úroveň určuje `log.validation_level` (`warning`, `error`, `info`, `debug`). Řádek logu obsahuje
@@ -243,21 +287,32 @@ Volání z kódu: `$VALIDATE->is_email($v)` (vrací hodnotu nebo `undef`), nebo 
 | `is_regx($v, $re)`, `isnot_regx($v, $re)` | odpovídá / neodpovídá regulárnímu výrazu (`qr//` nebo řetězec) |
 | `is_percent($v)` | číslo s volitelným `%` |
 | `is_md5hex($v)` | hex řetězec |
-| `is_zipcode($null, $v)` | 5 číslic — **pozor na pořadí argumentů**, hodí se jen z entit |
+| `is_zipcode($v)` | PSČ z 5 číslic; entity ji volají se dvěma argumenty `is_zipcode($null, $v)` (`$null` = prázdná hodnota je povolená) |
 | `validate_decimal_vat($v)` | sazba DPH jako koeficient (1.21) proti `web.access_vat` |
 | `escape_jsinjection($v)` | pro `replace`: nahradí `& < > " '` entitami (`&amp; &lt; &gt; &quot; &#39;`); objekt nahraného souboru vrací beze změny |
 | `escape_html($v)` | totéž pro volání z kódu (`undef` → prázdný řetězec) — hodnota do HTML textu i atributu |
 | `escape_js($v)` | hodnota do řetězcového literálu JavaScriptu (bezpečná i uvnitř atributu a `<script>`) |
 | `secure_compare($a, $b)` | porovnání dvou řetězců v konstantním čase: 1, nebo `undef`; `undef` a prázdný řetězec nesouhlasí nikdy — pro tajné klíče a tokeny |
 | `is_same($v, $ocekavana)` | řetězcová rovnost (běžné porovnání, ne pro tajemství) |
+| `is_password($v, $min)` | nové heslo pro `$USER->hashPassword`: nejméně `$min` znaků (bez argumentu `pwe.password_min`, jinak 10), nejvýš 72 bajtů (víc bcrypt nebere; znak s diakritikou má 2 bajty) a bez řídicích znaků. Složení hesla nehlídá. Patří k registraci a změně hesla, **ne** na přihlašovací formulář — starší kratší heslo by neprošlo validací ([11 — Uživatelé a práva](11-uzivatele-a-prava.md#hesla)) |
 | `is_local_url($url)` | místní adresa: cesta od kořene, jen query string nebo relativní cesta; `undef` pro adresu se schématem, `//host`, zpětným lomítkem, mezerou, řídicím znakem, prázdnou a delší než 2048 znaků — pro návratové adresy (`back`) |
 | `is_utf8($v)` | platné UTF-8 |
 | `is_integer`, `is_numeric`, `is_hex`, `is_oct` | typ čísla (`Data::Validate`): `is_integer` jen `-?číslice`, `is_numeric` jen desetinný zápis `[+-]číslice[.číslice]` — bez `Inf`, `NaN`, exponentu (`1e5`) a mezer |
 | `is_between($v,$min,$max)`, `is_greater_than($v,$n)`, `is_less_than($v,$n)`, `is_equal_to($v,$x)` | rozsahy a rovnost (číselné) |
 | `is_even`, `is_odd`, `is_alphanumeric`, `is_printable` | další z `Data::Validate` |
 | `is_int`, `is_tinyint`, `is_smallint`, `is_mediumint`, `is_bigint`, `is_float`, `is_double`, `is_decimal`, `is_char`, `is_varchar`, `is_enum`, `is_boolean`, `is_bit`, `is_binary`, `is_varbinary`, `is_tinyblob` | typy MySQL (`Data::Validate::MySQL`; signatury podle této knihovny); `is_float`, `is_double` a `is_decimal` bez znaménka přijmou nulu |
-| `is_date`, `is_datetime`, `is_timestamp` | datum a čas (`Data::Validate::MySQL`); kontroluje se i kalendář — den podle měsíce a přestupného roku (`2023-02-29` neprojde) |
-| `is_sql_int($driver,$v,$unsigned)`, `is_sql_tinyint`, `is_sql_varchar($driver,$v,$size)`, `is_sql_enum($driver,$v,\@values)`, `is_sql_decimal($driver,$v,$precision,$scale)`, `is_sql_boolean($driver,$v)` | typy podle DB driveru (používá DAO při zápisu); `is_sql_varchar` počítá délku ve **znacích** (ne bajtech), bez `$size` délku neomezuje |
+| `is_date`, `is_datetime`, `is_timestamp` | datum a čas (`Data::Validate::MySQL`), **rok vždy první**: `2027-01-10`, `2027-1-5`, `20270110`, `2027-01-10 12:30:00`, `20270110123000` (oddělovač je libovolné interpunkční znaménko, takže i `2027/01/10`). Kontroluje se i kalendář — den podle měsíce a přestupného roku (`2027-02-30`, `2023-02-29` ani `2027-13-01` neprojde); český zápis `10.1.2027` neprojde (pozor na dvouciferný rok: `10.1.27` projde jako 27. 1. 2010). Vrací **normalizovaný řetězec**, ne vstup: `is_date` → `2027-01-10 00:00:00`, `is_datetime` a `is_timestamp` → `2027-01-10 12:30:00` (bez času `00:00:00`); `is_timestamp` jen roky 1970–2037. Neplatná hodnota = `undef` |
+| `is_sql_int($driver,$v,$unsigned)`, `is_sql_tinyint`, `is_sql_varchar($driver,$v,$size)`, `is_sql_enum($driver,$v,\@values)`, `is_sql_decimal($driver,$v,$precision,$scale)`, `is_sql_boolean($driver,$v)` | typy podle DB driveru (používá DAO při zápisu); `is_sql_varchar` počítá délku ve **znacích** (ne bajtech), bez `$size` délku neomezuje; `is_sql_boolean` jde volat i pod názvem `is_sql_boolen` |
+
+Pravidlo v `rules` hodnotu parametru nemění — akce čte to, co přišlo. Pole `<input type="date">` posílá
+`RRRR-MM-DD`, takže projde pravidlem `is_date` beze změny; normalizovaný tvar pro databázi získáš
+voláním validátoru v akci:
+
+```perl
+$self->{'rules'}->{'save'}->{'den'} = [ ['is_date', 'error_den', 'parameter'] ];
+…
+my $den = substr($VALIDATE->is_date($USER->getParam('den', 0, undef)), 0, 10);   # 2027-01-10
+```
 
 Neexistující validátor v `rules` → `Libs::Validate::AUTOLOAD` zaloguje chybu, pošle report a
 skončí výjimkou (`die`). Tu engine odchytí: request skončí kódem **500** (v logu

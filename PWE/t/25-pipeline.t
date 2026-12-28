@@ -1,14 +1,14 @@
 #!/usr/bin/env perl
 # Pipeline GitHub Actions (.github/workflows/images.yml a tests.yml) - pravidla usporadani image:
-#   - 9 image = 9 cilu bake: zavislostni image (base mariadb mysql postgres debugger) a image vzorovych webu
-#     (example-static example-mariadb example-mysql example-postgres); cil <cil> = image pwe-<cil>. Zrusene
-#     image pwe a pwe-static se ve workflow nesmi objevit. Seznam BAKE_TARGETS = skupina default v docker-bake.hcl.
+#   - 5 image = 5 cilu bake (base mariadb mysql postgres debugger); cil <cil> = image pwe-<cil>. Zrusene
+#     image pwe, pwe-static a pwe-example-* se ve workflow nesmi objevit. Seznam BAKE_TARGETS = skupina
+#     default v docker-bake.hcl.
 #   - krok Meta: kdo publikuje (vychozi vetev repozitare, promenna repozitare PUBLISH_BRANCHES), verze
 #     z PWE/VERSION. Krok se spousti doopravdy: jeho skript se vyjme z YAML a pusti v bash s prostredim,
 #     jake mu dava GitHub (udalost, typ a nazev ref, vychozi vetev, PUBLISH_BRANCHES).
 #   - kroky s bake (Build linux/amd64, Build linux/arm64, Publish) se spousteji doopravdy s falesnym dockerem
-#     a jq: vsechny tri stavi vsech 9 cilu se stejnymi promennymi pro docker-bake.hcl (REGISTRIES, VERSION,
-#     SOURCE, REVISION, CREATED - zadny tag podle vetve), poruseni pravidla cilu a tagu build ukonci
+#     a jq: vsechny tri stavi vsech 5 cilu se stejnymi promennymi pro docker-bake.hcl (REGISTRIES, VERSION,
+#     SOURCE - zadny tag podle vetve), poruseni pravidla cilu a tagu build ukonci
 #   - nastroje dostavaji tag = verze (PWE_TEST_IMAGE, PWE_IMAGE_TAG); testy enginu bezi v pwe-base
 #   - pojistky publikace: prihlaseni a publikace jen po kroku Branch head (podminky kroku se vyhodnocuji,
 #     gha_if), beh nad vetvi se nerusi (cancel-in-progress jen u pull requestu), krok Branch head (spousti se
@@ -16,9 +16,11 @@
 #     casovy limit, kroky jdou v danem poradi a zadny nema continue-on-error
 #   - zdvojene behy push + pull_request se nededuplikuji: job nema podminku "if" (preskoceny job se v kontrolach
 #     pull requestu pocita jako uspesny) a udalost pull_request neni omezena na typy ani cilove vetve
-#   - vstupy image: on.push.paths = on.pull_request.paths = env IMAGE_PATHS, vcetne vzorovych webu a vseho,
-#     co Dockerfile vzorovych webu kopiruji z korene repozitare
-#   - tests.yml se s images.yml neprekryva a stavi jen pwe-base s VERSION z PWE/VERSION
+#   - vstupy image: on.push.paths = on.pull_request.paths = env IMAGE_PATHS a IMAGE_EXTRA_PATHS, vcetne
+#     kourovych kontrol a generatoru webu, ktery kourove kontroly spousteji
+#   - tests.yml se s images.yml neprekryva a stavi jen pwe-base a pwe-mariadb s VERSION z PWE/VERSION
+#   - priklady v dokumentaci jsou testem: zmenu docs/ hlida tests.yml a oba workflow pousteji weby
+#     s databazi sestavene z dokumentace proti docasne databazi (PWE_TEST_DB) v pwe-mariadb
 # Test nic nestavi a k zadnemu registru se nepripojuje; potrebuje jen bash.
 use strict;
 use warnings;
@@ -42,7 +44,7 @@ my ($BASH) = grep { -x $_ } map { "$_/bash" } grep { length } split(/:/, $ENV{'P
 plan skip_all => 'chybi bash' unless ($BASH);
 
 # kontrakt usporadani image: cil bake <cil> = image pwe-<cil>
-my @TARGETS = qw(base mariadb mysql postgres debugger example-static example-mariadb example-mysql example-postgres);
+my @TARGETS = qw(base mariadb mysql postgres debugger);
 
 # step_names($wf) - nazvy kroku v poradi, v jakem jsou ve workflow
 sub step_names { my ($wf) = @_; return ($wf =~ /^      - name: (.+)$/mg); }
@@ -229,16 +231,16 @@ sub run_script {
 }
 
 # ---------------------------------------------------------------------------------------------
-# usporadani: jeden job, kroky v danem poradi, 9 cilu bake = 9 image, zadny zruseny image
+# usporadani: jeden job, kroky v danem poradi, 5 cilu bake = 5 image, zadny zruseny image
 # ---------------------------------------------------------------------------------------------
 is(join(' ', jobs_of($WF)),    'images', 'images.yml: jediny job images');
 is(join(' ', jobs_of($TESTS)), 'tests',  'tests.yml: jediny job tests');
 is(join(' | ', step_names($WF)),
     'Checkout | Meta | Set up QEMU | Set up Buildx | Base image digest | Expose GitHub runtime | Build (linux/amd64) | Engine tests (pwe-base)'
-    . ' | Compile check (pwe-base) | Smoke checks (linux/amd64) | Branch head | Build (linux/arm64) | Smoke checks (linux/arm64) | Login to ghcr.io'
+    . ' | Compile check (pwe-base) | Docs webs with a database (pwe-mariadb) | Smoke checks (linux/amd64) | Branch head | Build (linux/arm64) | Smoke checks (linux/arm64) | Login to ghcr.io'
     . ' | Login to Docker Hub | Publish (linux/amd64, linux/arm64) | Summary',
     'images.yml: kroky v poradi sestaveni -> testy -> kourove kontroly -> Branch head -> arm64 -> prihlaseni -> publikace');
-is(join(' | ', step_names($TESTS)), 'Checkout | Build pwe-base (linux/amd64) | Engine tests (pwe-base) | Compile check (pwe-base)', 'tests.yml: kroky sestaveni pwe-base -> testy -> kompilace');
+is(join(' | ', step_names($TESTS)), 'Checkout | Build pwe-base and pwe-mariadb (linux/amd64) | Engine tests (pwe-base) | Compile check (pwe-base) | Docs webs with a database (pwe-mariadb)', 'tests.yml: kroky sestaveni pwe-base a pwe-mariadb -> testy -> kompilace -> weby z dokumentace s databazi');
 unlike($WF . $TESTS, qr/continue-on-error/, 'workflow: zadny krok ani job nema continue-on-error (selhani testu nebo kontrol beh ukonci)');
 # cizi akce jsou pripnute na SHA commitu (tag akce jde presunout na jiny kod), verze je v komentari pro Dependabot
 foreach my $w (
@@ -252,12 +254,15 @@ foreach my $w (
 }
 
 my %JOB_ENV = job_env($WF, 'images');
-is($JOB_ENV{'BAKE_TARGETS'} // '', join(' ', @TARGETS), 'images.yml: BAKE_TARGETS = 5 zavislostnich image a 4 image vzorovych webu');
+is($JOB_ENV{'BAKE_TARGETS'} // '', join(' ', @TARGETS), 'images.yml: BAKE_TARGETS = 5 zavislostnich image');
 is($JOB_ENV{'BAKE_FILE'} // '', 'docker-bake.hcl', 'images.yml: BAKE_FILE = docker-bake.hcl v koreni repozitare');
 is(join(' ', sort(bake_group(slurp("$REPO/docker-bake.hcl"), 'default'))), join(' ', sort(@TARGETS)),
     'docker-bake.hcl: skupina default = cile z BAKE_TARGETS (image, ktery by ve workflow chybel, by se nepublikoval)');
-# zrusene image: pwe (nosic enginu) a pwe-static - ani v komentarich; "pwe" jako cele slovo (ne pwe-base, pwe.ai)
+# zrusene image: pwe (nosic enginu), pwe-static a pwe-example-* - ani v komentarich; "pwe" jako cele slovo
+# (ne pwe-base, pwe.ai)
 unlike($WF . $TESTS, qr/pwe-static/, 'workflow: zruseny image pwe-static se nikde neuvadi');
+unlike($WF . $TESTS, qr/pwe-example|example-(?:static|mariadb|mysql|postgres)/, 'workflow: zrusene image pwe-example-* se nikde neuvadeji');
+unlike($WF . $TESTS, qr/webapps\/example|example(?:-db)?\.web/, 'workflow: zadny web z webapps/ neni vstupem ani se nikde neuvadi');
 unlike($WF . $TESTS, qr/(?<![\w.\/-])pwe(?![\w.-])|\/pwe(?![\w.-])/, 'workflow: zruseny image pwe (nosic enginu) se nikde neuvadi');
 
 # ---------------------------------------------------------------------------------------------
@@ -360,15 +365,15 @@ foreach my $step (@bake_steps) {
     my %env = step_env($WF, $step);
     $BAKE_ENV{$step} = \%env;
     # LOCAL_REGISTRY (jen build linux/arm64) neni promenna pro bake - je to jmeno, pod kterym se image nacitaji
-    is(join(' ', grep { $_ ne 'LOCAL_REGISTRY' } sort keys %env), 'CREATED NO_CACHE REGISTRIES REVISION SOURCE UBUNTU_IMAGE VERSION', "images.yml ($step): promenne pro bake - zadny TAG");
+    is(join(' ', grep { $_ ne 'LOCAL_REGISTRY' } sort keys %env), 'NO_CACHE REGISTRIES SOURCE UBUNTU_IMAGE VERSION', "images.yml ($step): promenne pro bake - zadny TAG");
     is($env{'VERSION'}, '${{ steps.meta.outputs.version }}', "images.yml ($step): VERSION z kroku Meta");
-    # Stejne hodnoty ve vsech trech krocich: docker-bake.hcl z nich odvozuje i argumenty sestaveni image
-    # vzorovych webu (registr v jejich FROM a v popisku base.name). S jinou hodnotou by krok Publish vrstvy
-    # nenasel v cache, sestavil by je znovu a nahral image, ktere neprosly kourovymi kontrolami.
-    is(join(' | ', map { "$_=" . ($env{$_} // '') } qw(REGISTRIES SOURCE REVISION CREATED UBUNTU_IMAGE NO_CACHE)),
-        'REGISTRIES=${{ steps.meta.outputs.registries }} | SOURCE=${{ steps.meta.outputs.source }} | REVISION=${{ github.sha }}'
-        . ' | CREATED=${{ steps.meta.outputs.created }} | UBUNTU_IMAGE=${{ steps.base.outputs.image }} | NO_CACHE=${{ inputs.no_cache }}',
-        "images.yml ($step): registry, zdroj, commit, cas a zakladni image z kroku Meta a Base image digest - stejne ve vsech volanich bake");
+    # Stejne hodnoty ve vsech trech krocich: docker-bake.hcl z nich odvozuje tagy a argumenty sestaveni.
+    # S jinou hodnotou by krok Publish vrstvy nenasel v cache, sestavil by je znovu a nahral image, ktere
+    # neprosly kourovymi kontrolami.
+    is(join(' | ', map { "$_=" . ($env{$_} // '') } qw(REGISTRIES SOURCE UBUNTU_IMAGE NO_CACHE)),
+        'REGISTRIES=${{ steps.meta.outputs.registries }} | SOURCE=${{ steps.meta.outputs.source }}'
+        . ' | UBUNTU_IMAGE=${{ steps.base.outputs.image }} | NO_CACHE=${{ inputs.no_cache }}',
+        "images.yml ($step): registry, zdroj a zakladni image z kroku Meta a Base image digest - stejne ve vsech volanich bake");
 }
 unlike($WF, qr/steps\.meta\.outputs\.tag\b/, 'images.yml: vystup "tag" kroku Meta nikdo necte');
 is(scalar(() = $WF =~ /^ {10}PWE_TEST_IMAGE: \$\{\{ steps\.meta\.outputs\.image_prefix \}\}\/pwe-base:\$\{\{ steps\.meta\.outputs\.version \}\}$/mg), 2, 'images.yml: testy a kompilace v pwe-base:<verze>');
@@ -380,7 +385,7 @@ is(scalar(() = $WF =~ /^ {10}PWE_IMAGE_TAG: \$\{\{ steps\.meta\.outputs\.version
 is($BAKE_ENV{'Build (linux/arm64)'}->{'LOCAL_REGISTRY'} // '', 'localhost/pwe-arm64', 'images.yml: build linux/arm64 se nacita pod mistnim jmenem localhost/pwe-arm64');
 like(step_block($WF, 'Smoke checks (linux/arm64)'), qr/^          PWE_IMAGE_REGISTRY: localhost\/pwe-arm64$/m, 'images.yml: kourove kontroly linux/arm64 nad image z buildu linux/arm64');
 like(step_block($WF, 'Smoke checks (linux/amd64)'), qr/^          PWE_IMAGE_REGISTRY: \$\{\{ steps\.meta\.outputs\.image_prefix \}\}$/m, 'images.yml: kourove kontroly linux/amd64 nad image z buildu linux/amd64');
-# kourove kontroly bez jmen image = vsech 9 image (seznam ma PWE/tools/smoke-images.sh)
+# kourove kontroly bez jmen image = vsech 5 image a image webu z generatoru (seznam ma PWE/tools/smoke-images.sh)
 is(join(' | ', map { /^\s*(?:run: )?(bash PWE\/tools\/smoke-images\.sh .*)$/ ? $1 : () } split(/\n/, $WF)),
     'bash PWE/tools/smoke-images.sh --platform linux/amd64 --pull never --tree | bash PWE/tools/smoke-images.sh --platform linux/arm64 --pull never --tree',
     'images.yml: kourove kontroly obou platforem nad vsemi image (zadny vyber jmen), jen z mistniho Dockeru, se srovnanim s checkoutem');
@@ -399,7 +404,7 @@ like(step_block($WF, 'Branch head'), qr/^        if: steps\.meta\.outputs\.publi
 my $FAKE_DOCKER = <<'FAKE';
 #!/bin/bash
 if [ "${1-} ${2-}" = "buildx bake" ]; then
-    printf 'bake-env %s|%s|%s|%s|%s\n' "${REGISTRIES-}" "${VERSION-}" "${SOURCE-}" "${REVISION-}" "${CREATED-}" >> "$FAKE_LOG"
+    printf 'bake-env %s|%s|%s\n' "${REGISTRIES-}" "${VERSION-}" "${SOURCE-}" >> "$FAKE_LOG"
 fi
 printf '%s\n' "$*" >> "$FAKE_LOG"
 case "${1-} ${2-}" in
@@ -428,8 +433,8 @@ my $NEWER = 'b' x 40;
 my $UBUNTU = 'ubuntu:26.04@sha256:' . ('d' x 64);
 my %EXPR = (
     'steps.meta.outputs.registries' => 'ghcr.io/kukam,docker.io/kukam', 'steps.meta.outputs.version' => '2.2.1',
-    'steps.meta.outputs.source' => 'https://github.com/kukam/PWE', 'steps.meta.outputs.created' => '2026-11-16T12:00:00Z',
-    'steps.base.outputs.image' => $UBUNTU, 'github.sha' => $SHA, 'inputs.no_cache' => 'false',
+    'steps.meta.outputs.source' => 'https://github.com/kukam/PWE',
+    'steps.base.outputs.image' => $UBUNTU, 'inputs.no_cache' => 'false',
 );
 my @UNKNOWN_EXPR;
 
@@ -476,7 +481,7 @@ foreach my $s (
     my @build = grep { $_->{'mode'} ne 'print' } @{$calls};
     is(join(' ', map { $_->{'mode'} } @build), $mode, "$step: jedine volani bake, ktere stavi (--$mode)");
     my $b = $BUILT{$step} = $build[0] || {'targets' => [], 'set' => {}, 'opts' => [], 'env' => ''};
-    is(join(' ', @{$b->{'targets'}}), join(' ', @TARGETS), "$step: stavi vsech 9 cilu (5 zavislostnich image a 4 image vzorovych webu)");
+    is(join(' ', @{$b->{'targets'}}), join(' ', @TARGETS), "$step: stavi vsech 5 cilu (zavislostni image)");
     is(set_of($b, '*.platform'), $platform, "$step: platforma $platform");
     is(set_of($b, '*.args.UBUNTU_IMAGE'), $UBUNTU, "$step: zakladni image pripnuty na digest");
     is(join(' ', sort @{$b->{'opts'}}), join(' ', sort('-f', '--provenance=false', '--sbom=false', ($mode eq 'push') ? '--metadata-file' : ())), "$step: bez atestaci, definice z BAKE_FILE");
@@ -491,8 +496,8 @@ foreach my $s (
 is(join(' ', @UNKNOWN_EXPR), '', 'images.yml: env kroku s bake pouziva jen zname vyrazy (jinak je treba doplnit %EXPR v testu)');
 {
     my @env = map { $BUILT{$_}->{'env'} // '' } @bake_steps;
-    is(scalar(grep { $_ ne $env[0] } @env), 0, 'images.yml: vsechna tri volani bake dostavaji stejne REGISTRIES, VERSION, SOURCE, REVISION a CREATED') or diag(join("\n", @env));
-    is($env[0], "ghcr.io/kukam,docker.io/kukam|2.2.1|https://github.com/kukam/PWE|$SHA|2026-11-16T12:00:00Z", 'images.yml: bake dostava registry (i zrcadlo), verzi, zdroj, commit a cas z kroku Meta');
+    is(scalar(grep { $_ ne $env[0] } @env), 0, 'images.yml: vsechna tri volani bake dostavaji stejne REGISTRIES, VERSION a SOURCE') or diag(join("\n", @env));
+    is($env[0], 'ghcr.io/kukam,docker.io/kukam|2.2.1|https://github.com/kukam/PWE', 'images.yml: bake dostava registry (i zrcadlo), verzi a zdroj z kroku Meta');
     # tagy: linux/amd64 a Publish je nechavaji na docker-bake.hcl, linux/arm64 je prepisuje jen na mistni jmeno
     my $amd64 = $BUILT{'Build (linux/amd64)'};
     my $arm64 = $BUILT{'Build (linux/arm64)'};
@@ -504,7 +509,7 @@ is(join(' ', @UNKNOWN_EXPR), '', 'images.yml: env kroku s bake pouziva jen zname
     # anotace indexu ma kazdy publikovany image - zdroj z kroku Meta, licence a popis z popisku otestovaneho image
     my $want = join(' | ', "index:org.opencontainers.image.source=https://github.com/kukam/PWE", map { "index:org.opencontainers.image.$_=popisek-z-image" } qw(licenses description));
     @bad = grep { set_of($push, "$_.annotations") ne $want } @TARGETS;
-    is("@bad", '', 'images.yml: Publish dava indexu kazdeho z 9 image anotace source, licenses a description') or diag(join("\n", map { "$_: " . set_of($push, "$_.annotations") } @bad));
+    is("@bad", '', 'images.yml: Publish dava indexu kazdeho z 5 image anotace source, licenses a description') or diag(join("\n", map { "$_: " . set_of($push, "$_.annotations") } @bad));
 }
 {
     # poruseni pravidla cilu a tagu (jq -e konci nenulou) build ukonci driv, nez se cokoli sestavi
@@ -660,9 +665,10 @@ is(join(' ', sort(job_keys($TESTS, 'tests'))), 'defaults env name runs-on steps 
 my @push = paths_of($WF, 'push');
 my @pr   = paths_of($WF, 'pull_request');
 is_deeply(\@pr, \@push, 'images.yml: on.pull_request.paths = on.push.paths');
-foreach my $p ('PWE/**', 'docker-bake.hcl', '.dockerignore', 'LICENSE', 'webapps/example.web/**', 'webapps/example-db.web/**', '.github/workflows/images.yml') {
+foreach my $p ('PWE/**', 'docker-bake.hcl', '.dockerignore', '.github/workflows/images.yml') {
     ok(scalar(grep { $_ eq $p } @push), "images.yml: vstupem image je $p");
 }
+is(join(' ', grep { m{^!?webapps(?:/|$)} || $_ eq 'LICENSE' } @push), '', 'images.yml: zadny web z webapps/ ani LICENSE vstupem image neni (zavislostni image je neobsahuji)');
 # Testy (PWE/t) a nastroje pro vyvojare (PWE/tools) v image nejsou: jejich zmena image nemeni, nesmi spustit
 # sestaveni ani publikaci a hlida ji workflow Tests. V IMAGE_PATHS (cesty pro git diff) je vyjimka zapsana
 # jako :(exclude)<cesta>.
@@ -671,10 +677,12 @@ foreach my $p ('!PWE/t/**', '!PWE/tools/**') {
     my ($pos) = grep { $push[$_] eq 'PWE/**' } 0 .. $#push;
     ok(defined($neg) && defined($pos) && $neg > $pos, "images.yml: $p je vyjimka uvedena az za PWE/** (plati posledni odpovidajici vzor)");
 }
-# Kourove kontroly (brana pred publikaci) vstupem image zustavaji, i kdyz lezi ve vyrazenem PWE/tools: v paths
-# jsou uvedene az za vyjimkou a pro git diff (ktery je v jednom volani s :(exclude) vratit neumi) v IMAGE_EXTRA_PATHS.
+# Kourove kontroly (brana pred publikaci) vstupem image zustavaji, i kdyz lezi ve vyrazenem PWE/tools - a s nimi
+# generator webu, ktery spousteji (stavi z nej image webu nad pwe-base a pwe-mariadb): v paths jsou uvedene az
+# za vyjimkou a pro git diff (ktery je v jednom volani s :(exclude) vratit neumi) v IMAGE_EXTRA_PATHS.
 my @extra = grep { my $i = $_; $push[$i] !~ /^!/ && grep { my $n = $push[$_]; ($n =~ s{^!(.*)/\*\*$}{$1}) && index($push[$i], "$n/") == 0 } 0 .. $i - 1 } 0 .. $#push;
-is(join(' ', map { $push[$_] } @extra), 'PWE/tools/smoke-images.sh PWE/tools/lib/images.sh', 'images.yml: kourove kontroly (smoke-images.sh, lib/images.sh) jsou vstupem image uvedenym za vyjimkou PWE/tools');
+is(join(' ', map { $push[$_] } @extra), 'PWE/tools/smoke-images.sh PWE/tools/lib/images.sh PWE/tools/new-webapp.pl PWE/tools/lib/PWE/ToolEnv.pm',
+    'images.yml: kourove kontroly (smoke-images.sh, lib/images.sh) a generator webu (new-webapp.pl, lib/PWE/ToolEnv.pm) jsou vstupem image uvedenym za vyjimkou PWE/tools');
 is($JOB_ENV{'IMAGE_EXTRA_PATHS'} // '', join(' ', map { $push[$_] } @extra), 'images.yml: env IMAGE_EXTRA_PATHS = cesty z on.push.paths uvedene za vyjimkou');
 {
     my %is_extra = map { $_ => 1 } @extra;
@@ -683,10 +691,10 @@ is($JOB_ENV{'IMAGE_EXTRA_PATHS'} // '', join(' ', map { $push[$_] } @extra), 'im
 like(step_run($WF, 'Branch head'), qr/git diff --quiet "\$GITHUB_SHA" "\$head" -- "\$\{extra\[\@\]\}"/, 'images.yml: Branch head srovnava i cesty z IMAGE_EXTRA_PATHS (druhe volani git diff)');
 {
     my $NEW = 'b' x 40;
-    my @h   = ('FAKE_HEADS' => "$NEW\\trefs/heads/pwe.ai\\n", 'IMAGE_EXTRA_PATHS' => 'PWE/tools/smoke-images.sh PWE/tools/lib/images.sh');
+    my @h   = ('FAKE_HEADS' => "$NEW\\trefs/heads/pwe.ai\\n", 'IMAGE_EXTRA_PATHS' => 'PWE/tools/smoke-images.sh PWE/tools/lib/images.sh PWE/tools/new-webapp.pl PWE/tools/lib/PWE/ToolEnv.pm');
     my ($rc, $publish, $log, $calls) = branch_head(@h, 'FAKE_DIFF_RC' => 0, 'FAKE_DIFF_EXTRA_RC' => 1);
     is("$rc $publish", '0 false', 'Branch head: hlava meni jen kourove kontroly -> meni vstupy image, tento beh nepublikuje') or diag($log);
-    like($calls, qr/^diff --quiet \S+ $NEW -- PWE\/tools\/smoke-images\.sh PWE\/tools\/lib\/images\.sh$/m, 'Branch head: druhe volani git diff jen nad IMAGE_EXTRA_PATHS');
+    like($calls, qr{^diff --quiet \S+ $NEW -- PWE/tools/smoke-images\.sh PWE/tools/lib/images\.sh PWE/tools/new-webapp\.pl PWE/tools/lib/PWE/ToolEnv\.pm$}m, 'Branch head: druhe volani git diff jen nad IMAGE_EXTRA_PATHS');
     ($rc, $publish, $log, $calls) = branch_head(@h, 'FAKE_DIFF_RC' => 0, 'FAKE_DIFF_EXTRA_RC' => 0);
     is("$rc $publish", '0 true', 'Branch head: hlava se nelisi ve vstupech ani v kourovych kontrolach -> publikuje se') or diag($log);
     ($rc, $publish, $log, $calls) = branch_head('FAKE_HEADS' => "$NEW\\trefs/heads/pwe.ai\\n", 'FAKE_DIFF_RC' => 0, 'IMAGE_EXTRA_PATHS' => '');
@@ -694,9 +702,8 @@ like(step_run($WF, 'Branch head'), qr/git diff --quiet "\$GITHUB_SHA" "\$head" -
 }
 like(step_run($WF, 'Branch head'), qr/git diff --quiet "\$GITHUB_SHA" "\$head" -- "\$\{paths\[\@\]\}"/, 'images.yml: Branch head srovnava cesty z IMAGE_PATHS');
 
-# Image vzorovych webu se stavi Dockerfilem vzoroveho webu z korene repozitare (engine i web jdou z kontextu
-# sestaveni): vse, co Dockerfile z kontextu kopiruje, musi byt vstupem image - jinak by zmena takoveho souboru
-# workflow nespustila a krok Branch head by ji nepovazoval za zmenu image.
+# Vse, co Dockerfile zavislostnich image kopiruje z kontextu sestaveni, musi byt vstupem image - jinak by zmena
+# takoveho souboru workflow nespustila a krok Branch head by ji nepovazoval za zmenu image.
 # covered($cesta) - lezi cesta pod nekterou cestou z on.push.paths?
 sub covered {
     my ($p) = @_;
@@ -709,20 +716,16 @@ sub covered {
     }
     return $hit;
 }
-is(join(' ', map { covered($_) } 'PWE/tools/k8s.sh', 'PWE/tools/lib/PWE/ToolEnv.pm', 'PWE/t/14-tools.t', 'PWE/t', 'PWE/tools', 'PWE/toolsx/a', 'PWE/docker/entrypoint.sh', 'PWE/pwe.fcgi', 'PWE/tools/smoke-images.sh', 'PWE/tools/lib/images.sh'),
-    '0 0 0 0 0 1 1 1 1 1', 'covered: testy a nastroje enginu vstupem image nejsou (krome kourovych kontrol), zbytek PWE/ ano');
+is(join(' ', map { covered($_) } 'PWE/tools/k8s.sh', 'PWE/tools/lib/PWE/Other.pm', 'PWE/tools/new-module.pl', 'PWE/t/14-tools.t', 'PWE/t', 'PWE/tools', 'PWE/toolsx/a', 'PWE/docker/entrypoint.sh', 'PWE/pwe.fcgi',
+        'PWE/tools/smoke-images.sh', 'PWE/tools/lib/images.sh', 'PWE/tools/new-webapp.pl', 'PWE/tools/lib/PWE/ToolEnv.pm'),
+    '0 0 0 0 0 0 1 1 1 1 1 1 1', 'covered: testy a nastroje enginu vstupem image nejsou (krome kourovych kontrol a generatoru webu), zbytek PWE/ ano');
 # Skutecne vstupy image nesmi vyradit zadna dalsi vyjimka (ani kdyby byla ve vsech trech seznamech shodne).
-is(join(' ', grep { !covered($_) } 'docker-bake.hcl', '.dockerignore', 'LICENSE', '.github/workflows/images.yml', 'PWE/VERSION', 'PWE/docker/Dockerfile', context_sources(slurp("$REPO/PWE/docker/Dockerfile")), map { "webapps/$_/Dockerfile" } 'example.web', 'example-db.web'),
-    '', 'images.yml: Dockerfile zavislostnich image, jeho zdroje z kontextu, bake, .dockerignore, VERSION a Dockerfile vzorovych webu jsou vstupem image');
-is(join(' ', map { covered($_) } 'PWE', 'PWE/Libs/Web.pm', 'LICENSE', 'webapps/example.web', 'webapps/example.web/conf/web.conf', 'webapps/example.webx', 'webapps', 'LICENSE.txt', '.', 'README.md'),
-    '1 1 1 1 1 0 0 0 0 0', 'covered: cesta pod vstupem image (adresar/** vcetne adresare sameho, soubor presne)');
+is(join(' ', grep { !covered($_) } 'docker-bake.hcl', '.dockerignore', '.github/workflows/images.yml', 'PWE/VERSION', 'PWE/docker/Dockerfile', context_sources(slurp("$REPO/PWE/docker/Dockerfile"))),
+    '', 'images.yml: Dockerfile zavislostnich image, jeho zdroje z kontextu, bake, .dockerignore a VERSION jsou vstupem image');
+is(join(' ', map { covered($_) } 'PWE', 'PWE/Libs/Web.pm', 'docker-bake.hcl', 'docker-bake.hclx', 'webapps', 'webapps/mujweb.web/conf/web.conf', 'LICENSE', '.', 'README.md'),
+    '1 1 1 0 0 0 0 0 0', 'covered: cesta pod vstupem image (adresar/** vcetne adresare sameho, soubor presne)');
 is(join(' ', context_sources("FROM x\nCOPY --link a b/ /dst/\nCOPY --from=y c /c\nADD ./d /d\nRUN --mount=type=bind,source=e,target=/e --mount=type=cache,target=/f \\\n    true\nCOPY g \\\n    h /i/\n")),
     'a b d e g h', 'context_sources: zdroje COPY, ADD a RUN --mount=type=bind z kontextu sestaveni (bez --from)');
-foreach my $web ('example.web', 'example-db.web') {
-    my @src = context_sources(slurp("$REPO/webapps/$web/Dockerfile"));
-    ok(scalar(grep { $_ eq "webapps/$web" } @src), "webapps/$web/Dockerfile: web se kopiruje z kontextu sestaveni (koren repozitare)");
-    is(join(' ', grep { !covered($_) } @src), '', "webapps/$web/Dockerfile: kazdy zdroj COPY je vstupem image (on.push.paths workflow Images)");
-}
 
 my @tpush = paths_of($TESTS, 'push');
 my @tpr   = paths_of($TESTS, 'pull_request');
@@ -730,7 +733,7 @@ is_deeply(\@tpr, \@tpush, 'tests.yml: on.pull_request.paths = on.push.paths');
 ok(scalar(@tpush) > 0, 'tests.yml: ma seznam cest');
 my %images_path = map { $_ => 1 } @push;
 is(join(' ', grep { $images_path{$_} } @tpush), '', 'tests.yml: zadna cesta spolecna s images.yml');
-is(join(' ', grep { covered($_) || (m{^(?:webapps|PWE)/} && !m{^PWE/(?:t|tools)/\*\*$}) } @tpush), '', 'tests.yml: vzorove weby, engine ani jiny vstup image nesleduje (patri images.yml)');
+is(join(' ', grep { covered($_) || (m{^(?:webapps|PWE)/} && !m{^PWE/(?:t|tools)/\*\*$}) } @tpush), '', 'tests.yml: engine ani jiny vstup image nesleduje (patri images.yml)');
 foreach my $p ('PWE/t/**', 'PWE/tools/**') {
     ok(scalar(grep { $_ eq $p } @tpush), "tests.yml: $p hlida workflow Tests (v image neni, images.yml ho vynechava)");
 }
@@ -741,17 +744,42 @@ foreach my $p (map { $push[$_] } @extra) {
 }
 unlike($TESTS, qr/^\s+TAG: /m, 'tests.yml: zadna promenna TAG pro bake');
 like($TESTS, qr/^      PWE_TEST_IMAGE: localhost\/pwe-tests\/pwe-base:latest$/m, 'tests.yml: testy bezi v mistnim pwe-base:latest');
-my $tbuild = step_run($TESTS, 'Build pwe-base (linux/amd64)');
+my $tbuild = step_run($TESTS, 'Build pwe-base and pwe-mariadb (linux/amd64)');
 like($tbuild, qr/^VERSION="\$\(tr -d '\[:space:\]' < PWE\/VERSION\)"$/m, 'tests.yml: VERSION pro bake z PWE/VERSION');
 like($tbuild, qr/^export VERSION$/m, 'tests.yml: VERSION se predava bake prostredim');
 unlike($TESTS, qr/login|--push|packages: write/, 'tests.yml: nic nepublikuje');
 {
-    # krok sestaveni se spousti doopravdy (falesny docker): stavi jen cil base = image pwe-base, ve kterem bezi testy
-    my ($rc, $log, $calls) = bake_step($TESTS, 'tests', 'Build pwe-base (linux/amd64)');
+    # krok sestaveni se spousti doopravdy (falesny docker): stavi cile base a mariadb = image pwe-base, ve kterem
+    # bezi testy, a pwe-mariadb pro weby s databazi sestavene z dokumentace
+    my ($rc, $log, $calls) = bake_step($TESTS, 'tests', 'Build pwe-base and pwe-mariadb (linux/amd64)');
     is($rc, 0, 'tests.yml: prehrani kroku sestaveni skonci kodem 0') or diag($log);
-    is(join(' | ', map { "$_->{'mode'}: @{$_->{'targets'}}" } @{$calls}), 'load: base', 'tests.yml: stavi jen cil base (pwe-base), zadny dalsi image');
-    is(($calls->[0] || {})->{'env'} // '', 'localhost/pwe-tests|2.2.1|||', 'tests.yml: bake dostava mistni registr localhost/pwe-tests a verzi z PWE/VERSION');
+    is(join(' | ', map { "$_->{'mode'}: @{$_->{'targets'}}" } @{$calls}), 'load: base mariadb', 'tests.yml: stavi jen cile base a mariadb (pwe-base, pwe-mariadb), zadny dalsi image');
+    is(($calls->[0] || {})->{'env'} // '', 'localhost/pwe-tests|2.2.1|', 'tests.yml: bake dostava mistni registr localhost/pwe-tests a verzi z PWE/VERSION');
     is(set_of($calls->[0] || {'set' => {}}, '*.platform'), 'linux/amd64', 'tests.yml: jen platforma runneru');
 }
+
+# ---------------------------------------------------------------------------------------------
+# priklady v dokumentaci jsou testem (PWE/t/54-docs-web.t sestavuje weby z docs/, PWE/t/29-tools-security.t
+# srovnava kostry v docs/ a AGENTS.md): jejich zmenu hlida tests.yml a oba workflow pousteji weby s databazi
+# proti docasne databazi
+# ---------------------------------------------------------------------------------------------
+foreach my $p ('docs/**', 'AGENTS.md') {
+    ok(scalar(grep { $_ eq $p } @tpush), "tests.yml: $p hlida workflow Tests (testy z nej ctou priklady)");
+    ok(!covered($p =~ s{/\*\*$}{/README.md}r), "images.yml: $p vstupem image neni");
+}
+foreach my $w (['images.yml', $WF, '${{ steps.meta.outputs.image_prefix }}/pwe-mariadb:${{ steps.meta.outputs.version }}'], ['tests.yml', $TESTS, 'localhost/pwe-tests/pwe-mariadb:latest']) {
+    my ($file, $wf, $image) = @{$w};
+    my $step = 'Docs webs with a database (pwe-mariadb)';
+    my %env  = step_env($wf, $step);
+    is_deeply(\%env, {'PWE_TEST_IMAGE' => $image, 'PWE_TEST_DB' => 'mariadb'}, "$file: weby z dokumentace s databazi bezi v pwe-mariadb tehoz behu proti docasne databazi (PWE_TEST_DB)");
+    like(step_block($wf, $step), qr/^        run: bash PWE\/tools\/run-tests\.sh t\/54-docs-web\.t$/m, "$file: krok pousti PWE/t/54-docs-web.t pres run-tests.sh");
+    like(step_block($wf, $step), qr/^        timeout-minutes: \d+$/m, "$file: krok s databazi ma casovy limit");
+    is(step_if($wf, $step), '', "$file: krok s databazi nema podminku (bezi v kazdem behu)");
+}
+like($tbuild, qr/^docker image inspect [^\n]* "\$PWE_TEST_IMAGE" "\$\{PWE_TEST_IMAGE\/pwe-base:\/pwe-mariadb:\}"$/m, 'tests.yml: po sestaveni overi oba image v mistnim Dockeru (pwe-base i pwe-mariadb)');
+# run-tests.sh zna PWE_TEST_DB a adresu databaze predava testum (jinak by krok bezel bez databaze a requesty preskocil)
+like(slurp("$REPO/PWE/tools/run-tests.sh"), qr/^DB_PROFILE="\$\{PWE_TEST_DB:-\}"$/m, 'run-tests.sh: cte PWE_TEST_DB');
+like(slurp("$REPO/PWE/tools/run-tests.sh"), qr/PWE_TEST_DOCS_DB=\$DB_PROFILE:db/, 'run-tests.sh: predava testum PWE_TEST_DOCS_DB');
+like(slurp("$REPO/PWE/t/54-docs-web.t"), qr/\$ENV\{'?PWE_TEST_DOCS_DB'?\}/, '54-docs-web.t: cte PWE_TEST_DOCS_DB');
 
 done_testing();

@@ -329,6 +329,19 @@ is($V->escape_jsinjection(q{" onmouseover="x" a='b'}), '&quot; onmouseover=&quot
 ok(!defined($V->is_md5hex("abc\n")),         'is_md5hex: koncovy novy radek (regrese)');
 ok(!defined($V->is_zipcode(0, "12345\n")),   'is_zipcode: koncovy novy radek (regrese)');
 ok(!defined($V->is_zipcode(0, "1234\n")),    'is_zipcode: 4 cislice + novy radek (regrese: proslo jako 5 znaku)');
+
+# is_zipcode v rules se vola s jedinym argumentem (hodnotou): neplatna hodnota nesmi projit
+is($V->is_zipcode('12345'), 1, 'is_zipcode($value): 5 cislic');
+foreach my $bad ('abc', '<script>alert(1)</script>', '1', '1234', '123456', "12345\n", ' 12345', '') {
+    (my $label = $bad) =~ s/\n/\\n/g;
+    ok(!defined($V->is_zipcode($bad)), "is_zipcode(\$value): '$label' neprojde (regrese: v rules proslo cokoli neprazdneho)");
+}
+ok(!defined($V->is_zipcode(undef)), 'is_zipcode($value): undef neprojde');
+ok(!defined($V->validate(['is_zipcode', 'error_zip', '12345'])), 'pravidlo is_zipcode: platne PSC bez chyby');
+is($V->validate(['is_zipcode', 'error_zip', 'abc']), 'error_zip', 'pravidlo is_zipcode: neplatna hodnota vraci chybu');
+is($V->validate(['is_zipcode', 'error_zip', '12345', 1]), 'error_zip', 'pravidlo is_zipcode s argumentem navic neprojde');
+is($V->is_zipcode(1, undef), 1, 'is_zipcode($null, $value): prazdna hodnota s $null projde jako driv');
+ok(!defined($V->is_zipcode(0, undef)), 'is_zipcode($null, $value): prazdna hodnota bez $null neprojde');
 ok(!defined($V->is_email("a\@b.cz\n")),      'is_email: koncovy novy radek (regrese)');
 ok(!defined($V->is_percent("15%\n")),        'is_percent: koncovy novy radek (regrese)');
 
@@ -650,6 +663,35 @@ is_deeply($P->getPageObject('sPage')->{'noerr_error'}, ['error_exist__id'], 'akc
     $r = call('noerr', params => {id => 5});
     like($r->{'out'}, qr/FUNC noerr/, 'pwe.strict_validation = 1: platny vstup projde');
 }
+{
+    # varovani pri nacteni stranky rika, co se pri chybe validace opravdu stane; akce json (400 s chybami
+    # podle parametru) a s pwe.strict_validation i akce cli (navratovy kod 4) varovani nemaji
+    my $OBJ   = $P->getPageObject('sPage');
+    my $check = sub {
+        my $from = length(slurp($LOGFILE));
+        $P->checkPageAtributes('sPage');
+        return join("\n", grep { /akce 'noerr'/ } split(/\n/, substr(slurp($LOGFILE), $from)));
+    };
+    like($check->(), qr/\[W\].*Page sPage: akce 'noerr' ma validaci \(defined\) bez atributu 'error' - pri chybe validace se akce presto zavola\z/,
+        'varovani bez pwe.strict_validation: akce se presto zavola');
+    {
+        local $E->{'CONF'}->{'pwe'}->{'strict_validation'} = 1;
+        like($check->(), qr/\[W\].*akce 'noerr' ma validaci \(defined\) bez atributu 'error' - pri chybe validace engine odpovi kodem 400 bez textu chyby \(pwe\.strict_validation\)\z/,
+            'varovani s pwe.strict_validation: engine odpovi kodem 400');
+        local $OBJ->{'cli'} = {'noerr' => 1};
+        is($check->(), '', 'akce cli s pwe.strict_validation: bez varovani (chyba validace = navratovy kod 4)');
+    }
+    {
+        local $OBJ->{'cli'} = {'noerr' => 1};
+        like($check->(), qr/se akce presto zavola\z/, 'akce cli bez pwe.strict_validation: varovani zustava (akce by se zavolala s chybami)');
+    }
+    {
+        local $OBJ->{'json'} = {'noerr' => 1};
+        is($check->(), '', 'akce json: bez varovani (chyba validace = 400 s chybami podle parametru)');
+        local $E->{'CONF'}->{'pwe'}->{'strict_validation'} = 1;
+        is($check->(), '', 'akce json s pwe.strict_validation: bez varovani');
+    }
+}
 
 # ---------------------------------------------------------------------------------------------
 # 10. Sdilena instance entity si nesmi drzet chybovy stav (dao-3); exist/validate/unique po hodnotach
@@ -851,6 +893,12 @@ SKIP: {
     is($x->{'status'}, 200, 'CGI: webhook (csrf => 0) projde');
     $x = $cgi->(post => 'page=nope', query => '', env => {PWE_CONF_http_csrf_check => 1});
     is($x->{'status'}, 404, 'CGI: POST na neznamou stranku je 404 i se zapnutou kontrolou CSRF (chybova stranka se nekontroluje)');
+    unlike($x->{'log'}, qr/Unknown page/, 'regrese: request na neznamou stranku zapsal do logu trikrat [E] Unknown page (chyba klienta neni chyba aplikace)') or diag($x->{'log'});
+    $x = $cgi->(query => 'page=nope&func=x', env => {HTTP_ORIGIN => 'https://app.example', HTTP_ACCEPT => 'application/json'});
+    is($x->{'status'}, 404, 'CGI: GET na neznamou stranku s hlavickou Origin je 404');
+    unlike($x->{'log'}, qr/Unknown page/, '... take bez chyby v logu') or diag($x->{'log'});
+    $x = $cgi->(query => 'page=nope', method => 'OPTIONS', env => {HTTP_ORIGIN => 'https://app.example', HTTP_ACCESS_CONTROL_REQUEST_METHOD => 'POST'});
+    unlike($x->{'log'}, qr/Unknown page/, 'CGI: predbezny dotaz CORS na neznamou stranku chybu do logu nepise') or diag($x->{'log'});
     $x = $cgi->(post => 'page=sPage&func=form', query => '');
     is($x->{'status'}, 200, 'CGI: bez http.csrf_check POST projde (zpetna kompatibilita)');
 

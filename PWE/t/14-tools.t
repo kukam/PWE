@@ -8,12 +8,12 @@
 # na starsi sablony, na chybejici polozku enginu a na jiny radek FROM), Dockerfile zavislostnich image (stage
 # base, mariadb, mysql, postgres, debugger - bez enginu a bez webu; balicky), docker-compose.yml,
 # .dockerignore (soukrome klice webu, docasna data, testy enginu) a entrypoint image docker/entrypoint.sh
-# (symlink conf/database.conf, varovani vcetne vzoroveho webu zapeceneho v image a spusteneho jako server).
+# (symlink conf/database.conf, varovani o profilu, ktery neodpovida conf/ webu).
 use strict;
 use warnings;
 use Test::More;
 use FindBin;
-use File::Basename qw(dirname);
+use File::Basename qw(dirname basename);
 use File::Path qw(remove_tree make_path);
 use lib "$FindBin::Bin/lib";
 use lib "$FindBin::Bin/../tools/lib";
@@ -188,12 +188,21 @@ sub dockerfile_checks {
         ['jediny WORKDIR = adresar webu (entrypoint tam hleda conf/web.conf)',         sub { my @wd = $_[0] =~ /^WORKDIR (\S+)$/mg; return (@wd == 1 and $wd[0] eq "/PWE/webapps/$web"); }],
         ['zadny ENTRYPOINT: image webu ho dedi ze zakladniho image (pwe-base)',        $hasnt->(qr{^ENTRYPOINT\b}m)],
         ['zadna instrukce nepracuje s entrypoint.sh (web vlastni kopii nema)',         $hasnt->(qr{entrypoint\.sh})],
-        ['zadna instrukce USER (image bezi pod stejnym uzivatelem jako zakladni image)', $hasnt->(qr{^USER\b}m)],
+        # proces image webu nebezi jako root: ciselne uid i gid (Kubernetes runAsNonRoot uzivatele podle jmena
+        # neumi overit), uzivatel v /etc/passwd byt nemusi. Vlastnikem jsou jen pracovni adresare - kod enginu,
+        # kod webu ani conf/ proces prepsat nesmi.
+        ['prave jedna instrukce USER: ciselne uid a gid 10001 (proces image webu nebezi jako root)', sub { my @u = $_[0] =~ /^USER (.*)$/mg; return (@u == 1 and $u[0] eq '10001:10001'); }],
+        ['RUN preda uzivateli 10001 jen pracovni adresare ramdisk, sessions, uploadfile a log (ne adresar webu, conf/ ani engine)', sub {
+            my @ch = $_[0] =~ /\bchown\b([^;\n]*)/g;
+            return (@ch == 1 and $ch[0] eq ' -R 10001:10001 ramdisk sessions uploadfile log');
+        }],
+        ['zadna instrukce nemeni prava (chmod) ani vlastnika pri kopirovani (COPY --chown/--chmod): kod zustava rootovi a jen pro cteni', $hasnt->(qr{\bchmod\b|--chown\b})],
         ['prave jedna instrukce RUN - zalozeni pracovnich adresaru (zadny dalsi prikaz se pri sestaveni nespousti)', sub { my @run = $_[0] =~ /^RUN [^\n]*$/mg; return (@run == 1 and $run[0] =~ $run_dirs); }],
         ['zadna instrukce nic nemaze (rm, rmdir, unlink, find -delete): vzorovy web ani nic jineho v zakladu neni a prikaz RUN spousti i tento test', $hasnt->(qr{\brm\b|\brmdir\b|\bunlink\b|-delete\b})],
         ['zadna instrukce nezaklada znacku vzoroveho webu .pwe-sample-web (vzorovy web se pozna podle jmena adresare)', $hasnt->(qr{pwe-sample-web})],
         ['RUN zalozi pracovni adresare ramdisk/templates, sessions, uploadfile a log', $has->(qr{^RUN .*\bmkdir -p ramdisk/templates sessions uploadfile log;}m)],
-        ['RUN nasmeruje conf/database.conf na conf/<PWE_PROFILE>.conf, jen kdyz ten soubor existuje', $has->(qr{^RUN .*\bif \[ -f "conf/\$\{PWE_PROFILE\}\.conf" \].*; then ln -s\w* "\$\{PWE_PROFILE\}\.conf" conf/database\.conf; fi$}m)],
+        ['RUN nasmeruje conf/database.conf na conf/<PWE_PROFILE>.conf, jen kdyz ten soubor existuje', $has->(qr{^RUN .*\bif \[ -f "conf/\$\{PWE_PROFILE\}\.conf" \].*; then ln -s\w* "\$\{PWE_PROFILE\}\.conf" conf/database\.conf; fi; }m)],
+        ['RUN konci predanim pracovnich adresaru (chown az po mkdir a po symlinku)', $has->(qr{^RUN .*\bmkdir -p ramdisk/templates sessions uploadfile log;.*\bfi; chown -R 10001:10001 ramdisk sessions uploadfile log$}m)],
         ['LABEL title = nazev webu',                                                   $has->(qr{^LABEL .*\borg\.opencontainers\.image\.title="$w"(?: |$)}m)],
         ['LABEL description = web nad PWE',                                            $has->(qr{^LABEL .*\borg\.opencontainers\.image\.description="Web $w nad PWE\b[^"]*"(?: |$)}m)],
         ['LABEL version, source a licenses jsou prazdne (jinak by se zdedily udaje zavislostniho image)', sub { my $ins = $_[0]; return !(grep { $ins !~ /^LABEL .*\borg\.opencontainers\.image\.\Q$_\E=""(?: |$)/m } qw(version source licenses)); }],
@@ -201,9 +210,9 @@ sub dockerfile_checks {
         ['CMD spousti engine z /PWE/PWE a je posledni instrukci',                      $has->(qr{^CMD \["perl", "/PWE/PWE/pwe\.fcgi"\]\n?\z}m)],
         # ARG pred FROM (jinak je FROM nevidi), engine pred webem (zmena webu nezneplatni vrstvy enginu),
         # RUN s adresari az nad zkopirovanym webem v jeho adresari
-        ['poradi instrukci: ARG, FROM, COPY enginu (LICENSE, PWE/...), COPY webu, ENV, WORKDIR webu, RUN mkdir, CMD', $ordered->(
+        ['poradi instrukci: ARG, FROM, COPY enginu (LICENSE, PWE/...), COPY webu, ENV, WORKDIR webu, RUN mkdir, USER, CMD', $ordered->(
             qr{^ARG PWE_IMAGE_REGISTRY=}m, qr{^ARG PWE_PROFILE=}m, qr{^FROM $runtime$}m, qr{^COPY (?:--link )?LICENSE }m, qr{^COPY (?:--link )?PWE/Libs }m, qr{^COPY (?:--link )?PWE/pwe\.fcgi }m,
-            qr{^COPY (?:--link )?webapps/$w }m, qr{^ENV PWE_CONF_pwe_home=}m, qr{^WORKDIR /PWE/webapps/$w$}m, $run_dirs, qr{^CMD }m)],
+            qr{^COPY (?:--link )?webapps/$w }m, qr{^ENV PWE_CONF_pwe_home=}m, qr{^WORKDIR /PWE/webapps/$w$}m, $run_dirs, qr{^USER 10001:10001$}m, qr{^CMD }m)],
     );
 }
 my $DOCKERFILE_TESTS = scalar(() = dockerfile_checks('pocet.web', 'static'));
@@ -291,15 +300,15 @@ sub dockerignore_excludes {
     $ENV{'PWE_IMAGE_TAG'}      = '';
     is(PWE::ToolEnv::docker_image(), "ghcr.io/kukam/pwe-debugger:$version", 'docker_image(): prazdne PWE_IMAGE_REGISTRY a PWE_IMAGE_TAG = vychozi');
 
-    # image PWE: 5 zavislostnich (jen knihovny) a 4 image vzorovych webu; zrusene image pwe a pwe-static mezi nimi nejsou
-    my @deps     = qw(pwe-base pwe-mariadb pwe-mysql pwe-postgres pwe-debugger);
-    my @examples = qw(pwe-example-static pwe-example-mariadb pwe-example-mysql pwe-example-postgres);
-    is_deeply([PWE::ToolEnv::image_names('deps')],     \@deps,     'image_names(deps): zavislostni image pwe-base, pwe-mariadb, pwe-mysql, pwe-postgres, pwe-debugger');
-    is_deeply([PWE::ToolEnv::image_names('examples')], \@examples, 'image_names(examples): image vzorovych webu pwe-example-static, -mariadb, -mysql, -postgres');
-    is_deeply([PWE::ToolEnv::image_names()],           [@deps, @examples], 'image_names(): vsech 9 image, zavislostni pred vzorovymi');
-    is_deeply([PWE::ToolEnv::image_names('all')],      [@deps, @examples], 'image_names(all) = image_names()');
-    ok(!(grep { $_ eq 'pwe' or $_ eq 'pwe-static' } PWE::ToolEnv::image_names()), 'image_names(): zrusene image pwe a pwe-static mezi image PWE nejsou');
-    ok(!defined(eval { PWE::ToolEnv::image_names('profily') }) && $@ =~ /Neznama skupina image 'profily'/, 'image_names(): neznama skupina -> die');
+    # image PWE: 5 zavislostnich (jen knihovny); image s enginem nebo s webem mezi nimi nejsou
+    my @deps = qw(pwe-base pwe-mariadb pwe-mysql pwe-postgres pwe-debugger);
+    is_deeply([PWE::ToolEnv::image_names('deps')], \@deps, 'image_names(deps): zavislostni image pwe-base, pwe-mariadb, pwe-mysql, pwe-postgres, pwe-debugger');
+    is_deeply([PWE::ToolEnv::image_names()],       \@deps, 'image_names(): vsech 5 image');
+    is_deeply([PWE::ToolEnv::image_names('all')],  \@deps, 'image_names(all) = image_names()');
+    ok(!(grep { $_ eq 'pwe' or $_ eq 'pwe-static' or /\Apwe-example-/ } PWE::ToolEnv::image_names()), 'image_names(): image pwe, pwe-static a pwe-example-* mezi image PWE nejsou');
+    foreach my $group (qw(profily examples)) {
+        ok(!defined(eval { PWE::ToolEnv::image_names($group) }) && $@ =~ /Neznama skupina image '$group'/, "image_names($group): neznama skupina -> die");
+    }
     # zavislostni image profilu: web bez databaze (static) bezi nad pwe-base, databazove profily nad pwe-<profil>
     is(PWE::ToolEnv::profile_image('static'), 'pwe-base', 'profile_image(static) = pwe-base (profil static nema vlastni image)');
     is(PWE::ToolEnv::profile_image($_), "pwe-$_", "profile_image($_) = pwe-$_") foreach (qw(mariadb mysql postgres));
@@ -364,7 +373,7 @@ sub dockerignore_excludes {
             is($rc_s, 2, "images.sh $gone: zrusena funkce -> kod 2 (napoveda)");
         }
         # seznam image a zavislostni image profilu: shell = Perl
-        foreach my $group ('', 'deps', 'examples', 'all') {
+        foreach my $group ('', 'deps', 'all') {
             ($rc_s, $out_s) = run_cmd({env => {%unset}}, $BASH, $images_sh, 'pwe_image_names', (length($group) ? ($group) : ()));
             is("$rc_s|$out_s", '0|' . join('', map { "$_\n" } PWE::ToolEnv::image_names($group)), "images.sh pwe_image_names $group = ToolEnv::image_names('$group')");
         }
@@ -424,7 +433,14 @@ sub dockerignore_excludes {
         my @pwe_images = $compose =~ m{^\s+image:\s+(\S*/\S*pwe\S*)\s*$}mg;
         ok(@pwe_images == 2 && !(grep { $_ !~ /:\$\{PWE_IMAGE_TAG:-latest\}$/ } @pwe_images), 'compose: prave dve sluzby s image PWE, obe s tagem z PWE_IMAGE_TAG (vychozi latest)') or diag("@pwe_images");
         unlike($compose, qr{pwe-static|/pwe:}, 'compose: zadna zminka o zrusenych image pwe-static a pwe');
-        like($compose, qr{^#\s+PWE_WEBAPP=example\.web COMPOSE_PROFILES=static PWE_FCGI_IMAGE=pwe-base docker compose up\b}m, 'compose: zahlavi uvadi prime spusteni profilu static s PWE_FCGI_IMAGE=pwe-base');
+        like($compose, qr{^#\s+PWE_WEBAPP=mujweb\.web COMPOSE_PROFILES=static PWE_FCGI_IMAGE=pwe-base docker compose up\b}m, 'compose: zahlavi uvadi prime spusteni profilu static s PWE_FCGI_IMAGE=pwe-base');
+        # web je povinny: compose bez PWE_WEBAPP skonci chybou s radou, zadny web neni vychozi
+        my @webapp = join("\n", grep { !/^\s*#/ } split(/\n/, $compose)) =~ /(\$\{PWE_WEBAPP[^}]*\})/g;
+        ok(@webapp >= 10 && !(grep { $_ ne '${PWE_WEBAPP:?zadej web - PWE_WEBAPP=<adresar ve webapps/>}' } @webapp), 'compose: PWE_WEBAPP je povinna promenna (zadny vychozi web), chybi-li, compose vypise radu') or diag(join("\n", @webapp));
+        unlike($compose, qr{example(?:-db)?\.web}, 'compose: zadny web z repozitare enginu jmenem');
+        # text chyby je soucasti hodnoty YAML bez uvozovek: dvojtecka s mezerou nebo " #" by soubor rozbily
+        my @msg = join("\n", grep { !/^\s*#/ } split(/\n/, $compose)) =~ /\$\{\w+:\?([^}]*)\}/g;
+        ok(@msg >= 10 && !(grep { /:\s|\s#/ } @msg), 'regrese: text chyby povinne promenne neobsahuje ": " ani " #" (hodnota YAML bez uvozovek)') or diag(join("\n", @msg));
         # run-webapp.sh nastavuje PWE_FCGI_IMAGE podle profilu (static -> pwe-base) stejnou funkci jako ostatni nastroje
         like($runsh, qr{^PWE_FCGI_IMAGE="\$\(pwe_profile_image "\$PROFILE"\)"$}m, 'run-webapp.sh: PWE_FCGI_IMAGE z pwe_profile_image (static -> pwe-base)');
         like($runsh, qr{^export PWE_FCGI_IMAGE$}m, 'run-webapp.sh exportuje PWE_FCGI_IMAGE pro docker-compose.yml');
@@ -433,8 +449,8 @@ sub dockerignore_excludes {
             my ($name, $body) = @{$svc};
             $body = '' unless (defined($body));
             like($body, qr{^      - \.:/PWE(?: |$)}m, "compose: sluzba $name mountuje koren repozitare do /PWE (engine i weby z pracovni kopie - image je neobsahuji)");
-            like($body, qr{^    working_dir: /PWE/webapps/\$\{PWE_WEBAPP:-example-db\.web\}$}m, "compose: sluzba $name - pracovni adresar = web z PWE_WEBAPP");
-            like($body, qr{^      PWE_CONF_pwe_home: /PWE/webapps/\$\{PWE_WEBAPP:-example-db\.web\}$}m, "compose: sluzba $name - PWE_CONF_pwe_home urcuje compose");
+            like($body, qr{^    working_dir: /PWE/webapps/\$\{PWE_WEBAPP:\?[^\n]+\}$}m, "compose: sluzba $name - pracovni adresar = web z PWE_WEBAPP");
+            like($body, qr{^      PWE_CONF_pwe_home: /PWE/webapps/\$\{PWE_WEBAPP:\?[^\n]+\}$}m, "compose: sluzba $name - PWE_CONF_pwe_home urcuje compose");
         }
         like($fcgi || '', qr{^    command: \["perl", "/PWE/PWE/pwe\.fcgi"\]$}m, 'compose: sluzba fcgi spousti engine z mountu /PWE/PWE');
     }
@@ -445,6 +461,8 @@ sub dockerignore_excludes {
 # ---------------------------------------------------------------------------------------------
 my $app = "$base/tool.web";
 my ($rc, $out) = run_tool("$TOOLS/new-webapp.pl", 'tool.web', '--dir', $app, '--title', 'Tool Test', '--lang', 'CZE,EN', '--examples');
+ok($rc != 0 && $out =~ /Unknown option: examples/ && !-e $app, 'new-webapp.pl --examples: volba neexistuje (generator zaklada jen cisty web) -> chyba, nic nevznikne') or diag($out);
+($rc, $out) = run_tool("$TOOLS/new-webapp.pl", 'tool.web', '--dir', $app, '--title', 'Tool Test', '--lang', 'CZE,EN');
 is($rc, 0, 'new-webapp.pl (bez DB) skoncil 0') or diag($out);
 like($out, qr/Vytvoren webapp/, 'vypis shrnuti');
 
@@ -471,9 +489,12 @@ is($conf->{'http'}->{'title'}, 'Tool Test', 'http.title z --title');
 is($conf->{'pwe'}->{'save_opt_to'}, 'file', 'bez DB save_opt_to = file');
 is($conf->{'http'}->{'cookie_name'}, 'PWE-TOOL-WEB', 'cookie_name odvozen z nazvu');
 like($conf->{'pwe'}->{'require_core'}, qr/^>=\d+\.\d+$/, 'require_core podle PWE/VERSION');
-is_deeply($conf->{'pwe'}->{'core_pages'}, ['css', 'errorPage', 'systemPage', 'ajaxExamples', 'formExamples', 'responsive'], '--examples: ukazkove stranky v core_pages (bez NewBootstrap523 bez DB)');
-is_deeply($conf->{'pwe'}->{'core_sites'}, ['Responsive'], 'core_sites');
-is_deeply($conf->{'pwe'}->{'core_services'}, [], 'bez DB zadne sluzby z enginu');
+is_deeply($conf->{'pwe'}->{'core_pages'}, ['css', 'errorPage', 'systemPage'], 'core_pages: jen stranky, bez kterych web nebezi (ukazkove stranky enginu zapina az web)');
+is_deeply($conf->{'pwe'}->{'core_sites'}, [], 'core_sites: zadny vzhled z enginu');
+is($conf->{'pwe'}->{'cgi_disableupload'}, 1, 'nahravani souboru je vypnute');
+ok(!(grep { m{/doc|/docs\z|DocSource} } glob("$app/Pages/* $app/Services/*")), 'web nema stranky dokumentace') or diag(join(' ', glob("$app/Pages/* $app/Services/*")));
+unlike(slurp("$app/Sites/Default/layout_body.html") . slurp("$app/Sites/Default/rb.tmpl"), qr/formExamples|menu_docs|page=docs/, 'menu bez ukazkovych stranek a bez dokumentace');
+is_deeply($conf->{'pwe'}->{'core_services'}, ['Throttle'], 'bez DB ze sluzeb enginu jen pocitadlo pokusu');
 is_deeply($conf->{'pwe'}->{'core_entities'}, [], 'bez DB zadne entity z enginu');
 
 foreach my $rb ("$app/Pages/default/rb.tmpl", "$app/Pages/default/rb_EN.tmpl", "$app/Sites/Default/rb_EN.tmpl", "$app/Services/UserAccount/rb.tmpl") {
@@ -502,9 +523,21 @@ like($r->{'body'}, qr/<h1[^>]*>Tool Test<\/h1>/, 'obsah main.html s rb');
 like($r->{'body'}, qr/Domů/, 'ceske menu (vychozi jazyk CZE)');
 like($r->{'body'}, qr/assets\/javascript\/pwe\.js/, 'layout nacita pwe.js');
 like($r->{'body'}, qr/static\/css\/site\.css/, 'layout nacita static/css/site.css');
-like($r->{'body'}, qr/page=formExamples/, '--examples: polozka menu');
+unlike($r->{'body'}, qr/page=formExamples/, 'menu noveho webu neodkazuje na ukazkove stranky enginu');
 my ($res_f) = run_cgi($app, query => 'page=formExamples&func=default');
-is(parse_response($res_f)->{'status'}, 200, 'formExamples z PWE/Pages odpovida (pwe.core_pages)');
+is(parse_response($res_f)->{'status'}, 404, 'formExamples z PWE/Pages bez zapnuti v pwe.core_pages neodpovida');
+# ukazkove stranky a vzhled z enginu zapina web: nazvy v pwe.core_pages a pwe.core_sites
+{
+    my $text = slurp("$app/conf/web.conf");
+    ok($text =~ s/^(\s+core_pages\s+=> \["css", "errorPage", "systemPage")\]/$1, "ajaxExamples", "formExamples", "responsive"]/m, 'web.conf: core_pages k doplneni');
+    ok($text =~ s/^(\s+core_sites\s+=> \[)\]/$1"Responsive"]/m, 'web.conf: core_sites k doplneni');
+    open(my $fh, '>', "$app/conf/web.conf") or die $!;
+    print $fh $text;
+    close($fh);
+    $conf = do("$app/conf/web.conf");
+}
+($res_f) = run_cgi($app, query => 'page=formExamples&func=default');
+is(parse_response($res_f)->{'status'}, 200, 'formExamples z PWE/Pages odpovida po zapnuti v pwe.core_pages');
 like($r->{'body'}, qr/assets\/css\/bootstrap-5\.3\.8\/bootstrap\.min\.css/, 'layout nacita Bootstrap 5.3.8');
 like($r->{'body'}, qr/assets\/javascript\/jquery-4\.0\.0\/jquery-4\.0\.0\.min\.js/, 'layout nacita jQuery 4.0.0');
 like($r->{'body'}, qr/data-bs-toggle="collapse"/, 'navbar s Bootstrap 5 atributy');
@@ -557,7 +590,9 @@ my $src = slurp("$app/Pages/kontakt/kontakt.pm");
 like($src, qr/^package Pages::kontakt::kontakt;/m, 'package podle konvence');
 like($src, qr/^sub Site_Default/m, 'injektor Site_Default');
 like($src, qr/^sub Service_UserAccount/m, 'injektor Service_UserAccount');
-like($src, qr/\$USERACCOUNT = \$input/, 'promenna sluzby $USERACCOUNT');
+like($src, qr/^sub Service_UserAccount \{\n    my \(\$self, \$input\) = \@_;\n    \$USER = \$input;\n\}/m, 'sluzba uctu UserAccount nahrazuje ve strance $USER');
+unlike($src, qr/USERACCOUNT|Libs::User;/, '... bez promenne $USERACCOUNT a v KOMODO ma $USER tridu sluzby');
+like($src, qr/^    \$USER     = new Services::UserAccount::UserAccount;$/m, '... KOMODO: $USER = new Services::UserAccount::UserAccount');
 like($src, qr/^sub KOMODO/m, 'blok KOMODO');
 like(slurp("$app/Pages/kontakt/rb.tmpl"), qr/\n\n\z/, 'rb stranky konci prazdnym radkem');
 my $o = `$^X -I'$app' -I'$ROOT' -c '$app/Pages/kontakt/kontakt.pm' 2>&1`;
@@ -576,6 +611,7 @@ is($rc, 0, 'new-module.pl service') or diag($out);
 $o = `$^X -I'$app' -I'$ROOT' -c '$app/Services/Counter/Counter.pm' 2>&1`;
 like($o, qr/syntax OK/, 'perl -c sluzby') or diag($o);
 like(slurp("$app/Services/Counter/Counter.pm"), qr/^package Services::Counter::Counter;/m, 'package sluzby');
+like(slurp("$app/Services/Counter/Counter.pm"), qr/^    \$USERACCOUNT = \$input;$/m, 've sluzbe ma sluzba uctu vlastni promennou ($USER zustava Libs::User)');
 
 # smtp-test.pl --dry-run: vypise vysledne SMTP nastaveni (bez site), prepis z --env-file (sekce s podtrzitkem)
 my $envf = "$base/smtp.env";
@@ -607,6 +643,43 @@ unlink($envf);
 is($rc, 0, 'new-module.pl page --site Responsive (z core_sites)') or diag($out);
 unlike($out, qr/VAROVANI: vzhled/, 'vzhled z pwe.core_sites neni hlasen jako chybejici');
 like(slurp("$app/Pages/nahled/nahled.pm"), qr/^sub Site_Responsive/m, 'injektor Site_Responsive vygenerovan');
+# stranka bez vzhledu (API, uloha cronu)
+($rc, $out) = run_tool("$TOOLS/new-module.pl", 'page', $app, 'rozhrani', '--site', 'none', '--services', 'UserAccount');
+is($rc, 0, 'new-module.pl page --site none') or diag($out);
+unlike($out, qr/VAROVANI/, '... bez varovani o vzhledu');
+like($out, qr/stranka nema vzhled/, '... dalsi kroky popisuji stranku bez vzhledu');
+{
+    my $pm = slurp("$app/Pages/rozhrani/rozhrani.pm");
+    unlike($pm, qr/Site_|Sites::|printHtmlLayout|main\.html|msg\.html/, 'stranka bez vzhledu: zadny injektor Site_* ani sablony');
+    like($pm, qr/^    \$WEB      = new Libs::Web;$/m, '... KOMODO: $WEB je Libs::Web');
+    like($pm, qr/^    \$USER = \$input;$/m, '... sluzba uctu nahrazuje $USER');
+    like($pm, qr/^sub error \{\n    my \(\$self, \$error\) = \@_;\n    return 400;\n\}/m, '... chyba validace = 400');
+    ok(!-e "$app/Pages/rozhrani/main.html" && !-e "$app/Pages/rozhrani/msg.html", '... bez main.html a msg.html');
+    ok(-f "$app/Pages/rozhrani/rb.tmpl" && -f "$app/Pages/rozhrani/rb_EN.tmpl", '... soubory textu ma');
+    unlike(slurp("$app/Pages/rozhrani/rb.tmpl"), qr/rozhrani_title/, '... bez textu titulku');
+    like(slurp("$app/Pages/rozhrani/rb.tmpl"), qr/\n\n\z/, '... rb konci prazdnym radkem');
+    my $c = `$^X -I'$app' -I'$ROOT' -c '$app/Pages/rozhrani/rozhrani.pm' 2>&1`;
+    like($c, qr/syntax OK/, '... perl -c') or diag($c);
+    if (eval { require Pod::Checker; 1 }) {
+        my $checker = Pod::Checker->new(-quiet => 1);
+        open(my $null, '>', '/dev/null') or die $!;
+        $checker->parse_from_file("$app/Pages/rozhrani/rozhrani.pm", $null);
+        close($null);
+        is($checker->num_errors(), 0, '... POD bez chyb');
+    }
+    my ($ro, $re) = run_cgi($app, query => 'page=rozhrani&func=default');
+    my $rr = parse_response($ro);
+    is($rr->{'status'}, 200, '... odpovida 200') or diag($re);
+    is($rr->{'body'}, "OK\n", '... prostym textem');
+    like($rr->{'headers'}->{'content-type'}, qr{\Atext/plain}, '... typu text/plain');
+    unlike($re, qr/\[E\]/, '... bez chyby v logu') or diag($re);
+}
+($rc, $out) = run_tool("$TOOLS/new-module.pl", 'page', $app, 'rozhrani2', '--site', '');
+is($rc, 0, 'new-module.pl page --site "" (totez co none)') or diag($out);
+ok(!-e "$app/Pages/rozhrani2/main.html", '... take bez sablon');
+unlike(slurp("$app/Pages/rozhrani2/rozhrani2.pm"), qr/Site_/, '... a bez injektoru vzhledu');
+File::Path::remove_tree("$app/Pages/rozhrani2");
+
 ($rc, $out) = run_tool("$TOOLS/new-module.pl", 'page', $app, 'nahled2', '--site', 'Neexistuje', '--services', 'Session');
 like($out, qr/VAROVANI: vzhled Neexistuje/, 'neznamy vzhled je hlasen');
 like($out, qr/VAROVANI: sluzba Session/, 'sluzba enginu bez povoleni v core_services je hlasena');
@@ -813,6 +886,37 @@ MID
         like($out_d, qr/^OK   Dockerfile: FROM a kopie enginu podle sablony generatoru$/m, "check-webapp.pl: $what -> OK");
     }
 
+    # image webu jako root: Dockerfile bez instrukce USER (starsi sablona) nebo s uzivatelem root. Varovani neni
+    # "WARN Dockerfile ..." - pocita se zvlast.
+    my $root_warns = sub { my ($o) = @_; return scalar(() = $o =~ /^WARN image webu bezi jako root: /mg); };
+    ($rc_d, $out_d) = $check_df->($df_new);
+    is("$rc_d|" . $root_warns->($out_d), '0|0', 'check-webapp.pl: Dockerfile z generatoru (USER 10001:10001) -> zadne varovani o rootovi') or diag($out_d);
+    (my $df_nouser = $df_new) =~ s/^USER [^\n]*\n//m or die 'USER';
+    ($rc_d, $out_d) = $check_df->($df_nouser);
+    like($out_d, qr/^WARN image webu bezi jako root: Dockerfile nema instrukci USER - proces enginu pak smi prepsat kod enginu i webu\. [^\n]*\(ramdisk, sessions, uploadfile, log\) uid 10001 a konci instrukci USER 10001:10001; prevezmi novy Dockerfile: $regen/m,
+        'check-webapp.pl: Dockerfile bez instrukce USER -> WARN s duvodem a radou') or diag($out_d);
+    is("$rc_d|" . $root_warns->($out_d) . '|' . $warns->($out_d), '0|1|0', 'check-webapp.pl: Dockerfile bez instrukce USER -> prave jedno varovani, zadna chyba');
+    foreach my $u ('root', '0', '0:0', 'root:root', '0:10001') {
+        (my $df = $df_new) =~ s/^USER [^\n]*$/USER $u/m or die 'USER';
+        ($rc_d, $out_d) = $check_df->($df);
+        like($out_d, qr/^WARN image webu bezi jako root: Dockerfile konci instrukci USER \Q$u\E - /m, "check-webapp.pl: USER $u -> WARN image webu bezi jako root") or diag($out_d);
+        is("$rc_d|" . $root_warns->($out_d), '0|1', "check-webapp.pl: USER $u -> prave jedno varovani, zadna chyba");
+    }
+    # rozhoduje posledni instrukce USER; jiny neprivilegovany uzivatel (cislo i jmeno) varovani nevyvola
+    foreach my $c (
+        ['docasne root kvuli instalaci balicku, pak zpet 10001', sub { $_[0] =~ s/^(USER 10001:10001)$/USER root\nRUN apt-get update\n$1/m }, 0],
+        ['USER 10001 a za nim USER root',                        sub { $_[0] =~ s/^(USER 10001:10001)$/$1\nUSER root/m }, 1],
+        ['jine neprivilegovane uid',                             sub { $_[0] =~ s/^USER 10001:10001$/USER 2000:2000/m }, 0],
+        ['uzivatel jmenem',                                      sub { $_[0] =~ s/^USER 10001:10001$/USER www-data/m }, 0],
+        ['instrukce malymi pismeny',                             sub { $_[0] =~ s/^USER 10001:10001$/user 0/m }, 1],
+    ) {
+        my ($what, $edit, $want) = @{$c};
+        my $df = $df_new;
+        $edit->($df) or die "uprava Dockerfile ($what) se neprovedla";
+        ($rc_d, $out_d) = $check_df->($df);
+        is("$rc_d|" . $root_warns->($out_d), "0|$want", "check-webapp.pl: $what -> " . ($want ? 'WARN image webu bezi jako root' : 'zadne varovani o rootovi')) or diag($out_d);
+    }
+
     # web bez Dockerfile: zadne varovani (image webu se nestavi)
     unlink("$app/Dockerfile") or die $!;
     ($rc_d, $out_d) = run_tool("$TOOLS/check-webapp.pl", $app, '--static');
@@ -835,13 +939,45 @@ like($out, qr/^FAIL Pages\/broken\/broken\.pm ma package Pages::Broken::broken, 
 like($out, qr/^FAIL Pages\/broken injektuje Service_Nope/m, 'detekce neexistujici sluzby');
 {
     my $wc = slurp("$app/conf/web.conf");
-    $wc =~ s/core_services     => \[\]/core_services     => ["Neexistuje"]/ or die "conf";
+    $wc =~ s/core_services     => \[[^\]]*\]/core_services     => ["Neexistuje"]/ or die "conf";
     open(my $cf, '>', "$app/conf/web.conf") or die $!; print $cf $wc; close($cf);
     my ($rc2, $out2) = run_tool("$TOOLS/check-webapp.pl", $app, '--static');
     is($rc2, 1, 'neexistujici modul v pwe.core_services -> chyba');
     like($out2, qr/^FAIL pwe\.core_services uvadi 'Neexistuje'/m, 'hlaseni modulu, ktery engine nema');
-    $wc =~ s/core_services     => \["Neexistuje"\]/core_services     => []/;
+    $wc =~ s/core_services     => \["Neexistuje"\]/core_services     => ["Throttle"]/;
     open($cf, '>', "$app/conf/web.conf") or die $!; print $cf $wc; close($cf);
+}
+# pocitadlo pokusu: atribut throttle potrebuje sluzbu Throttle, uloziste db potrebuje databazi
+{
+    my $orig = slurp("$app/conf/web.conf");
+    my $put  = sub { open(my $cf, '>', "$app/conf/web.conf") or die $!; print $cf $_[0]; close($cf); };
+    make_path("$app/Pages/limited");
+    open(my $pf, '>', "$app/Pages/limited/limited.pm") or die $!;
+    print $pf "package Pages::limited::limited;\nuse strict;\nsub new { my (\$class,\$self) = \@_; \$self->{'func'}->{'default'} = []; \$self->{'throttle'}->{'default'} = { limit => 5, window => 60 }; bless \$self, \$class; return \$self; }\nsub KOMODO { return; }\nsub default { return; }\n1;\n";
+    close($pf);
+    my ($rc3, $out3) = run_tool("$TOOLS/check-webapp.pl", $app, '--static', '-v');
+    unlike($out3, qr/atribut throttle|throttle\.storage/, 'atribut throttle se sluzbou Throttle v pwe.core_services: bez hlaseni');
+    like($out3, qr/^OK   pocitadlo pokusu \(sluzba Throttle\): soubory - ve vice kontejnerech ma kazdy vlastni pocitadlo$/m, 'vypis -v uvadi uloziste pocitadla');
+
+    (my $wc = $orig) =~ s/core_services     => \[[^\]]*\]/core_services     => []/ or die "conf";
+    $put->($wc);
+    ($rc3, $out3) = run_tool("$TOOLS/check-webapp.pl", $app, '--static');
+    is($rc3, 1, 'atribut throttle bez sluzby Throttle -> chyba');
+    like($out3, qr/^FAIL Pages\/limited ma atribut throttle, ale sluzba Throttle neni ve webu ani v pwe\.core_services - akce s limitem skonci kodem 500$/m, 'hlaseni stranky s atributem throttle bez sluzby');
+
+    ($wc = $orig) =~ s/(\n    throttle => \{\n(?:(?!\n    \}).)*?storage\s+=> )"file"/$1"db"/s or die "conf";
+    $put->($wc);
+    ($rc3, $out3) = run_tool("$TOOLS/check-webapp.pl", $app, '--static');
+    is($rc3, 1, 'throttle.storage = db ve webu bez databaze -> chyba');
+    like($out3, qr/^FAIL throttle\.storage = db, ale web nema databazi/m, 'hlaseni uloziste db bez databaze');
+
+    ($wc = $orig) =~ s/(\n    throttle => \{\n(?:(?!\n    \}).)*?storage\s+=> )"file"/$1"redis"/s or die "conf";
+    $put->($wc);
+    ($rc3, $out3) = run_tool("$TOOLS/check-webapp.pl", $app, '--static');
+    like($out3, qr/^FAIL throttle\.storage = 'redis' engine nezna \(file, db\)$/m, 'hlaseni neznameho uloziste');
+
+    $put->($orig);
+    remove_tree("$app/Pages/limited");
 }
 like($out, qr/^WARN Pages\/broken\/broken\.pm nema blok 'sub KOMODO'/m, 'varovani na chybejici KOMODO');
 remove_tree("$app/Pages/broken");
@@ -850,18 +986,19 @@ remove_tree("$app/Pages/broken");
 # new-webapp.pl s databazi (jen struktura a kompilace - bez DB serveru)
 # ---------------------------------------------------------------------------------------------
 my $dbapp = "$base/tooldb.web";
-($rc, $out) = run_tool("$TOOLS/new-webapp.pl", 'tooldb.web', '--dir', $dbapp, '--db', 'postgres', '--examples');
+($rc, $out) = run_tool("$TOOLS/new-webapp.pl", 'tooldb.web', '--dir', $dbapp, '--db', 'postgres');
 is($rc, 0, 'new-webapp.pl --db postgres') or diag($out);
 ok(-l "$dbapp/conf/database.conf" && readlink("$dbapp/conf/database.conf") eq 'postgres.conf', 'database.conf -> postgres.conf');
 ok(-f "$dbapp/conf/$_", "conf/$_") foreach (qw(mariadb.conf mysql.conf postgres.conf mariadb.dbversion mysql.dbversion postgres.dbversion));
 ok(!-e "$dbapp/Services/Session" && !-e "$dbapp/Entities/Entity.pm", 'zadne symlinky na sluzby/entity enginu');
 my $dbconf = do("$dbapp/conf/web.conf");
 is($dbconf->{'pwe'}->{'save_opt_to'}, 'db', 's DB save_opt_to = db');
-is_deeply($dbconf->{'pwe'}->{'core_services'}, ['DBTable', 'Session'], 's DB: sluzby DBTable a Session z enginu (UserAccount vlastni)');
+is_deeply($dbconf->{'pwe'}->{'core_services'}, ['DBTable', 'Session', 'Throttle'], 's DB: sluzby DBTable, Session a Throttle z enginu (UserAccount vlastni)');
+is($dbconf->{'throttle'}->{'storage'}, 'db', 's DB: pocitadlo pokusu v tabulce throttle');
 is_deeply($dbconf->{'pwe'}->{'core_entities'}, ['Session'], 's DB: entity z enginu (sluzba DBTable entitu nema - nic si neuklada)');
 ok(!(grep { $_ eq 'NewBootstrap523' } @{$dbconf->{'pwe'}->{'core_pages'}}), 'NewBootstrap523 uz neexistuje (odstranen)');
-ok((grep { $_ eq 'responsive' } @{$dbconf->{'pwe'}->{'core_pages'}}), '--examples s DB: responsive v core_pages');
-is_deeply($dbconf->{'pwe'}->{'core_sites'}, ['Responsive'], '--examples s DB: core_sites');
+is_deeply($dbconf->{'pwe'}->{'core_pages'}, ['css', 'errorPage', 'systemPage'], 's DB: core_pages');
+is_deeply($dbconf->{'pwe'}->{'core_sites'}, [], 's DB: core_sites');
 my $pg = do("$dbapp/conf/postgres.conf");
 is($pg->{'db1'}->{'dbdriver'}, 'postgres', 'postgres.conf driver');
 is($pg->{'db1'}->{'port'}, 5432, 'postgres.conf port');
@@ -878,7 +1015,9 @@ foreach my $drv (qw(mariadb mysql postgres)) {
 my $ver = do("$dbapp/conf/mariadb.dbversion");
 is(ref($ver), 'HASH', 'dbversion je hash');
 like($ver->{1}, qr/CREATE TABLE `session`/, 'dbversion 1 = session');
-is_deeply([sort { $a <=> $b } keys %{$ver}], [1 .. 4], 'dbversion: krok 1 = session, kroky 2-4 = stranky dokumentace (--examples); tabulka dbtable se nezaklada');
+is_deeply([sort { $a <=> $b } keys %{$ver}], [1, 2], 'dbversion: krok 1 = session, 2 = throttle; tabulka dbtable se nezaklada');
+is_deeply([sort { $a <=> $b } keys %{do("$dbapp/conf/postgres.dbversion")}], [1 .. 3], 'dbversion PostgreSQL: krok 1 = session, 2-3 = throttle');
+like($ver->{2}, qr/CREATE TABLE `throttle`/, 'dbversion 2 = throttle (pocitadlo pokusu)');
 unlike(join('', map { slurp("$dbapp/conf/$_.dbversion") } qw(mariadb mysql postgres)), qr/CREATE TABLE `?dbtable/, 'regrese: novy web zakladal tabulku dbtable (radek na kazdou session a tabulku)');
 like(slurp("$dbapp/Sites/Default/Default.pm"), qr/^sub Service_Session/m, 'Site s DB ma injektor Session (messenger v DB)');
 like(slurp("$dbapp/Services/UserAccount/UserAccount.pm"), qr/\$SESSION->newSession\(\)/, 'UserAccount s DB pouziva Session');
@@ -911,6 +1050,18 @@ foreach my $pm (qw(Pages/default/default.pm Sites/Default/Default.pm Services/Us
 }
 ($rc, $out) = run_tool("$TOOLS/check-webapp.pl", $dbapp, '--static');
 is($rc, 0, 'check-webapp.pl --static na DB variante bez chyb') or diag($out);
+unlike($out, qr/throttle/, 'check-webapp.pl: web s databazi z generatoru ma tabulku throttle v krocich migrace');
+{
+    my $file = "$dbapp/conf/mariadb.dbversion";
+    my $orig = slurp($file);
+    (my $cut = $orig) =~ s/CREATE TABLE `throttle`/CREATE TABLE `jina`/ or die 'dbversion';
+    open(my $vf, '>', $file) or die $!; print $vf $cut; close($vf);
+    my ($rc_t, $out_t) = run_tool("$TOOLS/check-webapp.pl", $dbapp, '--static');
+    is($rc_t, 0, 'krok migrace bez tabulky throttle je varovani, ne chyba') or diag($out_t);
+    like($out_t, qr/^WARN conf\/mariadb\.dbversion nezaklada tabulku throttle, ale throttle\.storage = db - pridej krok migrace/m, 'check-webapp.pl: uloziste db bez tabulky throttle v krocich migrace');
+    unlike($out_t, qr/WARN conf\/(?:mysql|postgres)\.dbversion nezaklada/, '... jen u souboru, kde tabulka chybi');
+    open($vf, '>', $file) or die $!; print $vf $orig; close($vf);
+}
 like($out, qr/^OK   Dockerfile: FROM a kopie enginu podle sablony generatoru$/m, 'check-webapp.pl: Dockerfile DB varianty z generatoru -> OK (FROM pwe-${PWE_PROFILE})');
 {
     # rada k novemu vygenerovani jmenuje i profil webu (--db), aby vznikl Dockerfile se stejnym PWE_PROFILE
@@ -1154,68 +1305,36 @@ SKIP: {
     like($err, qr/\A${warn}PWE_PROFILE=mariadb, ale conf\/mariadb\.conf neexistuje[^\n]*conf\/database\.conf neexistuje[^\n]*\n\z/, 'entrypoint webu bez DB s databazovym profilem: jednoradkove varovani');
     ok(!-e "$app/conf/database.conf" && !-l "$app/conf/database.conf", 'entrypoint webu bez DB: conf/database.conf nevznika');
 
-    # --- vzorovy web zapeceny v image (pwe-example-*) spusteny jako server (FCGI_SOCKET_PATH): varovani, ze
-    #     neni urcen pro verejny provoz (stranky s priklady jsou dostupne komukoli). Rozpoznani bez
-    #     znacky v image: adresar webu example.web / example-db.web A engine zapeceny v image - v koreni enginu
-    #     (PWE_CONF_pwe_core) je pwe.fcgi a neni docker/entrypoint.sh (pracovni kopie repozitare ho ma vzdy,
-    #     Dockerfile webu adresar PWE/docker nekopiruje). Vyvojovy stack (mount repozitare), vlastni web,
-    #     jeden request v rezimu CGI a jine prikazy (bez FCGI_SOCKET_PATH) varovani nevypisuji.
-    my $img_root = File::Temp::tempdir('pwe-sample-XXXXXX', TMPDIR => 1, CLEANUP => 1);
+    # --- web zapeceny v image spusteny jako server (FCGI_SOCKET_PATH): vstupni skript nevaruje podle jmena webu
+    #     ani podle toho, kde lezi engine - jedine varovani je o profilu, ktery neodpovida conf/ webu
+    my $img_root = File::Temp::tempdir('pwe-image-XXXXXX', TMPDIR => 1, CLEANUP => 1);
     chmod(0755, $img_root);
-    my $core_img  = "$img_root/image/PWE";              # engine zapeceny v image: pwe.fcgi, zadny adresar docker
-    my $core_repo = "$img_root/repo/PWE";               # pracovni kopie repozitare: pwe.fcgi i docker/entrypoint.sh
-    my $core_none = "$img_root/prazdny/PWE";            # koren enginu bez enginu (zavislostni image bez mountu)
-    make_path($core_img, "$core_repo/docker", $core_none);
-    foreach my $f ("$core_img/pwe.fcgi", "$core_repo/pwe.fcgi", "$core_repo/docker/entrypoint.sh") { open(my $fh, '>', $f) or die $!; print $fh "#\n"; close($fh); }
-    my %sample;                                         # vzorove weby (kopie vygenerovanych webu pod jmeny vzorovych)
-    foreach my $c (['example.web', $app], ['example-db.web', $dbapp], ['muj.web', $app], ['example.webx', $app]) {
+    my $core_img = "$img_root/image/PWE";               # engine zapeceny v image: pwe.fcgi, zadny adresar docker
+    make_path($core_img);
+    { open(my $fh, '>', "$core_img/pwe.fcgi") or die $!; print $fh "#\n"; close($fh); }
+    my %baked;
+    foreach my $c (['muj.web', $app], ['example.web', $app], ['example-db.web', $dbapp]) {
         my ($web, $from) = @{$c};
-        $sample{$web} = "$img_root/webapps/$web";
-        make_path("$sample{$web}/conf");
-        open(my $fh, '>', "$sample{$web}/conf/web.conf") or die $!; print $fh slurp("$from/conf/web.conf"); close($fh);
+        $baked{$web} = "$img_root/webapps/$web";
+        make_path("$baked{$web}/conf");
+        open(my $fh, '>', "$baked{$web}/conf/web.conf") or die $!; print $fh slurp("$from/conf/web.conf"); close($fh);
     }
-    my $sample_warn = sub { my ($web) = @_; return qr/${warn}bezi vzorovy web \Q$web\E zapeceny v image \(ukazka: [^\n()]*dostupne komukoli\) - neni urcen pro verejny provoz[^\n]*\n/; };
     my %server = (PWE_PROFILE => 'static', FCGI_SOCKET_PATH => ':7779', PWE_CONF_pwe_core => $core_img);
-    my $w_static = $sample_warn->('example.web');
-    ($rc, $out, $err) = $entry->({cwd => $sample{'example.web'}, env => {%server}}, 'sh', '-c', 'echo bezi; exit 9');
-    is("$rc|$out", "9|bezi\n", 'entrypoint: vzorovy web z image jako server -> prikaz se spusti a start se neprerusi');
-    like($err, qr/\A$w_static\z/, 'entrypoint: vzorovy web example.web zapeceny v image jako server (FCGI_SOCKET_PATH) -> jednoradkove varovani, ze neni urcen pro verejny provoz');
-    ($rc, $out, $err) = $entry->({cwd => $sample{'example-db.web'}, env => {%server, PWE_PROFILE => undef}}, 'true');
-    like($err, qr/\A@{[$sample_warn->('example-db.web')]}\z/, 'entrypoint: vzorovy web example-db.web -> stejne varovani (na PWE_PROFILE nezavisi)');
-    ($rc, $out, $err) = $entry->({cwd => $sample{'example.web'}, env => {%server, FCGI_SOCKET_PATH => '/run/pwe/fcgi.sock'}}, 'true');
-    like($err, qr/\A$w_static\z/, 'entrypoint: vzorovy web jako server na unix socketu -> stejne varovani');
-    ($rc, $out, $err) = $entry->({cwd => $sample{'example.web'}, env => {%server, PWE_CONF_pwe_core => "$core_img/"}}, 'true');
-    like($err, qr/\A$w_static\z/, 'entrypoint: PWE_CONF_pwe_core s koncovym lomitkem -> stejne varovani');
-    # kdy se nevaruje
-    ($rc, $out, $err) = $entry->({cwd => $sample{'example.web'}, env => {%server, FCGI_SOCKET_PATH => undef}}, 'echo', 'bezi');
-    is($out . $err, "bezi\n", 'entrypoint: vzorovy web bez FCGI_SOCKET_PATH (jeden request v rezimu CGI, jiny prikaz) -> bez varovani');
-    ($rc, $out, $err) = $entry->({cwd => $sample{'example.web'}, env => {%server, FCGI_SOCKET_PATH => ''}}, 'echo', 'bezi');
-    is($out . $err, "bezi\n", 'entrypoint: prazdna FCGI_SOCKET_PATH = nenastavena (bez varovani)');
-    ($rc, $out, $err) = $entry->({cwd => $sample{'example.web'}, env => {%server, PWE_CONF_pwe_core => $core_repo}}, 'echo', 'bezi');
-    is($out . $err, "bezi\n", 'entrypoint: vzorovy web nad pracovni kopii repozitare (v koreni enginu je docker/entrypoint.sh - vyvojovy stack) -> bez varovani');
-    ($rc, $out, $err) = $entry->({cwd => $sample{'example-db.web'}, env => {%server, PWE_PROFILE => undef, PWE_CONF_pwe_core => "$core_repo/"}}, 'echo', 'bezi');
-    is($out . $err, "bezi\n", 'entrypoint: example-db.web nad pracovni kopii repozitare (vychozi web vyvojoveho stacku) -> bez varovani');
-    ($rc, $out, $err) = $entry->({cwd => $sample{'example.web'}, env => {%server, PWE_CONF_pwe_core => $core_none}}, 'echo', 'bezi');
-    is($out . $err, "bezi\n", 'entrypoint: koren enginu bez pwe.fcgi (engine v image neni) -> bez varovani');
-    foreach my $own (qw(muj.web example.webx)) {
-        ($rc, $out, $err) = $entry->({cwd => $sample{$own}, env => {%server}}, 'echo', 'bezi');
-        is($out . $err, "bezi\n", "entrypoint: vlastni web $own zapeceny v image jako server -> bez varovani (varuje se jen u example.web a example-db.web)");
+    ($rc, $out, $err) = $entry->({cwd => $baked{'muj.web'}, env => {%server}}, 'sh', '-c', 'echo bezi; exit 9');
+    is("$rc|$out|$err", "9|bezi\n|", 'entrypoint: web zapeceny v image jako server -> prikaz se spusti s jeho navratovym kodem, bez varovani');
+    foreach my $web ('example.web', 'example-db.web') {
+        ($rc, $out, $err) = $entry->({cwd => $baked{$web}, env => {%server, PWE_PROFILE => undef}}, 'echo', 'bezi');
+        is($out . $err, "bezi\n", "entrypoint: jmeno adresare webu ($web) nic neznamena - zadne varovani o vzorovem webu");
     }
+    ($rc, $out, $err) = $entry->({cwd => $baked{'muj.web'}, env => {%server, FCGI_SOCKET_PATH => '/run/pwe/fcgi.sock'}}, 'echo', 'bezi');
+    is($out . $err, "bezi\n", 'entrypoint: server na unix socketu -> bez varovani');
     ($rc, $out, $err) = $entry->({cwd => $app, env => {%server}}, 'echo', 'bezi');
     is($out . $err, "bezi\n", 'entrypoint: vygenerovany web tool.web jako server -> bez varovani');
-    # varovani o profilu a o vzorovem webu se nevylucuji: kazde na svem radku, start se neprerusi
-    ($rc, $out, $err) = $entry->({cwd => $sample{'example.web'}, env => {%server, PWE_PROFILE => 'mariadb'}}, 'sh', '-c', 'exit 4');
-    is($rc, 4, 'entrypoint: vzorovy web s neodpovidajicim profilem start neprerusi');
-    is(scalar(() = $err =~ /^\[entrypoint\] VAROVANI: /mg), 2, 'entrypoint: varovani o profilu a o vzorovem webu - kazde na svem radku');
-    like($err, qr/\A${warn}PWE_PROFILE=mariadb, ale conf\/mariadb\.conf neexistuje[^\n]*\n$w_static\z/, 'entrypoint: nejdriv varovani o profilu, pak o vzorovem webu');
-    # bez PWE_CONF_pwe_core plati vychozi koren enginu /PWE/PWE: v testovacim kontejneru je to mount repozitare
-    # (pracovni kopie s docker/entrypoint.sh) -> bez varovani
-  SKIP: {
-        skip 'vychozi koren enginu /PWE/PWE neni pracovni kopie repozitare', 1 unless (-f '/PWE/PWE/pwe.fcgi' and -f '/PWE/PWE/docker/entrypoint.sh');
-        ($rc, $out, $err) = $entry->({cwd => $sample{'example.web'}, env => {%server, PWE_CONF_pwe_core => undef}}, 'echo', 'bezi');
-        is($out . $err, "bezi\n", 'entrypoint: bez PWE_CONF_pwe_core se koren enginu hleda v /PWE/PWE (mount repozitare = pracovni kopie -> bez varovani)');
-    }
-    ok(!-e "$sample{'example.web'}/.pwe-sample-web" && !-e "$app/.pwe-sample-web", 'entrypoint: zadnou znacku vzoroveho webu nezaklada');
+    ($rc, $out, $err) = $entry->({cwd => $baked{'muj.web'}, env => {%server, PWE_PROFILE => 'mariadb'}}, 'sh', '-c', 'exit 4');
+    is($rc, 4, 'entrypoint: web s neodpovidajicim profilem start neprerusi');
+    like($err, qr/\A${warn}PWE_PROFILE=mariadb, ale conf\/mariadb\.conf neexistuje[^\n]*\n\z/, 'entrypoint: jedine varovani je o profilu (jeden radek)');
+    unlike(slurp($ENTRYPOINT_SRC), qr/example(?:-db)?\.web|vzorov|pwe-sample-web|pwe-example/, 'entrypoint.sh: zadna zminka o vzorovem webu');
+    ok(!-e "$baked{'muj.web'}/.pwe-sample-web" && !-e "$app/.pwe-sample-web", 'entrypoint: zadnou znacku ve webu nezaklada');
 
     # --- mimo adresar webu (bez conf/web.conf) jen spusti prikaz, PWE_PROFILE se nepouzije ---
     my $outside = "$base/mimo-web";
@@ -1229,10 +1348,8 @@ SKIP: {
     my @left = grep { !/^\.\.?$/ } readdir($dh);
     closedir($dh);
     is(scalar(@left), 0, 'entrypoint mimo adresar webu nic nevytvari');
-    # adresar se jmenem vzoroveho webu, ale bez conf/web.conf (neni to adresar webu): zadne varovani
-    make_path("$img_root/mimo/example.web");
-    ($rc, $out, $err) = $entry->({cwd => "$img_root/mimo/example.web", env => {%server}}, 'echo', 'jen', 'prikaz');
-    is($out . $err, "jen prikaz\n", 'entrypoint mimo adresar webu nevaruje ani v adresari se jmenem vzoroveho webu');
+    ($rc, $out, $err) = $entry->({cwd => $outside, env => {%server, PWE_PROFILE => 'mariadb'}}, 'echo', 'jen', 'prikaz');
+    is($out . $err, "jen prikaz\n", 'entrypoint mimo adresar webu nevaruje ani pri spusteni jako server');
 
     # --- web jen pro cteni (read-only root FS, mount :ro): chyby zapisu start neprerusi; varuje se jen
     #     tehdy, kdyz conf/database.conf profilu neodpovida. Adresar je mimo mount repozitare (/tmp
@@ -1290,7 +1407,7 @@ SKIP: {
         'conf/web.conf', 'conf/mariadb.conf', 'conf/mariadb.dbversion', 'conf/local.env.example', 'conf/csob/README',
         'conf/csob/mips_platebnibrana.csob.cz.pub', 'keys/id_rsa.pub', 'conf/ssh/id_ed25519.pub', 'Pages/default/default.pm', 'Pages/default/rb.tmpl', 'static/css/site.css', 'Dockerfile', 'README.md',
     );
-    skip '.dockerignore neni k dispozici (engine bez korene repozitare)', scalar(@secret) + scalar(@kept) + 11 unless (length($ignore));
+    skip '.dockerignore neni k dispozici (engine bez korene repozitare)', scalar(@secret) + scalar(@kept) + 12 unless (length($ignore));
     my @patterns = grep { length($_) and $_ !~ /^#/ } map { my $l = $_; $l =~ s/^\s+|\s+$//g; $l } split(/\n/, $ignore);
     ok(dockerignore_excludes(\@patterns, "webapps/muj.web/$_"), ".dockerignore: webapps/<web>/$_ se do image webu nedostane") foreach (@secret);
     ok(!dockerignore_excludes(\@patterns, "webapps/muj.web/$_"), ".dockerignore: webapps/<web>/$_ v image webu zustava") foreach (@kept);
@@ -1300,6 +1417,7 @@ SKIP: {
     ok(!dockerignore_excludes(\@patterns, 'PWE/docker/entrypoint.sh'), '.dockerignore: PWE/docker/entrypoint.sh zustava v kontextu (kopiruje ho stage base zavislostnich image)');
     ok(!(grep { !dockerignore_excludes(\@patterns, $_) } qw(PWE/t PWE/t/14-tools.t PWE/t/lib/PWE/TestEnv.pm PWE/t/fixtures/app/ramdisk/x PWE/t/.run-tests.lock/pid)), '.dockerignore: testy enginu (PWE/t vcetne docasnych dat fixture) se do zadneho image nedostanou');
     ok(!(grep { !dockerignore_excludes(\@patterns, $_) } qw(.git/config webapps/muj.web/.git/HEAD webapps-example/knihy/conf/web.conf PWE/Libs/.DS_Store kubernetes/local.env kubernetes/secrets-generic.yml)), '.dockerignore: git, historicke weby, .DS_Store a mistni nastaveni nasazeni se do kontextu nedostanou');
+    ok(!(grep { !dockerignore_excludes(\@patterns, $_) } qw(.claude/x PWE/.claude/x PWE/Pages/account/.claude/.cc-writes/x webapps/muj.web/Pages/.claude/x)), '.dockerignore: pomocny adresar nastroje (.claude) se do image nedostane z zadneho adresare');
     unlike($ignore, qr{pwe-static|\bimage pwe(?![\w.-])|profilov}, '.dockerignore: komentare nemluvi o zrusenych image (pwe, pwe-static) ani o profilovych image se vzorovym webem');
     # hlavicka generovaneho Dockerfile webu popisuje, co .dockerignore vynechava: vzory soukromych klicu, ktere
     # jmenuje, musi .dockerignore opravdu mit - a pro cely adresar webu, ne jen pod conf/
@@ -1308,14 +1426,15 @@ SKIP: {
     ok(scalar(@named) >= 5 && !(grep { my $ext = substr($_, 1); !dockerignore_excludes(\@patterns, "webapps/muj.web/soubor$ext") or !dockerignore_excludes(\@patterns, "webapps/muj.web/klice/2026/soubor$ext") } @named),
         'Dockerfile webu: vzory soukromych souboru jmenovane v hlavicce (*.pem, *.key, *.p12, *.pfx, *.env) .dockerignore vynechava v celem adresari webu') or diag("@named");
     unlike(defined($head) ? $head : '', qr{klice conf/|conf/\*\*/}, 'Dockerfile webu: hlavicka netvrdi, ze se soukrome klice vynechavaji jen pod conf/');
-    # vzorove weby se kopiruji do image pwe-example-* (jejich Dockerfile): bez docasnych adresaru, bez
-    # mistniho nastaveni a bez conf/database.conf (symlink podle profilu zaklada az Dockerfile webu)
-    foreach my $sample (qw(example.web example-db.web)) {
-        ok(!(grep { !dockerignore_excludes(\@patterns, "webapps/$sample/$_") } ('ramdisk', 'ramdisk/templates/x.tmplc', 'log', 'log/mysql', 'sessions/C0AA', 'uploadfile/soubor.pdf', 'temp/x', 'conf/database.conf', 'conf/local.env', '.vscode/launch.json', '.DS_Store')),
-            ".dockerignore: docasna data, mistni nastaveni a conf/database.conf vzoroveho webu $sample se do image vzoroveho webu nedostanou");
-        ok(!(grep { dockerignore_excludes(\@patterns, "webapps/$sample/$_") } qw(conf/web.conf conf/mariadb.conf conf/mariadb.dbversion conf/postgres.conf Pages/default/default.pm Sites/Default/Default.pm static/css/site.css .htaccess)),
-            ".dockerignore: soubory vzoroveho webu $sample zustavaji v kontextu");
+    # web se kopiruje do image webu (jeho Dockerfile): bez docasnych adresaru, bez mistniho nastaveni a bez
+    # conf/database.conf (symlink podle profilu zaklada az Dockerfile webu); pravidla plati pro kazdy web
+    foreach my $web (qw(muj.web obchod-2.web)) {
+        ok(!(grep { !dockerignore_excludes(\@patterns, "webapps/$web/$_") } ('ramdisk', 'ramdisk/templates/x.tmplc', 'log', 'log/mysql', 'sessions/C0AA', 'uploadfile/soubor.pdf', 'temp/x', 'conf/database.conf', 'conf/local.env', '.vscode/launch.json', '.DS_Store')),
+            ".dockerignore: docasna data, mistni nastaveni a conf/database.conf webu $web se do image webu nedostanou");
+        ok(!(grep { dockerignore_excludes(\@patterns, "webapps/$web/$_") } qw(conf/web.conf conf/mariadb.conf conf/mariadb.dbversion conf/postgres.conf Pages/default/default.pm Sites/Default/Default.pm static/css/site.css .htaccess)),
+            ".dockerignore: soubory webu $web zustavaji v kontextu");
     }
+    unlike($ignore, qr{example(?:-db)?\.web|pwe-example|vzorov}, '.dockerignore: zadna zminka o vzorovych webech ani jejich image');
 }
 
 # ---------------------------------------------------------------------------------------------
@@ -1401,26 +1520,6 @@ SKIP: {
 }
 
 # ---------------------------------------------------------------------------------------------
-# vzorove weby v repozitari pouzivaji tutez sablonu: Dockerfile = presny vystup generatoru (lisi se jen
-# nazvem webu, PWE_PROFILE a zakladem), vlastni entrypoint.sh nemaji. Jejich Dockerfile stavi image
-# vzorovych webu pwe-example-* (docker-bake.hcl) - zadna zvlastni stage v docker/Dockerfile.
-# ---------------------------------------------------------------------------------------------
-foreach my $ex (['example.web', 'none', 'static'], ['example-db.web', 'mariadb', 'mariadb']) {
-    my ($web, $db, $profile) = @{$ex};
-    my $dir = dirname($ROOT) . "/webapps/$web";
-  SKIP: {
-        skip "webapps/$web neni k dispozici ($dir)", $DOCKERFILE_TESTS + 4 unless (-f "$dir/conf/web.conf");
-        ($rc, $out) = run_tool("$TOOLS/new-webapp.pl", $web, '--dir', "$base/vzor/$web", '--db', $db);
-        is($rc, 0, "new-webapp.pl $web --db $db (vzor pro porovnani)") or diag($out);
-        dockerfile_ok("$dir/Dockerfile", $web, $profile, "webapps/$web/Dockerfile");
-        ok(slurp("$dir/Dockerfile") eq slurp("$base/vzor/$web/Dockerfile"), "webapps/$web/Dockerfile je shodny s vystupem generatoru");
-        ok(!-e "$dir/entrypoint.sh", "webapps/$web nema vlastni entrypoint.sh (image webu ho dedi ze zakladniho image)");
-        ($rc, $out) = run_tool("$TOOLS/check-webapp.pl", $dir, '--static');
-        like($out, qr/^OK   Dockerfile: FROM a kopie enginu podle sablony generatoru$/m, "check-webapp.pl: Dockerfile vzoroveho webu $web -> OK") or diag($out);
-    }
-}
-
-# ---------------------------------------------------------------------------------------------
 # zrusene image pwe (nosic enginu) a pwe-static: v nastrojich, Dockerfile, bake ani compose o nich nesmi zustat
 # zminka - krome mist, ktera je vyslovne odmitaji nebo popisuji prechod ze starsiho usporadani (radek pak
 # obsahuje slovo "zrusen")
@@ -1429,7 +1528,7 @@ foreach my $ex (['example.web', 'none', 'static'], ['example-db.web', 'mariadb',
     my $repo  = dirname($ROOT);
     my @files = ((map { "$TOOLS/$_" } qw(new-webapp.pl new-module.pl check-webapp.pl smtp-test.pl build-images.sh smoke-images.sh run-webapp.sh run-tests.sh perl-compile.sh pwe-cgi.sh lib/images.sh lib/PWE/ToolEnv.pm)),
         "$ROOT/docker/Dockerfile", "$ROOT/docker/entrypoint.sh",
-        (grep { -f $_ } map { "$repo/$_" } qw(docker-bake.hcl docker-compose.yml Makefile .dockerignore webapps/example.web/Dockerfile webapps/example-db.web/Dockerfile)));
+        (grep { -f $_ } map { "$repo/$_" } qw(docker-bake.hcl docker-compose.yml Makefile .dockerignore)));
     my @bad;
     foreach my $file (@files) {
         my $n = 0;
@@ -1443,6 +1542,35 @@ foreach my $ex (['example.web', 'none', 'static'], ['example-db.web', 'mariadb',
         }
     }
     is_deeply(\@bad, [], 'nastroje, Dockerfile, bake, compose, Makefile: zadna zminka o zrusenych image pwe a pwe-static mimo jejich odmitnuti a popis prechodu') or diag(join("\n", @bad));
+}
+
+# ---------------------------------------------------------------------------------------------
+# repozitar enginu neobsahuje zadny hotovy web: nastroje, image, compose, pipeline ani Makefile se na zadny
+# neodkazuji (vzorove weby example.web a example-db.web maji vlastni repozitar, image pwe-example-* neexistuji).
+# Zminka smi zustat jen tam, kde nastroj takovy nazev vyslovne odmita nebo rozpoznava Dockerfile ze starsi
+# sablony (radek pak obsahuje slovo "zrusen", u check-webapp.pl popis stare sablony).
+# ---------------------------------------------------------------------------------------------
+{
+    my $repo  = dirname($ROOT);
+    my @files = ((grep { -f $_ } glob("$TOOLS/*.pl $TOOLS/*.sh $TOOLS/lib/*.sh $TOOLS/lib/PWE/*.pm $TOOLS/templates/*.tmpl")),
+        "$ROOT/docker/Dockerfile", "$ROOT/docker/entrypoint.sh",
+        (grep { -f $_ } map { "$repo/$_" } qw(docker-bake.hcl docker-compose.yml Makefile .dockerignore .github/workflows/images.yml .github/workflows/tests.yml),
+            (map { "docker-compose/$_" } qw(docker-compose_nginx.conf docker-compose_common.env docker-compose_static.env))));
+    cmp_ok(scalar(@files), '>=', 20, 'nastroje a soubory sestaveni k prohlidce (' . scalar(@files) . ')');
+    my @bad;
+    foreach my $file (@files) {
+        my $n = 0;
+        foreach my $line (split(/\n/, slurp($file))) {
+            $n++;
+            next unless ($line =~ m{example(?:-db)?\.web|pwe-example|\bexample-(?:static|mariadb|mysql|postgres)\b|vzorov[ye]\w* web|--examples\b|templates/examples});
+            next if ($line =~ /zrusen/i);
+            next if ($file =~ m{/check-webapp\.pl$} and $line =~ /vzoroveho webu ze zakladniho image|mazani vzoroveho webu/);
+            push(@bad, substr($file, length($repo) + 1) . ":$n: $line");
+        }
+    }
+    is_deeply(\@bad, [], 'nastroje, Dockerfile, bake, compose, pipeline, Makefile: zadny odkaz na vzorove weby, jejich image ani na volbu --examples') or diag(join("\n", @bad));
+    ok(!-e "$TOOLS/templates/examples", 'PWE/tools/templates: jen kostry modulu (zadny zdroj stranek hotoveho webu)');
+    is_deeply([map { basename($_) } sort(glob("$TOOLS/templates/*"))], [qw(entity.tmpl page.tmpl service.tmpl site.tmpl)], 'PWE/tools/templates: kostry entity, page, service a site');
 }
 
 remove_tree($base);

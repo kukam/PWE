@@ -1,5 +1,5 @@
 #!/usr/bin/env perl
-# Bezpecne vychozi hodnoty nastroju, vzorovych webu a vyvojoveho stacku (regresni testy k auditu 2026-11):
+# Bezpecne vychozi hodnoty nastroju, noveho webu a vyvojoveho stacku (regresni testy k auditu 2026-11):
 #   - stranka pweCreator (generator kodu v prohlizeci) je odstranena; kostry modulu jsou v PWE/tools/templates
 #     a zaklada je jen new-module.pl (overuje nazvy z prikazove radky),
 #   - novy web z new-webapp.pl nestartuje ve vyvojovem rezimu a nikdo v nem nedostava skupinu admin;
@@ -8,11 +8,11 @@
 #     cesty; web ma vlastni .gitignore,
 #   - check-webapp.pl varuje na nastaveni, ktera nepatri do provozu,
 #   - vyvojovy stack zverejnuje porty jen na 127.0.0.1 a nginx neposila nahrane soubory jako HTML,
-#   - vzorove weby: bez generatoru kodu, bez skupiny admin pro vsechny, hodnoty z databaze escapovane,
-#     DBI trace vypnuty, zapis jen metodou POST; soubory z generatoru jsou shodne s jeho vystupem,
+#   - novy web bez databaze i s databazi: bez generatoru kodu, bez skupiny admin pro vsechny, sablony
+#     escapuji, DBI trace vypnuty, kontrola webu bez varovani,
 #   - kostry modulu v dokumentaci (docs/04, 07, 08, 09, AGENTS.md) se shoduji s vystupem generatoru
 #     a zkompiluji se (rucni zalozeni modulu podle dokumentace musi fungovat),
-#   - novy web a vzorove weby maji zapnute bezpecnostni funkce enginu 3.0: ochrana proti CSRF (http.csrf_check,
+#   - novy web ma zapnute bezpecnostni funkce enginu 3.0: ochrana proti CSRF (http.csrf_check,
 #     templates/csrf.html, templates/meta.html), atributy cookie, bezpecnostni hlavicky, omezene metody HTTP,
 #     prisna validace, health endpoint, staticke soubory bez session; check-webapp.pl varuje na vypnutou
 #     ochranu proti CSRF a na formular s method="post" bez tokenu.
@@ -99,11 +99,11 @@ ok(!-e "$ROOT/t/18-pwecreator.t", 'test odstranene stranky neexistuje');
 ok(-f "$TOOLS/templates/$_.tmpl", "kostra modulu PWE/tools/templates/$_.tmpl") foreach (qw(page service site entity));
 ok((grep { $_ eq 'tools' } PWE::ToolEnv::engine_image_excludes()), 'PWE/tools (a s nim sablony koster) se do image webu nekopiruje');
 {
-    # Zminka o odstranene strance smi zustat jen tam, kde odstraneni popisuje: historie (CHANGELOG), plan
-    # prace (TODO.md, audit/), rada v check-webapp.pl, radek v casto kladenych otazkach (docs/20) a regresni testy.
-    my %allowed = map { $_ => 1 } qw(PWE/CHANGELOG.md TODO.md PWE/tools/check-webapp.pl PWE/t/11-smoke-example.t PWE/t/14-tools.t PWE/t/29-tools-security.t docs/20-faq.md);
+    # Zminka o odstranene strance smi zustat jen tam, kde odstraneni popisuje: historie (CHANGELOG),
+    # rada v check-webapp.pl, radek v casto kladenych otazkach (docs/20) a regresni testy.
+    my %allowed = map { $_ => 1 } qw(PWE/CHANGELOG.md PWE/tools/check-webapp.pl PWE/t/14-tools.t PWE/t/29-tools-security.t docs/20-faq.md);
     my @bad;
-    foreach my $top (qw(PWE webapps/example.web webapps/example-db.web docs docker-compose kubernetes README.md AGENTS.md webapps/README.md docker-compose.yml docker-bake.hcl Makefile .dockerignore)) {
+    foreach my $top (qw(PWE docs docker-compose kubernetes README.md AGENTS.md webapps/README.md docker-compose.yml docker-bake.hcl Makefile .dockerignore)) {
         my $path = "$REPO/$top";
         next unless (-e $path);
         foreach my $rel ((-d $path) ? (map { "$top/$_" } files_under($path)) : ($top)) {
@@ -112,7 +112,7 @@ ok((grep { $_ eq 'tools' } PWE::ToolEnv::engine_image_excludes()), 'PWE/tools (a
             push(@bad, $rel);
         }
     }
-    is_deeply(\@bad, [], 'engine (vcetne POD), nastroje, vzorove weby, compose ani dokumentace stranku pweCreator nezminuji') or diag(join("\n", @bad));
+    is_deeply(\@bad, [], 'engine (vcetne POD), nastroje, compose ani dokumentace stranku pweCreator nezminuji') or diag(join("\n", @bad));
     unlike(slurp("$ROOT/docker/Dockerfile") . slurp("$TOOLS/smoke-images.sh"), qr/libmoose|Class::MOP|Moose/, 'Dockerfile zavislostnich image ani kourove kontroly uz nechteji Moose (Class::MOP pouzivala jen odstranena stranka)');
 }
 
@@ -121,12 +121,12 @@ ok((grep { $_ eq 'tools' } PWE::ToolEnv::engine_image_excludes()), 'PWE/tools (a
 # =============================================================================================
 my $app = "$base/safe.web";
 my ($rc, $out) = run_tool("$TOOLS/new-webapp.pl", 'safe.web', '--dir', $app, '--title', 'Safe Test', '--lang', 'CZE,EN,DE');
-is($rc, 0, 'new-webapp.pl (bez DB, bez --examples) skoncil 0') or diag($out);
+is($rc, 0, 'new-webapp.pl (bez DB) skoncil 0') or diag($out);
 my $conf = do("$app/conf/web.conf");
 is(ref($conf), 'HASH', 'web.conf je platny Perl hash');
 is($conf->{'pwe'}->{'development'}, 0, 'regrese: novy web se generoval s development => 1 (kazdy navstevnik admin) - vychozi je 0');
 is_deeply($conf->{'pwe'}->{'core_pages'}, ['css', 'errorPage', 'systemPage'], 'novy web si z enginu bere jen css, errorPage a systemPage (zadny generator kodu)');
-is($conf->{'pwe'}->{'cgi_disableupload'}, 1, 'regrese: kazdy web prijimal uploady - bez --examples je nahravani souboru vypnute');
+is($conf->{'pwe'}->{'cgi_disableupload'}, 1, 'regrese: kazdy web prijimal uploady - nahravani souboru je vypnute');
 is($conf->{'pwe'}->{'cgi_maxfilesize'}, 1048576, 'regrese: kazdy web prijimal 100 MB tela requestu - vychozi limit je 1 MB');
 unlike($conf->{'pwe'}->{'assets_dir'}, qr/uploadfile/, 'bez uploadu engine adresar uploadfile/ neserviruje');
 is($conf->{'pwe'}->{'assets_browse_dir'}, '', 'zadny adresar nejde verejne vypsat');
@@ -137,8 +137,9 @@ is_deeply($conf->{'http'}->{'languages'}, ['CZE', 'EN', 'DE'], 'http.languages z
 {
     my %want = (
         'pwe'  => {health_path => '/healthz', strict_validation => 1, utf8_check => 1, static_session => 0, opts_cleanup_every => 20,
-            opts_save_last => 0, expire_opts_time => 48, enable_opt => 1},
-        'http' => {csrf_check => 1, cookie_httponly => 1, cookie_samesite => 'Lax', cookie_secure => 'auto', cookie_domain => '', base_scheme => 'https'},
+            opts_save_last => 0, expire_opts_time => 48, enable_opt => 1, session_strict => 1},
+        'http' => {csrf_check => 1, cookie_httponly => 1, cookie_samesite => 'Lax', cookie_secure => 'auto', cookie_domain => '', base_scheme => 'https',
+            hsts => 'max-age=31536000', csp_report_only => 0},
         'tmpl' => {evalperl_inline => 0},
         'log'  => {max_line_length => 16384, sql_values => 0},
         'smtp_primary' => {auth_require_tls => 1, ssl_verify => 1, ssl_ca_file => '', hello => 'safe.web'},
@@ -153,13 +154,25 @@ is_deeply($conf->{'http'}->{'languages'}, ['CZE', 'EN', 'DE'], 'http.languages z
     is_deeply($conf->{'http'}->{'allowed_methods'}, [qw(GET HEAD POST OPTIONS)], 'novy web: http.allowed_methods jen GET, HEAD, POST, OPTIONS');
     is_deeply($conf->{'http'}->{'security_headers'}, {'X-Content-Type-Options' => 'nosniff', 'X-Frame-Options' => 'SAMEORIGIN', 'Referrer-Policy' => 'strict-origin-when-cross-origin'},
         'novy web: http.security_headers = vychozi sada enginu (viditelna a upravitelna v konfiguraci)');
+    # Content-Security-Policy noveho webu: vse z vlastniho hostu, zadne pluginy, formulare a ramce jen na vlastni host
+    {
+        my %csp = map { my ($d, @v) = split(' ', $_); ($d => join(' ', @v)) } split(/\s*;\s*/, $conf->{'http'}->{'csp'} || '');
+        is($csp{'default-src'}, "'self'", "novy web: http.csp ma default-src 'self'");
+        is($csp{'object-src'},  "'none'", "novy web: http.csp ma object-src 'none'");
+        is($csp{$_}, "'self'", "novy web: http.csp ma $_ 'self'") foreach (qw(base-uri form-action frame-ancestors font-src));
+        is($csp{'script-src'}, "'self'", 'novy web: http.csp povoluje skripty jen z vlastniho hostu (zadny skript ve strance)');
+        is($csp{'style-src'},  "'self'", 'novy web: http.csp povoluje styly jen z vlastniho hostu (zadny styl ve strance)');
+        unlike($conf->{'http'}->{'csp'}, qr/unsafe-inline/, "novy web: http.csp bez 'unsafe-inline'");
+        unlike($conf->{'http'}->{'csp'}, qr/unsafe-eval|\*|https?:/, 'novy web: http.csp bez unsafe-eval, hvezdicky a cizich adres');
+        is($csp{'img-src'}, "'self' data:", 'novy web: http.csp povoluje obrazky z vlastniho hostu a data: (ikony Bootstrapu)');
+    }
     is_deeply($conf->{'log'}->{'mask_params'}, [], 'novy web: log.mask_params (prazdny seznam = vychozi vzory enginu)');
     is_deeply($conf->{'log'}->{'error_report_env_allow'}, [], 'novy web: log.error_report_env_allow');
     ok(!exists($conf->{'pwe'}->{'static_deny_status'}), 'novy web: pwe.static_deny_status se neuvadi (vychozi 401)');
     ok(!exists($conf->{'http'}->{'dbtable_maxrow_max'}), 'novy web bez databaze: zadne klice sluzby DBTable');
     like($conf->{'pwe'}->{'require_core'}, qr/\A>=\d+\.\d+\z/, 'novy web: pwe.require_core podle PWE/VERSION');
     my ($major, $minor) = slurp("$ROOT/VERSION") =~ /\A\s*(\d+)\.(\d+)/;
-    is($conf->{'pwe'}->{'require_core'}, ">=$major.$minor", "novy web: pwe.require_core = >=$major.$minor (regrese: vzorove weby zustaly na verzi pred zvysenim PWE/VERSION)");
+    is($conf->{'pwe'}->{'require_core'}, ">=$major.$minor", "novy web: pwe.require_core = >=$major.$minor (sleduje PWE/VERSION)");
 
     # layout: jazyk dokumentu z promenne enginu, metadata a token pro AJAX z templates/meta.html, vse escapovane
     my $head = slurp("$app/Sites/Default/layout_header.html");
@@ -306,20 +319,6 @@ is(parse_response($res)->{'status'}, 200, 'vyvojovy rezim zapnuty vyslovne (PWE_
 ($res) = run_cgi($app, env => {PWE_CONF_pwe_development => 'true'});
 like(parse_response($res)->{'body'}, qr/DumpData/, 'vyvojovy rezim zapnuty vyslovne (true): vypis dat sablon je k dispozici');
 
-# --- --examples: ukazka uploadu potrebuje nahravani, ale s rozumnym limitem ---
-{
-    my $ex = "$base/ex.web";
-    my ($rc_e, $out_e) = run_tool("$TOOLS/new-webapp.pl", 'ex.web', '--dir', $ex, '--examples');
-    is($rc_e, 0, 'new-webapp.pl --examples') or diag($out_e);
-    my $c = do("$ex/conf/web.conf");
-    is($c->{'pwe'}->{'development'}, 0, '--examples: development => 0');
-    is($c->{'pwe'}->{'cgi_disableupload'}, 0, '--examples: nahravani zapnute (ukazka formExamples)');
-    is($c->{'pwe'}->{'cgi_maxfilesize'}, 10 * 1048576, '--examples: limit tela requestu 10 MB (ne 100 MB)');
-    like($c->{'pwe'}->{'assets_dir'}, qr/uploadfile/, '--examples: uploadfile/ se serviruje (ukazka)');
-    ok((grep { $_ eq 'formExamples' } @{$c->{'pwe'}->{'core_pages'}}) && !(grep { /creator/i } @{$c->{'pwe'}->{'core_pages'}}), '--examples: ukazkove stranky ano, generator kodu ne');
-    like($out_e, qr/Ukazkove stranky \(--examples\)[^\n]*pred provozem odeber/, '--examples: generator upozorni, ze ukazky do provozu nepatri');
-}
-
 # --- volby generatoru se zapisuji do kodu a konfigurace: neplatne hodnoty odmitne ---
 {
     my ($rc_l, $out_l) = run_tool("$TOOLS/new-webapp.pl", 'lang.web', '--dir', "$base/lang.web", '--lang', 'CZE,EN@US');
@@ -352,7 +351,7 @@ like(parse_response($res)->{'body'}, qr/DumpData/, 'vyvojovy rezim zapnuty vyslo
     like($pm, qr/^=head2 B<\[Public\] default\(\)>$/m, 'kostra stranky: POD u metod');
     like($pm, qr/\$WEB->setIDP\("sprava"\);/, 'regrese: kostra nastavovala idp "<stranka>_default", menu testuje nazev stranky');
     like($pm, qr/require Libs::MyDBI;/, 'kostra stranky: KOMODO s Libs::MyDBI');
-    like($pm, qr/^my \(\$CONF, \$LOG, \$VALIDATE, \$DBI, \$ENTITIES, \$USER, \$WEB, \$USERACCOUNT\);$/m, 'kostra stranky: promenna sluzby je deklarovana');
+    like($pm, qr/^my \(\$CONF, \$LOG, \$VALIDATE, \$DBI, \$ENTITIES, \$USER, \$WEB\);$/m, 'kostra stranky: sluzba uctu nema vlastni promennou (nahrazuje $USER)');
     if (eval { require Pod::Checker; 1 }) {
         foreach my $mod (['page', 'Pages/sprava/sprava.pm']) {
             my $checker = Pod::Checker->new(-quiet => 1);
@@ -538,7 +537,60 @@ HTML
     like($out, qr/^WARN formular s method="post" bez tokenu proti CSRF: Pages\/formular\/main\.html:2, Pages\/formular\/main\.html:16 - vloz do formulare \[% INCLUDE templates\/csrf\.html %\]/m,
         'check-webapp.pl: WARN vyjmenuje formulare s method="post" bez tokenu (soubor:radek); formular s tokenem, GET, cizi cil a metodu z promenne nehlasi') or diag($out);
     unlike($out, qr/^OK   sablony:/m, 'check-webapp.pl: s formularem bez tokenu neni radek OK k sablonam');
+    unlike($out, qr/^WARN pole hesla/m, 'check-webapp.pl: sablona bez pole hesla nema varovani k nazvu pole') or diag($out);
+
+    # pole typu heslo: nazev, ktery maskovani logu nezna, je varovani (hodnota by pri chybe validace sla do logu)
+    spit("$app/Pages/formular/main.html", <<'HTML');
+<form action="[% script_name | html %]" method="post">
+  [% INCLUDE templates/csrf.html %]
+  <input type="password" name="old" />
+  <input name="password" type="password" />
+  <input type='password' name='nove_heslo'>
+  <input type="text" name="stare" />
+  <input type="password" name="[% pole | html %]" />
+  [% INCLUDE templates/form_field.html field={ name='current' type='password' label='Soucasne' } %]
+  [% INCLUDE templates/form_field.html field={ type='password' name='password2' label='Znovu' } %]
+  [% INCLUDE templates/form_field.html field={ name='pin' type='text' label='PIN' } %]
+</form>
+HTML
+    ($rc, $out) = run_tool("$TOOLS/check-webapp.pl", $app, '--static');
+    is($rc, 0, 'check-webapp.pl: pole hesla s nemaskovanym nazvem je varovani, ne chyba') or diag($out);
+    like($out, qr/^WARN pole hesla s nazvem, ktery log nemaskuje: Pages\/formular\/main\.html:3 \(old\), Pages\/formular\/main\.html:8 \(current\) - /m,
+        'check-webapp.pl: WARN vyjmenuje pole hesla s nazvem mimo maskovani (znacka input i templates/form_field.html); maskovane nazvy, jiny typ a nazev z promenne nehlasi') or diag($out);
+    (my $wc_mask = $wc_orig) =~ s/^(\s+mask_params\s+=>) \[\],/$1 ["old", "current"],/m or die 'mask_params';
+    spit("$app/conf/web.conf", $wc_mask);
+    ($rc, $out) = run_tool("$TOOLS/check-webapp.pl", $app, '--static');
+    unlike($out, qr/^WARN pole hesla/m, 'check-webapp.pl: nazev doplneny do log.mask_params se nehlasi') or diag($out);
+    spit("$app/conf/web.conf", $wc_orig);
+    {
+        my $src = slurp("$ROOT/Libs/Log.pm");
+        my ($list) = $src =~ /^my \@MASK_DEFAULT = \(([^)]*)\);/m;
+        my $tool = slurp("$TOOLS/check-webapp.pl");
+        my ($copy) = $tool =~ /^sub mask_default \{ return \(([^)]*)\); \}/m;
+        ok(defined($list) && length($list), 'Libs::Log: vychozi seznam maskovanych nazvu nalezen');
+        is($copy, $list, 'check-webapp.pl: seznam maskovanych nazvu je shodny s Libs::Log (@MASK_DEFAULT)');
+    }
     remove_tree("$app/Pages/formular");
+
+    # sluzba Sitemap: http.base_url bez schematu = adresy v sitemap.xml z hlavicky Host requestu
+    {
+        unlike($out, qr/^WARN sluzba Sitemap/m, 'check-webapp.pl: bez sluzby Sitemap se http.base_url bez schematu nehlasi') or diag($out);
+        (my $wc_map = $wc_orig) =~ s/^(\s+core_services\s+=>\s*\[)/$1"Sitemap", /m or die 'core_services';
+        spit("$app/conf/web.conf", $wc_map);
+        ($rc, $out) = run_tool("$TOOLS/check-webapp.pl", $app, '--static');
+        is($rc, 0, 'check-webapp.pl: sluzba Sitemap s http.base_url bez schematu je varovani, ne chyba') or diag($out);
+        like($out, qr/^WARN sluzba Sitemap je zapnuta, ale http\.base_url 'safe\.web' nema schema - adresy v sitemap\.xml a robots\.txt [^\n]* z requestu \(hlavicka Host\)/m,
+            'check-webapp.pl: WARN ke sluzbe Sitemap a http.base_url bez schematu') or diag($out);
+        (my $wc_empty = $wc_map) =~ s/^(\s+base_url\s+=>) 'safe\.web',/$1 '',/m or die 'base_url';
+        spit("$app/conf/web.conf", $wc_empty);
+        ($rc, $out) = run_tool("$TOOLS/check-webapp.pl", $app, '--static');
+        like($out, qr/^WARN sluzba Sitemap je zapnuta, ale http\.base_url je prazdne - /m, 'check-webapp.pl: WARN i pro prazdne http.base_url') or diag($out);
+        (my $wc_ok = $wc_map) =~ s/^(\s+base_url\s+=>) 'safe\.web',/$1 'https:\/\/www.example.org',/m or die 'base_url';
+        spit("$app/conf/web.conf", $wc_ok);
+        ($rc, $out) = run_tool("$TOOLS/check-webapp.pl", $app, '--static');
+        unlike($out, qr/^WARN sluzba Sitemap/m, 'check-webapp.pl: http.base_url se schematem se nehlasi') or diag($out);
+        spit("$app/conf/web.conf", $wc_orig);
+    }
 
     # hlavicka vzhledu bez templates/meta.html: jen informace, zadne varovani
     my $lh_orig = slurp("$app/Sites/Default/layout_header.html");
@@ -554,7 +606,7 @@ HTML
 # --- nastroje a prostredi: hodnoty s mezerou, prepisy konfigurace v kontejneru ---
 SKIP: {
     my $bash = (grep { -x $_ } map { "$_/bash" } split(/:/, ($ENV{'PATH'} || '')), '/bin')[0];
-    skip 'pwe-cgi.sh a ensure_modules se zkousi jen v kontejneru (Linux, bash)', 8 unless ($^O eq 'linux' and $bash);
+    skip 'pwe-cgi.sh a ensure_modules se zkousi jen v kontejneru (Linux, bash)', 27 unless ($^O eq 'linux' and $bash);
     require File::Temp;
     my $fake = File::Temp::tempdir('pwe-t29-XXXXXX', TMPDIR => 1, CLEANUP => 1);
 
@@ -581,6 +633,80 @@ SKIP: {
     like($got, qr/^PWE_CONF_dbi_db1_password=my pass$/m, 'regrese: heslo databaze s mezerou se rozpadlo na dve slova (neuvozena promenna $DB)') or diag($got);
     like($got, qr/^PWE_CONF_dbi_db1_login=pwe$/m, 'pwe-cgi.sh: ostatni promenne databaze se predaji');
     like($got, qr{^ARGS=/PWE/PWE/pwe\.fcgi$}m, 'pwe-cgi.sh: spousti se engine, ne cast hodnoty promenne') or diag($got);
+
+    # pwe-cgi.sh: PWE_CONF_* z conf/local.env webu (cte ho i vyvojovy stack) a beh z prikazove radky (--cli)
+    {
+        spit("$fake/perl", "#!/bin/sh\nenv | grep -E '^(PWE_CONF_|REQUEST_METHOD|QUERY_STRING|SCRIPT_FILENAME|TZ|JINE)' | sort\nfor a in \"\$@\"; do echo \"ARG=\$a\"; done\ncase \" \$* \" in *\" --cli \"*) exit 4 ;; esac\nexit 0\n");
+        chmod(0755, "$fake/perl");
+        my $inner = sub {
+            my (%env) = @_;
+            my $p = open(my $h, '-|');
+            die "fork: $!" unless (defined($p));
+            if ($p == 0) {
+                chdir("$fake/web") or exit(125);
+                %ENV = (PATH => "$fake:$ENV{'PATH'}", QS => 'page=default', METHOD => 'GET', SCRIPT => '/pwe.fcgi', COOKIE => '', LOGLEVEL => '', POST_LEN => 0, CLI => 0, %env);
+                open(STDERR, '>&', \*STDOUT);
+                exec($bash, '-c', ($inline || 'exit 9')) or exit(127);
+            }
+            my $o = do { local $/; <$h> };
+            close($h);
+            return ($? >> 8, $o);
+        };
+        my ($code, $o) = $inner->();
+        like($o, qr/^PWE_CONF_log_loglevel=1$/m, 'pwe-cgi.sh: bez --loglevel a bez conf/local.env je uroven logu 1') or diag($o);
+        unlike($o, qr/^PWE_CONF_smtp/m, 'pwe-cgi.sh: bez conf/local.env zadne dalsi prepisy konfigurace');
+
+        make_path("$fake/web/conf");
+        spit("$fake/web/conf/local.env", join("\n",
+            '# mistni nastaveni',
+            'PWE_CONF_smtp_primary_host=mailpit',
+            '  PWE_CONF_smtp_primary_port = 1025  ',
+            'PWE_CONF_smtp_primary_authpw="tajne heslo"',
+            "PWE_CONF_web_note='a=b c'",
+            'PWE_CONF_web_empty=',
+            'PWE_CONF_log_loglevel=3',
+            'PWE_CONF_dbi_db1_password=z local env',
+            'PWE_CONF_pwe_home=/jinam/',
+            'PWE_CONF_log_logout=/tmp/x.log',
+            '#PWE_CONF_web_off=1',
+            'TZ=Europe/Prague',
+            'JINE=1',
+            'PWE_CONF_web_last=bez konce radku'));
+        ($code, $o) = $inner->(PWE_CONF_dbi_db1_password => 'pwe', PWE_CONF_dbi_db1_login => 'pwe');
+        is($code, 0, 'pwe-cgi.sh: skript v kontejneru s conf/local.env skoncil 0') or diag($o);
+        like($o, qr/^PWE_CONF_smtp_primary_host=mailpit$/m, 'regrese: pwe-cgi.sh necetl conf/local.env webu (SMTP ucet z nej se nepouzil)') or diag($o);
+        like($o, qr/^PWE_CONF_smtp_primary_port=1025$/m, '... mezery kolem nazvu a hodnoty se orezou');
+        like($o, qr/^PWE_CONF_smtp_primary_authpw=tajne heslo$/m, '... uvozovky kolem hodnoty se odstrani, mezera uvnitr zustane');
+        like($o, qr/^PWE_CONF_web_note=a=b c$/m, '... i apostrofy');
+        like($o, qr/^PWE_CONF_web_empty=$/m, '... prazdna hodnota');
+        like($o, qr/^PWE_CONF_web_last=bez konce radku$/m, '... posledni radek bez konce radku');
+        like($o, qr/^PWE_CONF_log_loglevel=3$/m, '... uroven logu z conf/local.env plati, kdyz neni --loglevel');
+        like($o, qr/^PWE_CONF_dbi_db1_password=z local env$/m, '... ma prednost pred prihlasenim k databazi stacku');
+        like($o, qr/^PWE_CONF_dbi_db1_login=pwe$/m, '... ostatni promenne databaze zustavaji');
+        like($o, qr{^PWE_CONF_pwe_home=\Q$fake\E/web/$}m, '... adresar webu a vystup logu urcuje nastroj') or diag($o);
+        like($o, qr/^PWE_CONF_log_logout=STDERR$/m, '... (log na STDERR)');
+        unlike($o, qr/^(?:PWE_CONF_web_off|TZ|JINE)=/m, '... komentar a promenne mimo PWE_CONF_* se neberou');
+        ($code, $o) = $inner->(LOGLEVEL => 4);
+        like($o, qr/^PWE_CONF_log_loglevel=4$/m, 'pwe-cgi.sh: --loglevel ma prednost pred conf/local.env');
+
+        ($code, $o) = $inner->(CLI => 1, QS => 'page=cron&func=minute&x=a b&&y=%41');
+        is($code, 4, 'pwe-cgi.sh --cli: navratovy kod je kod enginu') or diag($o);
+        is(join('|', $o =~ /^ARG=(.*)$/mg), '/PWE/PWE/pwe.fcgi|--cli|page=cron|func=minute|x=a b|y=%41', '... parametry jdou enginu jako argumenty, doslova') or diag($o);
+        unlike($o, qr/^(?:REQUEST_METHOD|QUERY_STRING|SCRIPT_FILENAME)=/m, '... bez promennych requestu CGI');
+        like($o, qr/^PWE_CONF_smtp_primary_host=mailpit$/m, '... s nastavenim z conf/local.env');
+        unlink("$fake/web/conf/local.env");
+    }
+
+    # check-webapp.pl: bez zavislosti enginu se skript presune do kontejneru driv, nez cokoli vypise
+    {
+        make_path("$fake/nolib");
+        spit("$fake/nolib/Template.pm", "die \"modul neni\\n\";\n");
+        my $o = `$^X -I'$fake/nolib' '$TOOLS/check-webapp.pl' '$app' 2>&1`;
+        like($o, qr/Chybi Perl moduly: Template/, 'check-webapp.pl bez modulu enginu: pozna chybejici modul') or diag($o);
+        unlike($o, qr/^---- Kontrola webappu/m, 'regrese: check-webapp.pl vypsal uvodni cast kontrol na hostiteli a pak znovu v kontejneru') or diag($o);
+        $o = `$^X -I'$fake/nolib' '$TOOLS/check-webapp.pl' '$app' --static 2>&1`;
+        like($o, qr/^---- Kontrola webappu.*^---- VYSLEDEK:/ms, 'check-webapp.pl --static zavislosti enginu nepotrebuje') or diag($o);
+    }
 
     # ensure_modules: pri opakovanem spusteni v kontejneru se predaji prepisy konfigurace PWE_CONF_* volajiciho
     spit("$fake/docker", "#!/bin/sh\nfor a in \"\$@\"; do printf '%s\\n' \"\$a\"; done > '$fake/docker.args'\nexit 0\n");
@@ -677,161 +803,71 @@ SKIP: {
 }
 
 # =============================================================================================
-# 7. vzorove weby
+# 7. novy web bez databaze i s databazi: regrese vychozich hodnot a sablon generatoru
 # =============================================================================================
-foreach my $ex (['example.web', []], ['example-db.web', ['--db', 'mariadb']]) {
+my %gen;
+foreach my $ex (['plain.web', []], ['plaindb.web', ['--db', 'mariadb']]) {
     my ($web, $dbopt) = @{$ex};
-    my $dir = "$REPO/webapps/$web";
-  SKIP: {
-        skip "webapps/$web neni k dispozici ($dir)", 30 unless (-f "$dir/conf/web.conf");
-        my $c = do("$dir/conf/web.conf");
-        is(ref($c), 'HASH', "$web: web.conf je platny Perl hash");
-        ok(!(grep { /creator/i } @{$c->{'pwe'}->{'core_pages'}}), "regrese: $web povoloval generator kodu kazdemu navstevnikovi (pweCreator v core_pages)");
-        is($c->{'pwe'}->{'development'}, 0, "$web: development => 0");
-        ok(!(grep { $_ eq 'UserAccount' } @{$c->{'pwe'}->{'core_services'}}) && -f "$dir/Services/UserAccount/UserAccount.pm", "regrese: $web daval skupinu admin kazdemu navstevnikovi - ma vlastni sluzbu UserAccount z generatoru");
-        like(slurp("$dir/Services/UserAccount/UserAccount.pm"), qr/if \(\$CONF->getValue\("pwe", "development", 0\)\) \{\n\s+\$self->\{'group'\}->\{'admin'\} = 1;\n\s+\$USER->deleteGroup\('guest'\);\n\s+\$USER->addGroup\('admin'\);\n\s+\}/, "$web: skupina admin jen ve vyvojovem rezimu");
-        is(scalar(() = slurp("$dir/Services/UserAccount/UserAccount.pm") =~ /^\s+\$USER->addGroup\(/mg), 1, "$web: zadne dalsi pridelovani skupin");
-        like($c->{'web'}->{'email_admin'}, qr/\@example\.(?:com|org|net)\z/, "regrese: $web mel jako spravce skutecnou cizi adresu");
-        ok($c->{'http'}->{'base_url'} eq $web || $c->{'http'}->{'base_url'} =~ /(?:\A|\.)example\.(?:com|org|net)\z/, "$web: base_url neni skutecna cizi domena");
-        is_deeply($c->{'pwe'}->{'smtp_servers'}, [], "$web: zadny SMTP server (hlaseni chyb se neposilaji)");
-        cmp_ok($c->{'pwe'}->{'cgi_maxfilesize'}, '<=', 10 * 1048576, "regrese: $web prijimal 100 MB tela requestu");
-        my @hits = grep { slurp("$dir/$_") =~ /pweCreator|freebox/i } files_under($dir);
-        is_deeply(\@hits, [], "$web: zadna zminka o pweCreator ani o cizi domene") or diag("@hits");
-        like(slurp("$dir/Sites/Default/layout_header.html"), qr/\[%\s*title(?:\s*\|\|\s*meta\.title)?\s*\|\s*html\s*%\]/, "regrese: $web tiskl title bez escapovani");
-        unlike(slurp("$dir/Sites/Default/layout_header.html"), qr/\[%\s*(?:title|conf_title|conf_description)\s*%\]/, "$web: hlavicka netiskne nic bez filtru html");
-        unlike(slurp("$dir/Sites/Default/layout_footer.html"), qr/hostname/, "regrese: $web vypisoval jmeno serveru v paticce kazde stranky");
-        like(slurp("$dir/Sites/Default/Default.pm"), qr/^sub AUTOLOAD \{/m, "regrese: vzhled $web nemel AUTOLOAD (metody Libs::Web mimo vyjmenovane padaly)");
-        foreach my $rb (grep { m{/rb(?:_\w+)?\.tmpl$} } files_under($dir)) {
-            like(slurp("$dir/$rb"), qr/\n\n\z/, "$web/$rb konci prazdnym radkem");
-        }
-
-        # soubory, ktere vznikly generatorem, se od jeho vystupu nesmi rozejit
-        my $gen = "$base/vzor/$web";
-        my ($rc_g, $out_g) = run_tool("$TOOLS/new-webapp.pl", $web, '--dir', $gen, '--examples', '--title', "PWE $web", @{$dbopt});
-        is($rc_g, 0, "new-webapp.pl $web (vzor pro porovnani)") or diag($out_g);
-        my @same = qw(conf/web.conf Sites/Default/Default.pm Sites/Default/layout_header.html Sites/Default/layout_footer.html
-            Services/UserAccount/UserAccount.pm Services/UserAccount/rb.tmpl Services/UserAccount/rb_EN.tmpl
-            Pages/default/default.pm Pages/default/main.html Pages/default/msg.html
-            .htaccess .gitignore vars robots.txt static/css/site.css Dockerfile);
-        push(@same, 'Sites/Default/layout_body.html', 'Sites/Default/rb.tmpl', 'Sites/Default/rb_EN.tmpl') if ($web eq 'example.web');
-        push(@same, map { "conf/$_.conf" } qw(mariadb mysql postgres)) if (@{$dbopt});
-        foreach my $f (@same) {
-            ok(-f "$dir/$f" && slurp("$dir/$f") eq slurp("$gen/$f"), "webapps/$web/$f je shodny s vystupem generatoru");
-        }
-        my ($rc_c, $out_c) = run_tool("$TOOLS/check-webapp.pl", $dir, '--static');
-        is($rc_c, 0, "check-webapp.pl --static $web bez chyb") or diag($out_c);
-        unlike($out_c, qr/^WARN \S+ nema rb/m, "regrese: modulum $web chybely soubory rb pro nektery jazyk") or diag($out_c);
-        my @warn = $out_c =~ /^(WARN [^\n]*)$/mg;
-        ok(@warn == 1 && $warn[0] =~ /^WARN pwe\.core_pages povoluje ukazkovou stranku enginu formExamples /, "$web: jedine varovani kontroly je zamerne (ukazkova stranka formExamples)") or diag($out_c);
-
-        # bezpecnostni funkce enginu 3.0 zapnute stejne jako v novem webu (conf/web.conf je vystup generatoru)
-        is($c->{'http'}->{'csrf_check'}, 1, "$web: http.csrf_check => 1");
-        is($c->{'pwe'}->{'strict_validation'}, 1, "$web: pwe.strict_validation => 1");
-        is($c->{'pwe'}->{'health_path'}, '/healthz', "$web: pwe.health_path => /healthz");
-        like(slurp("$dir/Sites/Default/layout_header.html"), qr/\[% INCLUDE templates\/meta\.html %\]/, "$web: hlavicka vklada templates/meta.html");
-        my @tpl = grep { /\.(?:html|tmpl)\z/ && !m{(?:^|/)rb(?:_\w+)?\.tmpl\z} } files_under($dir);
-        my @unescaped = grep { slurp("$dir/$_") =~ /\[%\s*(?:script_name|l|uid|formid|h\.\w+|table\.(?:name|id))\s*%\]/ } @tpl;
-        is_deeply(\@unescaped, [], "$web: sablony netisknou script_name, jazyk ani hodnoty z requestu a databaze bez filtru") or diag("@unescaped");
-        foreach my $t (@tpl) {
-            my $text = slurp("$dir/$t");
-            next unless ($text =~ /<form\b[^>]*\bmethod="POST"/i);
-            like($text, qr/^\s+\[% INCLUDE templates\/csrf\.html %\]$/m, "$web/$t: formular s metodou POST vklada templates/csrf.html");
-        }
+    my $dir = $gen{$web} = "$base/gen/$web";
+    my ($rc_g, $out_g) = run_tool("$TOOLS/new-webapp.pl", $web, '--dir', $dir, '--title', "PWE $web", '--lang', 'CZE,EN', @{$dbopt});
+    is($rc_g, 0, "new-webapp.pl $web") or diag($out_g);
+    my $c = do("$dir/conf/web.conf");
+    is(ref($c), 'HASH', "$web: web.conf je platny Perl hash");
+    ok(!(grep { /creator/i } @{$c->{'pwe'}->{'core_pages'}}), "regrese: web povoloval generator kodu kazdemu navstevnikovi (pweCreator v core_pages) - $web ho nema");
+    is($c->{'pwe'}->{'development'}, 0, "$web: development => 0");
+    ok(!(grep { $_ eq 'UserAccount' } @{$c->{'pwe'}->{'core_services'}}) && -f "$dir/Services/UserAccount/UserAccount.pm", "regrese: web daval skupinu admin kazdemu navstevnikovi - $web ma vlastni sluzbu UserAccount z generatoru");
+    like(slurp("$dir/Services/UserAccount/UserAccount.pm"), qr/if \(\$CONF->getValue\("pwe", "development", 0\)\) \{\n\s+\$self->\{'group'\}->\{'admin'\} = 1;\n\s+\$USER->deleteGroup\('guest'\);\n\s+\$USER->addGroup\('admin'\);\n\s+\}/, "$web: skupina admin jen ve vyvojovem rezimu");
+    is(scalar(() = slurp("$dir/Services/UserAccount/UserAccount.pm") =~ /^\s+\$USER->addGroup\(/mg), 1, "$web: zadne dalsi pridelovani skupin");
+    like($c->{'web'}->{'email_admin'}, qr/\@example\.(?:com|org|net)\z/, "regrese: web mel jako spravce skutecnou cizi adresu - $web ma adresu z example.*");
+    ok($c->{'http'}->{'base_url'} eq $web || $c->{'http'}->{'base_url'} =~ /(?:\A|\.)example\.(?:com|org|net)\z/, "$web: base_url neni skutecna cizi domena");
+    is_deeply($c->{'pwe'}->{'smtp_servers'}, [], "$web: zadny SMTP server (hlaseni chyb se neposilaji)");
+    is($c->{'pwe'}->{'cgi_maxfilesize'}, 1048576, "regrese: web prijimal 100 MB tela requestu - $web 1 MB");
+    my @hits = grep { slurp("$dir/$_") =~ /pweCreator|freebox/i } files_under($dir);
+    is_deeply(\@hits, [], "$web: zadna zminka o pweCreator ani o cizi domene") or diag("@hits");
+    like(slurp("$dir/Sites/Default/layout_header.html"), qr/\[%\s*title(?:\s*\|\|\s*meta\.title)?\s*\|\s*html\s*%\]/, "regrese: hlavicka tiskla title bez escapovani ($web)");
+    unlike(slurp("$dir/Sites/Default/layout_header.html"), qr/\[%\s*(?:title|conf_title|conf_description)\s*%\]/, "$web: hlavicka netiskne nic bez filtru html");
+    unlike(slurp("$dir/Sites/Default/layout_footer.html"), qr/hostname/, "regrese: paticka kazde stranky vypisovala jmeno serveru ($web)");
+    like(slurp("$dir/Sites/Default/Default.pm"), qr/^sub AUTOLOAD \{/m, "regrese: vzhled nemel AUTOLOAD (metody Libs::Web mimo vyjmenovane padaly) - $web ho ma");
+    foreach my $rb (grep { m{/rb(?:_\w+)?\.tmpl$} } files_under($dir)) {
+        like(slurp("$dir/$rb"), qr/\n\n\z/, "$web/$rb konci prazdnym radkem");
     }
-}
+    my ($rc_c, $out_c) = run_tool("$TOOLS/check-webapp.pl", $dir, '--static');
+    is($rc_c, 0, "check-webapp.pl --static $web bez chyb") or diag($out_c);
+    like($out_c, qr/^---- VYSLEDEK: bez chyb, 0 varovani$/m, "$web: kontrola noveho webu bez varovani (zadna ukazkova stranka enginu, texty ve vsech jazycich)") or diag($out_c);
 
-SKIP: {
-    my $dir = "$REPO/webapps/example-db.web";
-    skip "webapps/example-db.web neni k dispozici", 20 unless (-f "$dir/conf/web.conf");
-
+    # bezpecnostni funkce enginu 3.0
+    is($c->{'http'}->{'csrf_check'}, 1, "$web: http.csrf_check => 1");
+    is($c->{'pwe'}->{'strict_validation'}, 1, "$web: pwe.strict_validation => 1");
+    is($c->{'pwe'}->{'health_path'}, '/healthz', "$web: pwe.health_path => /healthz");
+    like(slurp("$dir/Sites/Default/layout_header.html"), qr/\[% INCLUDE templates\/meta\.html %\]/, "$web: hlavicka vklada templates/meta.html");
+    my @tpl = grep { /\.(?:html|tmpl)\z/ && !m{(?:^|/)rb(?:_\w+)?\.tmpl\z} } files_under($dir);
+    my @unescaped = grep { slurp("$dir/$_") =~ /\[%\s*(?:script_name|l|uid|formid|h\.\w+|table\.(?:name|id))\s*%\]/ } @tpl;
+    is_deeply(\@unescaped, [], "$web: sablony netisknou script_name, jazyk ani hodnoty z requestu a databaze bez filtru") or diag("@unescaped");
+    foreach my $t (@tpl) {
+        my $text = slurp("$dir/$t");
+        next unless ($text =~ /<form\b[^>]*\bmethod="POST"/i);
+        like($text, qr/^\s+\[% INCLUDE templates\/csrf\.html %\]$/m, "$web/$t: formular s metodou POST vklada templates/csrf.html");
+    }
     # DBI trace: kazde SQL vcetne vazanych hodnot (session id) se zapisovalo do log/<ovladac>
-    foreach my $p (qw(mariadb mysql postgres)) {
+    foreach my $p (@{$dbopt} ? qw(mariadb mysql postgres) : ()) {
         my $dbc = do("$dir/conf/$p.conf");
-        ok(ref($dbc) eq 'HASH' && !$dbc->{'db1'}->{'loglevel'}, "regrese: conf/$p.conf mel zapnuty DBI trace (loglevel 1/5 zapisoval sid do log/) - je 0");
-    }
-
-    # ulozene XSS: hodnoty z databaze se v tabulce tiskly bez escapovani
-    my $tt = Template->new({INCLUDE_PATH => [$dir, $ROOT], ABSOLUTE => 0}) or die Template->error();
-    my $evil = '<script>alert(1)</script>';
-    my %vars = (script_name => 'pwe.fcgi', table => {id => 1, name => 'table-user-list', script => '/pwe.fcgi?page=dbTableExamples&func=default', endpage => 1,
-        rows => [{uid => '7"><img src=x onerror=alert(2)>', fullname => $evil, created => $evil, updated => $evil, active => 'f'}]});
-    my $html = '';
-    ok($tt->process('Pages/dbTableExamples/accountTable.html', \%vars, \$html), 'accountTable.html se vyrenderuje') or diag($tt->error());
-    unlike($html, qr/<script>alert\(1\)|<img src=x/, 'regrese: fullname (a dalsi hodnoty z DB) se tiskly neescapovane - ulozene XSS');
-    like($html, qr/&lt;script&gt;alert\(1\)&lt;\/script&gt;/, 'accountTable.html: hodnota z databaze je escapovana (| html)');
-    unlike(slurp("$dir/Pages/dbTableExamples/accountTable.html"), qr/\[%\s*h\.\w+\s*%\]/, 'accountTable.html: zadna hodnota radku bez filtru');
-    like(slurp("$dir/Pages/dbTableExamples/accountTable.html"), qr/\A\[% PROCESS templates\/resource_bundle\.tmpl %\]/, 'regrese: tabulka vykreslena samostatne (AJAX) nemela texty - nacita si resource bundle sama');
-
-    # zmena dat: jen POST (formular), zadny odkaz s func=...&uid=...; vstup ma pravidla
-    my $btn = '';
-    ok($tt->process('Pages/dbTableExamples/activebtn.html', {script_name => 'pwe.fcgi', uid => 5, active => 't'}, \$btn), 'activebtn.html se vyrenderuje') or diag($tt->error());
-    like($btn, qr/<form id="active-form-5"[^>]* method="POST">/, 'regrese: stav uzivatele se menil odkazem (GET) - prepinac je formular odesilany metodou POST');
-    like($btn, qr/name="func" value="toggle"/, 'prepinac: akce toggle ve skrytem poli');
-    like($btn, qr/name="active" value="f"/, 'prepinac: aktivni uzivatel -> tlacitko posila opacny stav');
-    my $tpls = join('', map { slurp("$dir/Pages/dbTableExamples/$_") } qw(accountTable.html activebtn.html accountForm.html main.html));
-    unlike($tpls, qr/func=(?:form|toggle|create)&uid=|href\.tmpl[^\n]*func=(?:form|toggle|create)/, 'sablony: zadny odkaz, ktery by menil data metodou GET');
-    my $pm = slurp("$dir/Pages/dbTableExamples/dbTableExamples.pm");
-    foreach my $func (qw(create toggle)) {
-        like($pm, qr/^    \$self->\{'method'\}->\{'\Q$func\E'\} = \['POST'\];$/m, "dbTableExamples::$func prijima jen POST (atribut method: jina metoda = 405 s hlavickou Allow)");
-    }
-    unlike($pm, qr/getRequestMethod\(\) eq 'POST'/, 'dbTableExamples: metodu hlida engine (atribut method), ne rucni kontrola v akci');
-    unlike($pm, qr/\{'csrf'\}->\{[^}]+\}\s*=\s*0/, 'dbTableExamples: zadna akce nema ochranu proti CSRF vypnutou');
-    like($pm, qr/ordercolumns => \[qw\(uid fullname created updated active\)\]/, 'regrese: navstevnik mohl tabulku radit podle libovolneho vyrazu - genTable ma seznam povolenych sloupcu (ordercolumns)');
-    like($pm, qr/^    \$WEB->redirect\(\$WEB->url\(page => 'dbTableExamples', func => 'default'\)\);\n    return;$/m, 'dbTableExamples: po zapisu presmerovani ($WEB->redirect) - obnoveni stranky formular neodesle znovu');
-    foreach my $f (qw(accountForm.html activebtn.html)) {
-        like(slurp("$dir/Pages/dbTableExamples/$f"), qr/^  \[% INCLUDE templates\/csrf\.html %\]$/m, "dbTableExamples/$f: formular nese token proti CSRF");
-    }
-    like($btn, qr/<input type="hidden" name="csrf_token" value="[^"]*" \/>/, 'prepinac: vyrenderovany formular ma pole csrf_token');
-
-    # schema: nove kroky migrace (stare se neprepisuji), index (sid, name) a endpage jako INTEGER, za nimi
-    # kroky stranek dokumentace (tabulky doc_peaks a doc_notes, viz t/33-example-docs.t) a posledni krok
-    # rusi tabulku dbtable - sluzba DBTable si od verze 3.0.0 nic neuklada
-    my %step = (mariadb => [4, 5, 9], mysql => [4, 5, 9], postgres => [16, 17, 22]);
-    foreach my $p (sort keys %step) {
-        my $ver = do("$dir/conf/$p.dbversion");
-        is(ref($ver), 'HASH', "conf/$p.dbversion je platny Perl hash");
-        my ($s_type, $s_index, $s_last) = @{$step{$p}};
-        like($ver->{$s_type} || '', qr/\AALTER TABLE `?dbtable`? (?:MODIFY `endpage` int\(11\) DEFAULT 0|ALTER COLUMN endpage TYPE INTEGER);\z/, "conf/$p.dbversion krok $s_type: dbtable.endpage je INTEGER (SMALLINT nestacil na tabulku s vice nez 32767 strankami)");
-        like($ver->{$s_index} || '', qr/\A(?:ALTER TABLE `dbtable` ADD KEY `sid_name` \(`sid`,`name`\)|CREATE INDEX dbtable_sid_name ON dbtable \(sid, name\));\z/, "conf/$p.dbversion krok $s_index: index dbtable (sid, name)");
-        is((sort { $b <=> $a } keys %{$ver})[0], $s_last, "conf/$p.dbversion: krok $s_last je posledni");
-        ok(!(grep { $_ > $s_index and $_ < $s_last and $ver->{$_} !~ /\bdoc_(?:peaks|notes)\b/ } keys %{$ver}), "conf/$p.dbversion: kroky mezi $s_index a $s_last patri jen strankam dokumentace (doc_peaks, doc_notes)");
-        like($ver->{$s_last} || '', qr/\ADROP TABLE IF EXISTS `?dbtable`?;\z/, "conf/$p.dbversion krok $s_last: tabulka dbtable se rusi (sluzba DBTable si nic neuklada)");
-    }
-    like($pm, qr/\{'rules'\}->\{'toggle'\}->\{'uid'\}\s+= \[\['is_regx', 'error_uid', 'parameter', qr\/\\A\[1-9\]\[0-9\]\{0,9\}\\z\/\]\];/, 'regrese: uid se pouzivalo bez validace (reflexe do AJAX fragmentu) - pravidlo s \\A a \\z');
-    like($pm, qr/\{'rules'\}->\{'toggle'\}->\{'active'\}\s+= \[\['is_regx', 'error_active_status', 'parameter', qr\/\\A\[tf\]\\z\/\]\];/, 'pravidlo pro active (t/f)');
-    like($pm, qr/\{'defined'\}->\{'create'\} = \{parameters => \['fullname'\]\};/, 'create: fullname je povinny');
-    like($pm, qr/\{'rules'\}->\{'default'\}->\{'maxrow'\}/, 'regrese: parametry tabulky (maxrow=0 shodil stranku) nemely pravidla');
-    like($pm, qr/\{'rules'\}->\{'default'\}->\{'ordercolumn'\} = \[\['is_regx', 'error_table', 'parameter', qr\/\\A\(\?:uid\|fullname\|created\|updated\|active\)\\z\/\]\];/, 'tridit lze jen podle sloupcu, ktere tabulka nabizi');
-    unlike($pm, qr/\{'func'\}->\{'test'\}/, 'zadna registrovana akce bez metody');
-    unlike($pm, qr{Pages/(?:formExamples|ajaxExamples)/msg\.html}, 'regrese: zpravy se renderovaly sablonami jinych ukazkovych stranek');
-    foreach my $rb (qw(rb.tmpl rb_EN.tmpl)) {
-        my $text = slurp("$dir/Pages/dbTableExamples/$rb");
-        like($text, qr/rb\.msg\.\Q$_\E = /, "dbTableExamples/$rb: text $_") foreach (qw(error_uid error_active_status error_fullname error_table ok_account_created));
-    }
-    my $svc = slurp("$dir/Services/Accounts/Accounts.pm");
-    like($svc, qr/return undef unless \(\$ACCOUNT->hasPrimaryValue\(\)\);/, 'regrese: zmena stavu neexistujiciho uid zakladala novy radek - setActive neznamy uid odmitne');
-    unlike($svc, qr/my \$USER\b/, 'sluzba Accounts neprekryva promennou $USER');
-    foreach my $mod (qw(Pages/dbTableExamples/dbTableExamples.pm Services/Accounts/Accounts.pm Entities/User/User.pm)) {
-        like(slurp("$dir/$mod"), qr/^=head1 NAME$/m, "$mod ma POD NAME");
-        my $o = `$^X -I'$dir' -I'$ROOT' -c '$dir/$mod' 2>&1`;
-        like($o, qr/syntax OK/, "perl -c $mod") or diag($o);
+        ok(ref($dbc) eq 'HASH' && !$dbc->{'db1'}->{'loglevel'}, "regrese: conf/$p.conf mel zapnuty DBI trace (loglevel 1/5 zapisoval sid do log/) - $web ho ma 0");
     }
 }
 
-# vzorovy web bez databaze za behu: provozni rezim, nikdo neni admin
-SKIP: {
-    my $dir = "$REPO/webapps/example.web";
-    skip "webapps/example.web neni k dispozici", 5 unless (-f "$dir/conf/web.conf");
+# novy web bez databaze za behu: provozni rezim, nikdo neni admin
+{
+    my $dir = $gen{'plain.web'};
     ($res, $err) = run_cgi($dir);
     $r = parse_response($res);
-    is($r->{'status'}, 200, 'example.web: default stranka 200') or diag($err);
-    unlike($r->{'body'}, qr/DumpData|pweCreator/, 'example.web: zadny vypis dat sablon ani odkaz na generator kodu');
+    is($r->{'status'}, 200, 'plain.web: default stranka 200') or diag($err);
+    unlike($r->{'body'}, qr/DumpData|pweCreator/, 'plain.web: zadny vypis dat sablon ani odkaz na generator kodu');
     require Sys::Hostname;
     my ($footer) = $r->{'body'} =~ m{(<footer.*?</footer>)}s;
-    unlike($footer || Sys::Hostname::hostname(), qr/\Q@{[Sys::Hostname::hostname()]}\E/, 'regrese: paticka example.web vypisovala jmeno serveru');
+    unlike($footer || Sys::Hostname::hostname(), qr/\Q@{[Sys::Hostname::hostname()]}\E/, 'regrese: paticka vypisovala jmeno serveru');
     ($res) = run_cgi($dir, query => 'page=default&func=setlanguage&lang=EN');
-    like(parse_response($res)->{'body'}, qr/<html lang="en"/, 'example.web: jazyk dokumentu podle jazyka uzivatele');
-    unlike($err, qr/\[E\]/, 'example.web: engine nezalogoval chybu') or diag($err);
+    like(parse_response($res)->{'body'}, qr/<html lang="en"/, 'plain.web: jazyk dokumentu podle jazyka uzivatele');
+    unlike($err, qr/\[E\]/, 'plain.web: engine nezalogoval chybu') or diag($err);
 }
 
 # =============================================================================================
@@ -859,7 +895,11 @@ SKIP: {
     is($dbc->{'http'}->{'dbtable_maxrow_max'}, 200, 'novy web s databazi: http.dbtable_maxrow_max => 200');
     ok(!exists($dbc->{'http'}->{'dbtable_cleanup_every'}), 'novy web s databazi: zadny klic uklidu tabulky dbtable (dbtable_cleanup_every)');
     ok(!exists($dbc->{'http'}->{'dbtable_expire_days'}), 'novy web s databazi: zadny klic uklidu tabulky dbtable (dbtable_expire_days)');
-    is_deeply($dbc->{'pwe'}->{'core_services'}, ['DBTable', 'Session'], 'novy web s databazi: sluzby DBTable a Session z enginu');
+    is_deeply($dbc->{'pwe'}->{'core_services'}, ['DBTable', 'Session', 'Throttle'], 'novy web s databazi: sluzby DBTable, Session a Throttle z enginu');
+    is($dbc->{'throttle'}->{'storage'}, 'db', 'novy web s databazi: pocitadlo pokusu v tabulce (spolecne pro vsechny kontejnery)');
+    my $plc = do("$web{'plain'}/conf/web.conf");
+    is($plc->{'throttle'}->{'storage'}, 'file', 'novy web bez databaze: pocitadlo pokusu v souborech');
+    is_deeply($plc->{'pwe'}->{'core_services'}, ['Throttle'], 'novy web bez databaze: ze sluzeb enginu jen Throttle');
     is_deeply($dbc->{'pwe'}->{'core_entities'}, ['Session'], 'novy web s databazi: z entit enginu jen Session');
     is($dbc->{'http'}->{'csrf_check'}, 1, 'novy web s databazi: http.csrf_check => 1');
     foreach my $p (qw(mariadb mysql postgres)) {

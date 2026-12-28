@@ -4,7 +4,7 @@
 # docker-bake.hcl a .github/workflows/images.yml:
 #   - tag image = verze enginu z PWE/VERSION (pwe_image_version, pwe_image_tag) bez gitu a bez ohledu na
 #     vetev, kontrola PWE_IMAGE_TAG, shoda s PWE::ToolEnv
-#   - seznam image (5 zavislostnich bez enginu a bez webu, 4 image vzorovych webu), zavislostni image profilu
+#   - seznam image (5 zavislostnich bez enginu a bez webu), zavislostni image profilu
 #     (static -> pwe-base), rada pri chybejicim image (cil sestaveni, zrusene image)
 #   - build-images.sh: cile = jmena image bez predpony pwe-, tagy <verze> + latest, pojistka --push
 #     (necommitnute zmeny), hodnoty voleb, promenne pro docker buildx bake
@@ -12,15 +12,14 @@
 #   - pwe-cgi.sh: k siti compose stacku se pripoji jen tehdy, kdyz stack patri temuz webu
 #   - run-webapp.sh: neznamy profil nebo prikaz, image sluzby fcgi podle profilu (PWE_FCGI_IMAGE), varovani pri
 #     neshode webu a profilu
-#   - smoke-images.sh: zavislostni image neobsahuji engine ani web; image vzorovych webu vychazeji ze sveho
-#     zakladu a obsahuji engine a vzorovy web; srovnani s pracovni kopii (seznam i obsah souboru, entrypoint) jen
-#     u image, ktery ji odpovida (--tree, --no-tree); pwe-example-static obslouzi request i s korenovym
-#     souborovym systemem jen pro cteni (--read-only + tmpfs pres pracovni adresare); entrypoint pri startu
-#     serveru varuje, ze bezi vzorovy web
+#   - smoke-images.sh: zavislostni image neobsahuji engine ani web; image webu z generatoru (new-webapp.pl,
+#     bez databaze nad pwe-base, s MariaDB nad pwe-mariadb) vychazi ze sveho zakladu a obsahuje engine a web;
+#     srovnani s pracovni kopii (seznam i obsah souboru, entrypoint) jen u image, ktery ji odpovida (--tree,
+#     --no-tree); web bez databaze obslouzi request i s korenovym souborovym systemem jen pro cteni
+#     (--read-only + tmpfs pres pracovni adresare); docasny web i jeho image po sobe kontroly uklidi
 #   - Makefile: recepty cilu (text) a jejich rozvinuti (make -n, jen kdyz je v image make)
 #   - images.yml: zaklad image pripnuty na digest ve vsech volanich bake, kourove kontroly s --tree
-#   - docker-bake.hcl: 9 cilu (5 zavislostnich image, 4 image vzorovych webu stavene Dockerfilem webu nad prave
-#     sestavenym zakladem), kazdy s tagy <verze> a latest, zadny tag podle vetve
+#   - docker-bake.hcl: 5 cilu (zavislostni image), kazdy s tagy <verze> a latest, zadny tag podle vetve
 #
 # V testovacim kontejneru neni git ani docker. Test si proto v docasnem adresari vytvori falesne
 # spustitelne soubory git a docker (chovani ridi promenne FAKE_*, kazde volani se zapise do souboru
@@ -126,6 +125,7 @@ EOS
 #   FAKE_DOCKER_FCGI_CID / FAKE_DOCKER_DEBUGGER_CID   vystup "ps" pro sluzbu fcgi / debugger
 #   FAKE_DOCKER_WORKDIR      vystup "inspect" (pracovni adresar kontejneru)
 #   FAKE_DOCKER_RUN_RC       navratovy kod "run"
+#   FAKE_DOCKER_DB_RC        navratovy kod "run -d" (kontejner na pozadi: docasna databaze testu)
 #   FAKE_DOCKER_RUN_STARTED  soubor, ktery "run" po startu vytvori
 #   FAKE_DOCKER_RUN_HOLD     "run" ceka, dokud tento soubor neexistuje (nejvys 30 s)
 spit("$T/bin/docker", <<'EOS', 0755);
@@ -143,7 +143,12 @@ case "$1" in
             ls)      for t in ${FAKE_DOCKER_TAGS:-}; do printf '%s\n' "$t"; done ;;
         esac
         ;;
-    network) exit "${FAKE_DOCKER_NETWORK_RC:-1}" ;;
+    network)
+        case "$2" in
+            create | rm) exit 0 ;;
+            *)           exit "${FAKE_DOCKER_NETWORK_RC:-1}" ;;
+        esac
+        ;;
     ps)
         case "$*" in
             *service=fcgi*)     if [ -n "${FAKE_DOCKER_FCGI_CID:-}" ]; then printf '%s\n' "$FAKE_DOCKER_FCGI_CID"; fi ;;
@@ -152,6 +157,7 @@ case "$1" in
         ;;
     inspect) printf '%s\n' "${FAKE_DOCKER_WORKDIR:-}" ;;
     run)
+        if [ "$2" = "-d" ]; then exit "${FAKE_DOCKER_DB_RC:-0}"; fi
         if [ -n "${FAKE_DOCKER_RUN_STARTED:-}" ]; then : > "$FAKE_DOCKER_RUN_STARTED"; fi
         if [ -n "${FAKE_DOCKER_RUN_HOLD:-}" ]; then
             i=0
@@ -452,8 +458,8 @@ sub perl_image_tag {
     my %git = (FAKE_GIT_BRANCH => 'feature/kosik');    # vetev s lomitkem: na jmena image nesmi mit zadny vliv
     my ($rc, $out, $err) = sh({%git}, $IMAGES_SH, 'pwe_image', 'pwe-mariadb');
     is("$rc|$out", "0|ghcr.io/kukam/pwe-mariadb:$VERSION\n", 'pwe_image pwe-mariadb: vychozi registr, tag = verze enginu');
-    ($rc, $out, $err) = sh({%git, PWE_IMAGE_REGISTRY => 'registry.example.test/tym/', PWE_IMAGE_TAG => 'rucni'}, $IMAGES_SH, 'pwe_image', 'pwe-example-static');
-    is("$rc|$out", "0|registry.example.test/tym/pwe-example-static:rucni\n", 'pwe_image: PWE_IMAGE_REGISTRY (bez koncoveho lomitka) a PWE_IMAGE_TAG');
+    ($rc, $out, $err) = sh({%git, PWE_IMAGE_REGISTRY => 'registry.example.test/tym/', PWE_IMAGE_TAG => 'rucni'}, $IMAGES_SH, 'pwe_image', 'pwe-postgres');
+    is("$rc|$out", "0|registry.example.test/tym/pwe-postgres:rucni\n", 'pwe_image: PWE_IMAGE_REGISTRY (bez koncoveho lomitka) a PWE_IMAGE_TAG');
     ($rc, $out, $err) = sh({%git, PWE_IMAGE_TAG => 'a/b'}, $IMAGES_SH, 'pwe_image', 'pwe-base');
     is("$rc|$out", '2|', 'pwe_image: neplatny PWE_IMAGE_TAG -> kod 2 a zadne (neuplne) jmeno image na stdout');
 
@@ -472,18 +478,20 @@ sub perl_image_tag {
     unlike($out, qr/DOSLO/, 'set -e + IMAGE="$(pwe_tool_image)": skript za prirazenim nepokracuje');
     like($err, qr/PWE_IMAGE_TAG='a\/b' neni platny tag image/, 'set -e + IMAGE="$(pwe_tool_image)": hlaska je na stderr');
 
-    # seznam image: 5 zavislostnich (jen knihovny) + 4 image vzorovych webu; zrusene image pwe a pwe-static v nem nejsou.
-    # Stav gitu ani PWE_IMAGE_TAG na nej nemaji vliv.
-    my @deps     = qw(pwe-base pwe-mariadb pwe-mysql pwe-postgres pwe-debugger);
-    my @examples = qw(pwe-example-static pwe-example-mariadb pwe-example-mysql pwe-example-postgres);
-    foreach my $c ([[], [@deps, @examples], 'bez argumentu vsech 9 (zavislostni pred vzorovymi)'], [['all'], [@deps, @examples], 'all'], [['deps'], \@deps, 'deps'], [['examples'], \@examples, 'examples']) {
+    # seznam image: 5 zavislostnich (jen knihovny); image s enginem nebo webem (pwe, pwe-static, pwe-example-*) v nem
+    # nejsou. Stav gitu ani PWE_IMAGE_TAG na nej nemaji vliv.
+    my @deps = qw(pwe-base pwe-mariadb pwe-mysql pwe-postgres pwe-debugger);
+    foreach my $c ([[], 'bez argumentu vsech 5'], [['all'], 'all'], [['deps'], 'deps']) {
         ($rc, $out, $err) = sh({%git, PWE_IMAGE_TAG => 'a/b'}, $IMAGES_SH, 'pwe_image_names', @{$c->[0]});
-        is("$rc|$out|$err", '0|' . join('', map { "$_\n" } @{$c->[1]}) . '|', "pwe_image_names ($c->[2])");
+        is("$rc|$out|$err", '0|' . join('', map { "$_\n" } @deps) . '|', "pwe_image_names ($c->[1])");
     }
-    ($rc, $out, $err) = sh({}, $IMAGES_SH, 'pwe_image_names', 'profily');
-    is("$rc|$out", '2|', 'pwe_image_names: neznama skupina -> kod 2, nic na stdout');
-    like($err, qr/^Neznama skupina image 'profily' \(deps \| examples \| all\)$/, 'pwe_image_names: neznama skupina -> hlaska');
-    is_deeply([PWE::ToolEnv::image_names()], [@deps, @examples], 'ToolEnv::image_names() = images.sh pwe_image_names');
+    foreach my $group ('profily', 'examples') {
+        ($rc, $out, $err) = sh({}, $IMAGES_SH, 'pwe_image_names', $group);
+        is("$rc|$out", '2|', "pwe_image_names $group: neznama skupina -> kod 2, nic na stdout");
+        is($err, "Neznama skupina image '$group' (deps | all)\n", "pwe_image_names $group: neznama skupina -> hlaska");
+        ok(!defined(eval { [PWE::ToolEnv::image_names($group)] }) && $@ eq $err, "ToolEnv::image_names('$group'): die se stejnou hlaskou jako shell");
+    }
+    is_deeply([PWE::ToolEnv::image_names()], \@deps, 'ToolEnv::image_names() = images.sh pwe_image_names');
     # zavislostni image profilu: profil static (web bez databaze) bezi nad pwe-base, databazove profily nad pwe-<profil>
     foreach my $c (['static', 'pwe-base'], ['mariadb', 'pwe-mariadb'], ['mysql', 'pwe-mysql'], ['postgres', 'pwe-postgres']) {
         ($rc, $out, $err) = sh({%git}, $IMAGES_SH, 'pwe_profile_image', $c->[0]);
@@ -559,20 +567,20 @@ sub perl_image_tag {
     like($err, qr{^\[tools\] .*neni zadny image localhost:5000/tym/pwe-debugger$}m, 'pwe_image_missing_hint: bez mistnich tagu to rekne (repozitar = jmeno bez tagu, port registru zustava)');
     is($note->({FAKE_DOCKER_INSPECT_RC => 1}, 'localhost:5000/tym/pwe-debugger:x'), $err, 'ToolEnv::_image_missing_note = pwe_image_missing_hint (zadny mistni tag)');
 
-    # cil sestaveni v rade = jmeno image bez predpony pwe- (pro kazdy z 9 image); cizi image dostane obecnou radu
+    # cil sestaveni v rade = jmeno image bez predpony pwe- (pro kazdy z 5 image); cizi image dostane obecnou radu
     foreach my $name (PWE::ToolEnv::image_names()) {
         (my $target = $name) =~ s/^pwe-//;
         ($rc, $out, $err) = sh({%missing}, $IMAGES_SH, 'pwe_image_missing_hint', "registry.example.test/tym/$name:$VERSION", 'run-webapp');
         like($err, qr/^\[run-webapp\]   sestaveni: make images ARGS=\Q$target\E \(PWE\/tools\/build-images\.sh \Q$target\E\)$/m, "pwe_image_missing_hint $name: rada jmenuje cil $target");
         is($note->({%missing}, "registry.example.test/tym/$name:$VERSION") =~ s/^\[tools\]/[run-webapp]/mgr, $err, "ToolEnv::_image_missing_note = pwe_image_missing_hint ($name)");
     }
-    foreach my $other ('registry.example.test/tym/muj-nastroj:1', 'ghcr.io/kukam/pwe-debugger-extra:1', 'pwe-base-x') {
+    foreach my $other ('registry.example.test/tym/muj-nastroj:1', 'ghcr.io/kukam/pwe-debugger-extra:1', 'pwe-base-x', 'ghcr.io/kukam/pwe-example-static:1') {
         ($rc, $out, $err) = sh({%missing}, $IMAGES_SH, 'pwe_image_missing_hint', $other);
         like($err, qr/^\[tools\]   sestaveni: make images \(PWE\/tools\/build-images\.sh\)$/m, "pwe_image_missing_hint $other: image, ktery neni image PWE -> obecna rada make images (bez cile)");
         is($note->({%missing}, $other), $err, "ToolEnv::_image_missing_note = pwe_image_missing_hint ($other)");
     }
-    # zrusene image (starsi usporadani): misto rady k sestaveni vysvetleni, co je nahrazuje
-    foreach my $c (['ghcr.io/kukam/pwe-static:2.2.1', qr/image pwe-static byl zrusen: web bez databaze bezi nad pwe-base, vzorovy web bez databaze je image pwe-example-static/],
+    # zrusene image: misto rady k sestaveni vysvetleni, co je nahrazuje
+    foreach my $c (['ghcr.io/kukam/pwe-static:2.2.1', qr/image pwe-static byl zrusen: web bez databaze bezi nad pwe-base\n/],
         ['ghcr.io/kukam/pwe:latest', qr/image pwe byl zrusen: engine se do image webu kopiruje z repozitare \(webapps\/<web>\/Dockerfile\)/], ['localhost:5000/pwe-static', qr/image pwe-static byl zrusen/])
     {
         my ($gone, $re) = @{$c};
@@ -659,51 +667,35 @@ EOS
     is($env->{'REGISTRIES'}, 'ghcr.io/kukam', 'build-images.sh: REGISTRIES = vychozi registr');
     is($env->{'VERSION'},    $VERSION,        'build-images.sh: VERSION = obsah PWE/VERSION (bez bilych znaku)');
     is($env->{'TAG'},        '<unset>',       'build-images.sh: promenna TAG se bake nepredava (tagy <verze> a latest urcuje docker-bake.hcl z VERSION)');
-    is($env->{'REVISION'},   $HEAD,           'build-images.sh: REVISION = commit (cisty strom)');
-    like($env->{'CREATED'}, qr/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/, 'build-images.sh: CREATED ve tvaru RFC 3339 (UTC)');
+    is($env->{'REVISION'} . '|' . $env->{'CREATED'}, '<unset>|<unset>', 'build-images.sh: commit ani cas sestaveni se bake nepredavaji (zavislostni image je v popiscich nenesou)');
     is($env->{'SOURCE'}, '<unset>', 'build-images.sh: SOURCE se bez PWE_IMAGE_SOURCE nepredava (plati vychozi z docker-bake.hcl)');
     is($env->{'CWD'},    $REPO,     'build-images.sh: bake bezi z korene repozitare');
     like($err, qr/^\[build-images\] registr=ghcr\.io\/kukam tagy=\Q$VERSION\E,latest /m, 'build-images.sh: uvodni radek jmenuje oba tagy (<verze>, latest)');
     unlike($err, qr/POZOR/, 'build-images.sh na vetvi: zadne varovani');
-    is(scalar(grep { $_->[2] eq 'symbolic-ref' } calls('git')), 0, 'build-images.sh: na vetev gitu se nepta');
+    is(scalar(calls('git')), 0, 'build-images.sh: mistni build git nevola (na vetvi ani na stavu pracovni kopie nezavisi)');
     my @listed = map { ('--filter', "reference=ghcr.io/kukam/$_:$VERSION", '--filter', "reference=ghcr.io/kukam/$_:latest") } PWE::ToolEnv::image_names();
     is_deeply((calls('docker', 'image'))[-1], ['image', 'ls', '--format', '{{.Repository}}:{{.Tag}}\t{{.ID}}\t{{.Size}}', @listed],
-        'build-images.sh: po nacteni vypise mistni image s tagy <verze> a latest - prave 9 image PWE (zadny zastupny znak, ktery by vypsal i zbytky zrusenych image)');
+        'build-images.sh: po nacteni vypise mistni image s tagy <verze> a latest - prave 5 image PWE (zadny zastupny znak, ktery by vypsal i zbytky zrusenych image)');
 
     # cile = jmena image bez predpony pwe- (lze psat i cele jmeno image)
     log_reset();
-    ($rc, $out, $err) = sh({%git, FAKE_GIT_DIRTY => ' M PWE/pwe.fcgi'}, $build, 'example-static', 'debugger', 'pwe-base', 'pwe-example-mysql');
+    ($rc, $out, $err) = sh({%git, FAKE_GIT_DIRTY => ' M PWE/docker/Dockerfile'}, $build, 'postgres', 'debugger', 'pwe-base', 'pwe-mysql');
     is($rc, 0, 'build-images.sh: mistni build s necommitnutymi zmenami je v poradku');
-    is_deeply(bake_args(), ['-f', 'docker-bake.hcl', '--load', 'example-static', 'debugger', 'base', 'example-mysql'], 'build-images.sh: vybrane cile (i s predponou pwe-)');
-    is(call_env()->{'REVISION'}, '', 'build-images.sh: s necommitnutymi zmenami je REVISION prazdna');
+    is_deeply(bake_args(), ['-f', 'docker-bake.hcl', '--load', 'postgres', 'debugger', 'base', 'mysql'], 'build-images.sh: vybrane cile (i s predponou pwe-)');
     log_reset();
     ($rc, $out, $err) = sh({%git}, $build, map { s/^pwe-//r } PWE::ToolEnv::image_names());
-    is_deeply(bake_args(), ['-f', 'docker-bake.hcl', '--load', qw(base mariadb mysql postgres debugger example-static example-mariadb example-mysql example-postgres)],
-        'build-images.sh: cilem je kazdy z 9 image (5 zavislostnich, 4 vzorove weby)') or diag($err);
-
-    # vzorovy cil bez sveho zakladu mezi cili: zaklad se sestavi jen jako zavislost a neulozi se - skript na to upozorni
-    my $unsaved = qr/^\[build-images\] cil (\S+): zaklad (\S+) se sestavi z pracovni kopie, ale neulozi se \(neni mezi cili\) - mistni \S+:\Q$VERSION\E zustava beze zmeny; oba: \S+build-images\.sh (\S+) (\S+)$/m;
-    ($rc, $out, $err) = sh({%git}, $build, 'example-static', 'pwe-example-postgres', 'mysql', 'example-mysql');
-    is_deeply([map { [split(/ /, $_)] } ($err =~ /^\[build-images\] cil (\S+: zaklad \S+) se sestavi/mg)], [['example-static:', 'zaklad', 'pwe-base'], ['example-postgres:', 'zaklad', 'pwe-postgres']],
-        'build-images.sh: vzorovy cil bez zakladu mezi cili -> upozorneni, ze se zaklad neulozi (example-static -> pwe-base, example-postgres -> pwe-postgres; example-mysql ma zaklad mezi cili)') or diag($err);
-    like($err, qr/^\[build-images\] cil example-static: zaklad pwe-base se sestavi z pracovni kopie, ale neulozi se \(neni mezi cili\) - mistni pwe-base:\Q$VERSION\E zustava beze zmeny; oba: \S+build-images\.sh base example-static$/m, 'build-images.sh: upozorneni radi sestavit zaklad i vzorovy cil');
-    foreach my $c ([[], 'bez cile (vsechny)'], [['base', 'example-static'], 'zaklad i vzorovy cil'], [['mariadb', 'debugger'], 'jen zavislostni image'], [['--print', 'example-static'], '--print (nic se nestavi)'],
-        [['--print', '--push', 'example-static'], '--print --push (nic se nepublikuje)'], [['--platform', 'linux/amd64', 'example-static'], 'zkusebni build bez nacteni (nic se neuklada)'])
-    {
-        ($rc, $out, $err) = sh({%git}, $build, @{$c->[0]});
-        unlike($err, qr/se sestavi z pracovni kopie, ale neulozi se/, "build-images.sh ($c->[1]): zadne upozorneni na neulozeny zaklad");
-    }
-    ($rc, $out, $err) = sh({%git}, $build, '--push', 'example-mariadb');
-    like($err, qr/^\[build-images\] cil example-mariadb: zaklad pwe-mariadb se sestavi z pracovni kopie, ale neulozi se /m, 'build-images.sh --push jen vzoroveho cile: upozorneni, ze se zaklad nepublikuje');
+    is_deeply(bake_args(), ['-f', 'docker-bake.hcl', '--load', qw(base mariadb mysql postgres debugger)], 'build-images.sh: cilem je kazdy z 5 zavislostnich image') or diag($err);
 
     log_reset();
     ($rc, $out, $err) = sh({%git}, $build, 'pwe-foo');
     is($rc, 2, 'build-images.sh: neznamy cil -> kod 2');
     ok(!defined(bake_args()), 'build-images.sh: neznamy cil -> bake se nespusti');
-    like($err, qr/^Neznamy cil pwe-foo \(cile: base mariadb mysql postgres debugger example-static example-mariadb example-mysql example-postgres\)$/, 'build-images.sh: neznamy cil -> hlaska vyjmenuje 9 cilu');
-    # cile zrusene pri prestavbe image: odmitnuti s vysvetlenim, co je nahrazuje
-    foreach my $c (['pwe', qr/^Cil pwe \(image pwe = jen engine\) byl zrusen: engine se do image webu kopiruje z repozitare/], ['static', qr/^Cil static \(image pwe-static\) byl zrusen: web bez databaze bezi nad pwe-base \(cil base\), vzorovy web bez databaze je cil example-static/],
-        ['pwe-static', qr/^Cil static \(image pwe-static\) byl zrusen/])
+    like($err, qr/^Neznamy cil pwe-foo \(cile: base mariadb mysql postgres debugger\)$/, 'build-images.sh: neznamy cil -> hlaska vyjmenuje 5 cilu');
+    # zrusene cile: odmitnuti s vysvetlenim, co je nahrazuje
+    foreach my $c (['pwe', qr/^Cil pwe \(image pwe = jen engine\) byl zrusen: engine se do image webu kopiruje z repozitare/], ['static', qr/^Cil static \(image pwe-static\) byl zrusen: web bez databaze bezi nad pwe-base \(cil base\)\. Cile: base mariadb mysql postgres debugger$/],
+        ['pwe-static', qr/^Cil static \(image pwe-static\) byl zrusen/],
+        ['example-static',    qr/^Cil example-static \(image pwe-example-static\) byl zrusen: image webu se stavi Dockerfilem webu \(webapps\/<web>\/Dockerfile\) nad zavislostnim image\. Cile: base mariadb mysql postgres debugger$/],
+        ['pwe-example-mysql', qr/^Cil example-mysql \(image pwe-example-mysql\) byl zrusen: image webu se stavi Dockerfilem webu/])
     {
         log_reset();
         ($rc, $out, $err) = sh({%git}, $build, 'base', $c->[0]);
@@ -719,10 +711,9 @@ EOS
     ($rc, $out, $err) = sh({%git}, $build, '--help');
     is($rc, 0, 'build-images.sh --help: kod 0');
     like($out, qr/--allow-dirty.*--platform.*PWE_IMAGE_REGISTRIES/s, 'build-images.sh --help: popisuje --allow-dirty, --platform i PWE_IMAGE_REGISTRIES');
-    like($out, qr/^  base mariadb mysql postgres debugger\n\s+zavislostni image pwe-base, pwe-mariadb, pwe-mysql, pwe-postgres, pwe-debugger: jen knihovny,\n\s+zadny kod enginu a zadny web$/m, 'build-images.sh --help: vyjmenuje cile zavislostnich image (jen knihovny, zadny kod enginu, zadny web)');
-    like($out, qr/^  example-static example-mariadb example-mysql example-postgres\n\s+image vzorovych webu pwe-example-\*: zavislostni image \+ engine \+ vzorovy web/m, 'build-images.sh --help: vyjmenuje cile image vzorovych webu');
-    like($out, qr/Vzorovy cil si svuj\s+zaklad sestavi sam/, 'build-images.sh --help: vzorovy cil si zaklad sestavi sam (zavislost v docker-bake.hcl)');
-    unlike($out, qr/pwe-static|\bimage pwe(?![\w.-])|vsech 7/, 'build-images.sh --help: zadna zminka o zrusenych image pwe a pwe-static ani o 7 image');
+    like($out, qr/^  base mariadb mysql postgres debugger\n\s+zavislostni image pwe-base, pwe-mariadb, pwe-mysql, pwe-postgres, pwe-debugger: jen knihovny,\n\s+zadny kod enginu a zadny web\. Image webu stavi Dockerfile webu \(webapps\/<web>\/Dockerfile\)\.$/m, 'build-images.sh --help: vyjmenuje cile zavislostnich image (jen knihovny, zadny kod enginu, zadny web)');
+    like($out, qr/vsech 5 image/, 'build-images.sh --help: bez cile stavi vsech 5 image');
+    unlike($out, qr/pwe-static|\bimage pwe(?![\w.-])|pwe-example|example-static|vzorov|vsech [79]/, 'build-images.sh --help: zadna zminka o zrusenych image (pwe, pwe-static, pwe-example-*) ani o 7 nebo 9 image');
     like($out, qr/<verze> \(obsah PWE\/VERSION[^\n]*\) a latest/, 'build-images.sh --help: popisuje tagy <verze> a latest');
     like($out, qr/--push\s[^\n]*\n\s+POZOR - ZADNA POJISTKA VETVE \(zamer\): rucni --push z LIBOVOLNE vetve i z odpojeneho HEAD\s+prepise v registru tagy <verze> i latest/, 'build-images.sh --help: u --push zretelne rika, ze nema pojistku vetve a prepise tagy <verze> i latest');
     like($out, qr/hlida jen\s+pipeline \(\.github\/workflows\/images\.yml[^)]*PUBLISH_BRANCHES\)/, 'build-images.sh --help: kdo smi publikovat, hlida jen pipeline (vychozi vetev a PUBLISH_BRANCHES)');
@@ -798,17 +789,18 @@ EOS
     is($rc, 0, 'build-images.sh --push: cisty strom -> publikuje') or diag($err);
     is_deeply(bake_args(), ['-f', 'docker-bake.hcl', '--set', '*.platform=linux/amd64,linux/arm64', '--push'], 'build-images.sh --push bez --platform: vychozi platformy linux/amd64,linux/arm64');
     like($err, qr{--push bez --platform.*linux/amd64,linux/arm64}, 'build-images.sh --push bez --platform: vychozi platformy vypise');
-    is(call_env()->{'VERSION'} . '|' . call_env()->{'TAG'} . '|' . call_env()->{'REVISION'}, "$VERSION|<unset>|$HEAD", 'build-images.sh --push: verze, zadny TAG a commit v REVISION');
+    is(call_env()->{'VERSION'} . '|' . call_env()->{'TAG'}, "$VERSION|<unset>", 'build-images.sh --push: verze a zadny TAG');
+    ok(scalar(grep { "@{$_}" eq "-C $REPO status --porcelain" } calls('git')), 'build-images.sh --push: pred publikaci se pta na necommitnute zmeny (git status --porcelain)');
     log_reset();
-    ($rc, $out, $err) = sh({%git}, $build, '--push', '--platform', 'linux/arm64', 'example-static');
-    is_deeply(bake_args(), ['-f', 'docker-bake.hcl', '--set', '*.platform=linux/arm64', '--push', 'example-static'], 'build-images.sh --push --platform P: zadana platforma zustava');
+    ($rc, $out, $err) = sh({%git}, $build, '--push', '--platform', 'linux/arm64', 'mariadb');
+    is_deeply(bake_args(), ['-f', 'docker-bake.hcl', '--set', '*.platform=linux/arm64', '--push', 'mariadb'], 'build-images.sh --push --platform P: zadana platforma zustava');
     unlike($err, qr/--push bez --platform/, 'build-images.sh --push --platform P: hlaska o vychozich platformach se nevypise');
 
     # --push na vetvi nezavisi: pojistky kolem vetve zanikly (kdo smi publikovat, rozhoduje pipeline)
     foreach my $c ([{FAKE_GIT_BRANCH => ''}, 'odpojeny HEAD'], [{FAKE_GIT_BRANCH => 'master'}, 'vetev master'], [{FAKE_GIT_BRANCH => '+master'}, 'vetev +master'], [{FAKE_GIT_BRANCH => '10.20.30'}, 'vetev tvaru verze']) {
         log_reset();
         ($rc, $out, $err) = sh($c->[0], $build, '--push');
-        is("$rc|" . (call_env()->{'VERSION'} || '') . '|' . (call_env()->{'REVISION'} || ''), "0|$VERSION|$HEAD", "build-images.sh --push ($c->[1]): cisty strom publikuje tagy <verze> a latest s commitem v REVISION") or diag($err);
+        is("$rc|" . (call_env()->{'VERSION'} || ''), "0|$VERSION", "build-images.sh --push ($c->[1]): cisty strom publikuje tagy <verze> a latest") or diag($err);
         unlike($err, qr/PWE_IMAGE_TAG|master|vetev/, "build-images.sh --push ($c->[1]): zadna hlaska o vetvi ani o tagu");
     }
 
@@ -821,8 +813,7 @@ EOS
     log_reset();
     ($rc, $out, $err) = sh({%git, FAKE_GIT_DIRTY => '?? novy-soubor'}, $build, '--push', '--allow-dirty');
     is($rc, 0, 'build-images.sh --push --allow-dirty: publikuje') or diag($err);
-    is(call_env()->{'REVISION'}, '', 'build-images.sh --push --allow-dirty: REVISION je prazdna');
-    like($err, qr/POZOR: .*--allow-dirty.*image vzorovych webu nebudou mit popisek revision/, 'build-images.sh --push --allow-dirty: varuje, ze image vzorovych webu nebudou mit popisek revision');
+    like($err, qr/POZOR: pracovni kopie ma necommitnute zmeny \(--allow-dirty\): publikovany obsah neodpovida zadnemu commitu$/m, 'build-images.sh --push --allow-dirty: varuje, ze publikovany obsah neodpovida zadnemu commitu');
     ok(scalar(grep { $_ eq '--push' } @{bake_args() || []}), 'build-images.sh --push --allow-dirty: bake dostane --push');
 
     # --print s --push: pojistka jen varuje (nic se nepublikuje)
@@ -832,15 +823,17 @@ EOS
     like($err, qr/POZOR: .*necommitnute zmeny.*--push by skoncil chybou/, 'build-images.sh --print --push s necommitnutymi zmenami: varuje, ze --push by skoncil chybou');
     is_deeply(bake_args(), ['-f', 'docker-bake.hcl', '--set', '*.platform=linux/amd64,linux/arm64', '--print'], 'build-images.sh --print --push: vypis s platformami publikace, bez --push');
 
-    # --push bez gitu: varovani, ze popisek revision bude prazdny
+    # --push bez gitu a uvnitr ciziho gitu: pojistka necommitnutych zmen se neuplatni (stav ciziho repozitare se
+    # nepouzije), publikuje se bez varovani
     log_reset();
     ($rc, $out, $err) = sh({PATH => $NOGIT_PATH}, $build, '--push');
     is($rc, 0, 'build-images.sh --push bez gitu: publikuje') or diag($err);
-    like($err, qr/POZOR: bez gitu.*revision image vzorovych webu bude prazdny/, 'build-images.sh --push bez gitu: varuje, ze popisek revision image vzorovych webu bude prazdny');
-    is(call_env()->{'VERSION'} . '|' . call_env()->{'REVISION'}, "$VERSION|", 'build-images.sh --push bez gitu: verze z PWE/VERSION, prazdna REVISION');
+    unlike($err, qr/POZOR/, 'build-images.sh --push bez gitu: bez varovani');
+    is(call_env()->{'VERSION'}, $VERSION, 'build-images.sh --push bez gitu: verze z PWE/VERSION');
     log_reset();
-    ($rc, $out, $err) = sh({FAKE_GIT_BRANCH => 'cizi', FAKE_GIT_PREFIX => 'sub/', FAKE_GIT_HEAD => 'ffffffffffffffffffffffffffffffffffffffff'}, $build, '--push');
-    is("$rc|" . (defined(call_env()->{'REVISION'}) ? call_env()->{'REVISION'} : 'x'), '0|', 'build-images.sh --push uvnitr ciziho gitu: commit ciziho repozitare se do REVISION nedostane');
+    ($rc, $out, $err) = sh({FAKE_GIT_BRANCH => 'cizi', FAKE_GIT_PREFIX => 'sub/', FAKE_GIT_DIRTY => ' M cizi-soubor'}, $build, '--push');
+    is($rc, 0, 'build-images.sh --push uvnitr ciziho gitu: necommitnute zmeny ciziho repozitare publikaci nebrani') or diag($err);
+    is(scalar(grep { "@{$_}" =~ /status --porcelain/ } calls('git')), 0, 'build-images.sh --push uvnitr ciziho gitu: na stav ciziho repozitare se nepta');
 }
 
 # ---------------------------------------------------------------------------------------------
@@ -862,7 +855,7 @@ EOS
     is_deeply([@args[0 .. 10]], ['run', '--rm', '--init', '--entrypoint', 'bash', '-v', "$REPO:/PWE", '-w', '/PWE/PWE', $image, '-c'],
         'run-tests.sh: docker run --rm --init --entrypoint bash -v <repo>:/PWE -w /PWE/PWE <image nastroju pwe-debugger:verze> -c');
     like($args[11] || '', qr{unset FCGI_SOCKET_PATH.*PWE_CONF_.*exec prove -I/PWE/PWE -I/PWE/PWE/t/lib "\$\@"}s, 'run-tests.sh: skript v kontejneru cisti prostredi a spousti prove');
-    like($args[11] || '', qr{^\s*unset [^\n]*\bPWE_PROFILE\b}m, 'run-tests.sh: skript v kontejneru odstrani i PWE_PROFILE (image webu vcetne pwe-example-* ho maji zapeceny)');
+    like($args[11] || '', qr{^\s*unset [^\n]*\bPWE_PROFILE\b}m, 'run-tests.sh: skript v kontejneru odstrani i PWE_PROFILE (image webu ho ma zapeceny)');
     is(scalar(calls('git')), 0, 'run-tests.sh: git se nevola (image nastroju na vetvi nezavisi)');
     is_deeply([@args[12 .. $#args]], ['--', '-r', 't'], 'run-tests.sh: bez argumentu cela sada (prove -r t)');
     like($err, qr/^\[run-tests\] image \Q$image\E$/m, 'run-tests.sh: vypise pouzity image');
@@ -904,6 +897,67 @@ EOS
     is($rc, 2, 'run-tests.sh: neplatny PWE_IMAGE_TAG -> kod 2');
     like($err, qr/neni platny tag image/, 'run-tests.sh: neplatny PWE_IMAGE_TAG -> hlaska');
     is(scalar(calls('docker')), 0, 'run-tests.sh: neplatny PWE_IMAGE_TAG -> docker se vubec nevola');
+
+    # --- docasna databaze testu (PWE_TEST_DB, make test-db) -------------------------------------
+    {
+        my %want = (
+            mariadb  => {image => 'mariadb:latest',  data => '/var/lib/mysql',      env => 'MARIADB_DATABASE=pwe', create => qr/^mariadb -h127\.0\.0\.1 -uroot -ppwe-test -e "CREATE DATABASE pwe\$0; GRANT ALL ON pwe\$0\.\* TO pwe\@/},
+            mysql    => {image => 'mysql:latest',    data => '/var/lib/mysql',      env => 'MYSQL_DATABASE=pwe',   create => qr/^mysql -h127\.0\.0\.1 -uroot -ppwe-test -e "CREATE DATABASE pwe\$0; GRANT ALL ON pwe\$0\.\* TO pwe\@/},
+            postgres => {image => 'postgres:latest', data => '/var/lib/postgresql', env => 'POSTGRES_DB=pwe',      create => qr/^psql -h 127\.0\.0\.1 -U pwe -d pwe -q -c "CREATE DATABASE pwe\$0"$/},
+        );
+        foreach my $db (sort keys %want) {
+            my $w = $want{$db};
+            log_reset();
+            ($rc, $out, $err) = sh({%git, PWE_TEST_DB => $db}, $run_tests, 't/54-docs-web.t');
+            is($rc, 0, "run-tests.sh PWE_TEST_DB=$db: kod 0") or diag($err);
+            my @all = calls('docker');
+            my ($net) = map { $_->[2] } grep { $_->[0] eq 'network' and ($_->[1] || '') eq 'create' } @all;
+            like($net || '', qr/^pwe-test-\d+$/, "run-tests.sh PWE_TEST_DB=$db: vlastni sit pwe-test-<pid>");
+            (my $name = $net || '') =~ s/^pwe-test-/pwe-test-db-/;
+            my ($dbrun) = grep { $_->[0] eq 'run' and ($_->[1] || '') eq '-d' } @all;
+            $dbrun ||= [];
+            is_deeply([@{$dbrun}[0 .. 9]], ['run', '-d', '--name', $name, '--network', $net, '--network-alias', 'db', '--tmpfs', $w->{'data'}],
+                "run-tests.sh PWE_TEST_DB=$db: kontejner databaze pwe-test-db-<pid> v siti testu, alias db, data v tmpfs");
+            ok(scalar(grep { $_ eq $w->{'env'} } @{$dbrun}) && ($dbrun->[-1] || '') eq $w->{'image'}, "run-tests.sh PWE_TEST_DB=$db: image $w->{'image'} a promenne databaze") or diag(join(' ', @{$dbrun}));
+            my @exec = grep { $_->[0] eq 'exec' } @all;
+            is(scalar(@exec), 6, "run-tests.sh PWE_TEST_DB=$db: cekani na databazi a pet prikazu CREATE DATABASE");
+            is_deeply([map { $_->[-1] } @exec[1 .. $#exec]], [1 .. 5], "run-tests.sh PWE_TEST_DB=$db: prazdne databaze pwe1 az pwe5");
+            like((($exec[1] || [])->[-2]) || '', $w->{'create'}, "run-tests.sh PWE_TEST_DB=$db: databaze zaklada klient v kontejneru databaze");
+            my ($test) = grep { $_->[0] eq 'run' and ($_->[1] || '') ne '-d' } @all;
+            $test ||= [];
+            ok(has_pair($test, '--network', $net) && has_pair($test, '-e', "PWE_TEST_DOCS_DB=$db:db"), "run-tests.sh PWE_TEST_DB=$db: testy bezi v siti databaze a dostanou PWE_TEST_DOCS_DB=$db:db") or diag(join(' ', @{$test}[0 .. 12]));
+            is_deeply([@{$test}[-2 .. -1]], ['--', 't/54-docs-web.t'], "run-tests.sh PWE_TEST_DB=$db: argumenty se predaji prove");
+            is_deeply([map { join(' ', @{$_}[0 .. 1]) } grep { $_->[0] =~ /\A(?:network|run|rm)\z/ } @all], ['network create', 'run -d', 'run --rm', 'rm -f', 'network rm'],
+                "run-tests.sh PWE_TEST_DB=$db: poradi sit, databaze, testy, uklid kontejneru a site");
+            ok(scalar(grep { $_->[0] eq 'rm' and $_->[-1] eq $name } @all) && scalar(grep { $_->[0] eq 'network' and $_->[1] eq 'rm' and $_->[2] eq $net } @all), "run-tests.sh PWE_TEST_DB=$db: uklizi prave svuj kontejner a svou sit");
+            like($err, qr/^\[run-tests\] databaze $db: image \Q$w->{'image'}\E, kontejner \Q$name\E$/m, "run-tests.sh PWE_TEST_DB=$db: vypise image a kontejner databaze");
+            ok(!-e $LOCK, "run-tests.sh PWE_TEST_DB=$db: zamek pracovni kopie po behu neexistuje");
+        }
+        # bez PWE_TEST_DB se zadna databaze nespousti a testy zadnou adresu nedostanou
+        log_reset();
+        sh({%git}, $run_tests, 't/54-docs-web.t');
+        is(scalar(grep { $_->[0] =~ /\A(?:network|exec|rm)\z/ or grep { /PWE_TEST_DOCS_DB/ } @{$_} } calls('docker')), 0, 'run-tests.sh bez PWE_TEST_DB: zadna databaze, sit ani PWE_TEST_DOCS_DB');
+        # vlastni image databaze; uklid i po neuspesnych testech
+        log_reset();
+        ($rc, $out, $err) = sh({%git, PWE_TEST_DB => 'mariadb', PWE_TEST_DB_IMAGE => 'mariadb:11.4', FAKE_DOCKER_RUN_RC => 5}, $run_tests);
+        is($rc, 5, 'run-tests.sh PWE_TEST_DB: navratovy kod = navratovy kod testu');
+        is(((grep { $_->[0] eq 'run' and ($_->[1] || '') eq '-d' } calls('docker'))[0] || [''])->[-1], 'mariadb:11.4', 'run-tests.sh: PWE_TEST_DB_IMAGE urcuje image databaze');
+        is(scalar(grep { ($_->[0] eq 'rm' and $_->[1] eq '-f') or ($_->[0] eq 'network' and $_->[1] eq 'rm') } calls('docker')), 2, 'run-tests.sh PWE_TEST_DB: kontejner i sit se uklidi i po neuspesnych testech');
+        # databaze, ktera se nespusti: testy se nepousteji, sit se uklidi
+        log_reset();
+        ($rc, $out, $err) = sh({%git, PWE_TEST_DB => 'postgres', FAKE_DOCKER_DB_RC => 125}, $run_tests);
+        is($rc, 125, 'run-tests.sh PWE_TEST_DB: kontejner databaze se nespustil -> jeho navratovy kod');
+        is(scalar(grep { $_->[0] eq 'run' and ($_->[1] || '') ne '-d' } calls('docker')), 0, 'run-tests.sh PWE_TEST_DB: bez databaze se testy nespusti');
+        is(scalar(grep { $_->[0] eq 'network' and $_->[1] eq 'rm' } calls('docker')), 1, 'run-tests.sh PWE_TEST_DB: sit se uklidi i po neuspesnem startu databaze');
+        ok(!-e $LOCK, 'run-tests.sh PWE_TEST_DB: zamek se uvolni i po neuspesnem startu databaze');
+        # neznamy profil
+        log_reset();
+        ($rc, $out, $err) = sh({%git, PWE_TEST_DB => 'sqlite'}, $run_tests);
+        is($rc, 2, 'run-tests.sh: neznamy PWE_TEST_DB -> kod 2');
+        like($err, qr/^\[run-tests\] PWE_TEST_DB='sqlite' neni mariadb, mysql ani postgres$/m, 'run-tests.sh: neznamy PWE_TEST_DB -> hlaska');
+        is(scalar(grep { $_->[0] =~ /\A(?:run|network|exec)\z/ } calls('docker')), 0, 'run-tests.sh: neznamy PWE_TEST_DB -> nic se nespousti');
+        ok(!-e $LOCK, 'run-tests.sh: neznamy PWE_TEST_DB -> zamek uvolnen');
+    }
 
     # perl-compile.sh
     log_reset();
@@ -1117,6 +1171,24 @@ EOS
     ok(has_pair(\@args, '-e', 'QS=page=kontakt&func=default') && has_pair(\@args, '-e', 'METHOD=GET') && has_pair(\@args, '-e', 'COOKIE=A=B') && has_pair(\@args, '-e', 'LOGLEVEL=4') && has_pair(\@args, '-e', 'SCRIPT=/pwe.fcgi'),
         'pwe-cgi.sh: request (query string, metoda, cookie, loglevel, skript) se preda v promennych');
     ok(!scalar(grep { $_ eq '--network' } @args) && !$has_db_env->(@args), 'pwe-cgi.sh: bez site pwe_default zadna --network ani prihlaseni k databazi');
+    ok(has_pair(\@args, '-e', 'CLI=0'), 'pwe-cgi.sh: bez --cli bezny request CGI');
+
+    # --cli: beh z prikazove radky
+    log_reset();
+    ($rc, $out, $err) = sh({%git}, $cgi, 'st.web', 'page=cron&func=minute', '--cli');
+    is($rc, 0, 'pwe-cgi.sh --cli: kod 0') or diag($err);
+    @args = @{(calls('docker', 'run'))[0] || []};
+    ok(has_pair(\@args, '-e', 'CLI=1') && has_pair(\@args, '-e', 'QS=page=cron&func=minute') && has_pair(\@args, '-e', 'LOGLEVEL='), 'pwe-cgi.sh --cli: priznak a parametry se predaji; bez --loglevel se uroven logu nevnucuje');
+    log_reset();
+    ($rc, $out, $err) = sh({%git, FAKE_DOCKER_RUN_RC => 4}, $cgi, 'st.web', 'page=cron&func=neni', '--cli');
+    is($rc, 4, 'pwe-cgi.sh --cli: navratovy kod enginu se vraci volajicimu');
+    foreach my $o (['--post', 'a=1'], ['--cookie', 'A=B'], ['--script', '/a.txt']) {
+        log_reset();
+        ($rc, $out, $err) = sh({%git}, $cgi, 'st.web', 'page=cron', '--cli', @{$o});
+        is($rc, 2, "pwe-cgi.sh --cli s $o->[0]: kod 2");
+        like($err, qr/Volba --cli nejde s \Q$o->[0]\E/, '... s vysvetlenim');
+        is(scalar(calls('docker', 'run')), 0, '... docker run se nespusti');
+    }
     is(scalar(calls('docker', 'ps')), 0, 'pwe-cgi.sh: bez site pwe_default se na kontejnery stacku nepta');
 
     # stack tehoz webu (sluzba fcgi)
@@ -1189,11 +1261,12 @@ EOS
     ($rc, $out, $err) = sh({%git, PWE_IMAGE_TAG => 'latest'}, $cgi, 'st.web');
     ok(has_pair((calls('docker', 'run'))[0] || [], 'ghcr.io/kukam/pwe-debugger:latest', '-c'), 'pwe-cgi.sh: PWE_IMAGE_TAG=latest -> image nastroju pwe-debugger:latest');
     # prostredi image se v kontejneru zahazuje (env -i): PWE_CONF_pwe_home a PWE_PROFILE zapecene v image webu
-    # (PWE_TEST_IMAGE=.../pwe-example-mariadb:...) request neovlivni
+    # (PWE_TEST_IMAGE=<image webu>) request neovlivni
     log_reset();
-    ($rc, $out, $err) = sh({%git, PWE_TEST_IMAGE => 'ghcr.io/kukam/pwe-example-mariadb:latest'}, $cgi, 'st.web');
+    ($rc, $out, $err) = sh({%git, PWE_TEST_IMAGE => 'registry.test/tym/mujweb:latest'}, $cgi, 'st.web');
     @args = @{(calls('docker', 'run'))[0] || []};
-    like($args[-1] || '', qr{exec env -i [^\n]*PWE_CONF_pwe_home="\$PWD/" PWE_CONF_pwe_core=/PWE/PWE/}, 'pwe-cgi.sh: engine bezi s cistym prostredim (env -i) a PWE_CONF_pwe_home = pracovni adresar webu');
+    like($args[-1] || '', qr{CONFV=\([^\n()]*PWE_CONF_pwe_home="\$PWD/" PWE_CONF_pwe_core=/PWE/PWE/ PWE_CONF_log_logout=STDERR\)}, 'pwe-cgi.sh: PWE_CONF_pwe_home = pracovni adresar webu (az za hodnotami z conf/local.env)');
+    is(scalar(() = ($args[-1] || '') =~ /exec env -i PATH="\$PATH" PERL5LIB="\$PWD:\/PWE\/PWE" "\$\{CONFV\[\@\]\}"/g), 2, 'pwe-cgi.sh: engine bezi s cistym prostredim (env -i), bezny request i --cli');
 }
 
 # Volani run-webapp.sh z Makefile (make run / restart / logs / down, s profilem i bez, s ARGS):
@@ -1329,78 +1402,124 @@ my @MAKE_RUN_CASES = (
 }
 
 # ---------------------------------------------------------------------------------------------
-# smoke-images.sh: co ktery image obsahuje - zavislostni image (pwe-base, pwe-mariadb, pwe-mysql,
-# pwe-postgres, pwe-debugger) jen knihovny, zadny kod enginu a zadny web; image vzorovych webu (pwe-example-*)
-# vychazeji ze sveho zakladu a obsahuji engine a vzorovy web. Srovnani s pracovni kopii (PWE/VERSION, seznam
-# i obsah souboru enginu a vzoroveho webu, entrypoint) jen u image, ktery ji odpovida - mistni image s tagem =
-# verze pracovni kopie, nebo vynucene volbou --tree. Image s jinym tagem (jina verze, latest) a image
-# z registru by srovnani hlasilo jako chybne, i kdyz jsou v poradku.
+# smoke-images.sh: zavislostni image (pwe-base, pwe-mariadb, pwe-mysql, pwe-postgres, pwe-debugger) jsou jen
+# knihovny, bez kodu enginu a bez webu. Sablonu Dockerfile webu overuji image webu z generatoru: po pwe-base
+# web bez databaze (radky web-static), po pwe-mariadb web s databazi (web-mariadb) - skript web zalozi
+# generatorem, sestavi nad kontrolovanym image, zkontroluje a docasny web i image po sobe uklidi. Entrypoint
+# zavislostniho image se s pracovni kopii srovnava jen u image, ktery ji odpovida (mistni image s tagem =
+# verze pracovni kopie, nebo --tree); image webu se z pracovni kopie stavi, srovnava se proto vzdy.
 # ---------------------------------------------------------------------------------------------
 {
     my $smoke = "$REPO/PWE/tools/smoke-images.sh";
-    my %git   = (FAKE_GIT_BRANCH => 'pwe.ai');
     my ($rc, $out, $err);
-    my @deps     = PWE::ToolEnv::image_names('deps');
-    my @examples = PWE::ToolEnv::image_names('examples');
-    # image vzoroveho webu: [jmeno, vzorovy web, profil, zakladni image]
-    my @samples = (['pwe-example-static', 'example.web', 'static', 'pwe-base'], ['pwe-example-mariadb', 'example-db.web', 'mariadb', 'pwe-mariadb'],
-        ['pwe-example-mysql', 'example-db.web', 'mysql', 'pwe-mysql'], ['pwe-example-postgres', 'example-db.web', 'postgres', 'pwe-postgres']);
+    my @deps = PWE::ToolEnv::image_names('deps');
+    # image webu z generatoru: [radek kontrol, profil, zakladni image]
+    my @webs = (['web-static', 'static', 'pwe-base'], ['web-mariadb', 'mariadb', 'pwe-mariadb']);
 
-    # Falesny docker pro smoke-images.sh (misto obecneho ze $T/bin). Jmeno image pozna z argumentu
-    # <registr>/<jmeno>:<tag>. Chovani:
-    #   FAKE_SMOKE_VERSION       obsah /PWE/PWE/VERSION v image vzoroveho webu; FAKE_SMOKE_LABEL = jeho popisek version
-    #                            (vychozi = verze); FAKE_SMOKE_DEPS_LABEL = popisek version zavislostnich image (vychozi prazdny)
-    #   FAKE_SMOKE_FILES         soubor s vystupem cksum pro soubory enginu v image ("<soucet> <velikost> ./<cesta>");
-    #                            FAKE_SMOKE_WEB_FILES / FAKE_SMOKE_DBWEB_FILES = totez pro vzorovy web example.web / example-db.web
+    # Generator webu bezi z kopie v docasnem stromu (PWE::ToolEnv tam uz je): docasny web zaklada do
+    # <tmp>/repo/webapps, ne do pracovni kopie.
+    my $generator = "$REPO/PWE/tools/new-webapp.pl";
+    copy("$TOOLS/new-webapp.pl", $generator) or die "Nelze zkopirovat tools/new-webapp.pl: $!";
+    chmod(0755, $generator);
+
+    # Falesny docker pro smoke-images.sh (misto obecneho ze $T/bin). Jmeno image pozna z argumentu:
+    # <registr>/pwe-<jmeno>:<tag> = zavislostni image, pwe-smoke-web:<pid>-<profil> = image webu z generatoru
+    # (name = web-<profil>, web = nazev docasneho webu pwe-smoke-<pid>-<profil>.web). Stav jednoho behu si
+    # uklada do adresare $FAKE_SMOKE_STATE: <name>.base = zaklad, nad kterym "sestavil" image webu (image webu
+    # existuje az po sestaveni), built = radky "<web> db|nodb" (web z generatoru v okamziku sestaveni).
+    # Chovani:
+    #   FAKE_SMOKE_VERSION       obsah /PWE/PWE/VERSION v image webu
+    #   FAKE_SMOKE_FILES         soubor s vystupem cksum pro soubory enginu v image webu ("<soucet> <velikost> ./<cesta>")
+    #   FAKE_SMOKE_WEB_FILES     soubory webu v image: same (= web z generatoru bez docasnych dat) | missing (chybi
+    #                            conf/web.conf) | extra (navic docasna data) | changed (conf/web.conf ma jiny obsah)
     #   FAKE_SMOKE_ENTRY         "<soucet> <velikost>" souboru /usr/local/bin/entrypoint.sh v image
     #   FAKE_SMOKE_MISSING       image (oddelene mezerou), ktere v lokalnim Dockeru nejsou
-    #   FAKE_SMOKE_OLD_BASE      image vzorovych webu, ktere jsou sestavene nad jinym zakladem, nez je mistni zakladni image;
-    #                            FAKE_SMOKE_NO_OWN_LAYERS = image vzorovych webu bez vlastnich vrstev (stejne vrstvy jako zaklad)
+    #   FAKE_SMOKE_MACHINE       vystup uname -m (vychozi x86_64)
+    #   FAKE_SMOKE_CONTEXT       vystup "docker context show" (vychozi default); FAKE_SMOKE_CONTEXT_RC = jeho navratovy kod
+    #   FAKE_SMOKE_BUILD_FAIL    image webu, jejichz sestaveni selze; FAKE_SMOKE_BUILD_NOLOAD = sestaveni skonci
+    #                            kodem 0, ale image v lokalnim Dockeru neni
+    #   FAKE_SMOKE_OLD_BASE      image webu sestavene nad jinym zakladem, nez je mistni zakladni image;
+    #                            FAKE_SMOKE_NO_OWN_LAYERS = image webu bez vlastnich vrstev (stejne vrstvy jako zaklad)
+    #   FAKE_SMOKE_WEB_TITLE / FAKE_SMOKE_WEB_BASE   popisky title / base.name image webu (vychozi = nazev webu / zaklad sestaveni)
+    #   FAKE_SMOKE_DEPS_LABEL    popisek version zavislostnich image (vychozi prazdny)
     #   FAKE_SMOKE_HAS_ENGINE    zavislostni image, ve kterych je kod enginu (/PWE/PWE); FAKE_SMOKE_HAS_WEB = je v nich web;
     #                            FAKE_SMOKE_HAS_ENV = maji zapecene PWE_CONF_pwe_home / PWE_PROFILE
-    #   FAKE_SMOKE_WEB_BAD       image, ve kterych kontrola vzoroveho webu (sh -c s --read-only) selze
-    #   FAKE_SMOKE_NOWARN        image, jejichz entrypoint pri startu serveru (FCGI_SOCKET_PATH, prikaz true) o vzorovem
-    #                            webu nevaruje; FAKE_SMOKE_WARN_EXTRA = image, ktere k varovani pridaji dalsi radek
-    #   FAKE_SMOKE_CGI           pwe-example-static, vychozi prikaz: ok (stranka) | status (Status: 500) | crash (engine spadne)
-    #   FAKE_SMOKE_CGI_RO        pwe-example-static, vychozi prikaz s --read-only: ok (jako FAKE_SMOKE_CGI) | rofs (engine
-    #                            narazi na souborovy system jen pro cteni a spadne) | rowarn (stranka, ale na stderr
+    #   FAKE_SMOKE_DEPS_USER     zavislostni image, ktere bezi pod neprivilegovanym uzivatelem
+    #   FAKE_SMOKE_WEB_BAD       image webu, ve kterych kontrola webu ze sestaveni (sh -c s --read-only) selze
+    #   FAKE_SMOKE_ROOT          image webu, ktere bezi jako root (Dockerfile webu bez instrukce USER)
+    #   FAKE_SMOKE_WARN          image webu, jejichz entrypoint pri startu serveru (FCGI_SOCKET_PATH, prikaz true) varuje
+    #   FAKE_SMOKE_CGI           web-static, vychozi prikaz: ok (stranka) | status (Status: 500) | crash (engine spadne)
+    #   FAKE_SMOKE_CGI_RO        web-static, vychozi prikaz s --read-only: ok (jako FAKE_SMOKE_CGI) | rofs (engine narazi
+    #                            na souborovy system jen pro cteni a spadne) | rowarn (stranka, ale na stderr
     #                            "Read-only file system")
-    #   FAKE_SMOKE_DB            databazove profily, vychozi prikaz: noconnect (skonci na pripojeni) | nodriver |
+    #   FAKE_SMOKE_DB            web-mariadb, vychozi prikaz: noconnect (skonci na pripojeni) | nodriver |
     #                            wrongconf (jina konfigurace nez profilu) | started (engine nabehl)
+    #   FAKE_SMOKE_HOLD          prvni kontejner z image webu po startu vytvori <soubor>.started a ceka, dokud
+    #                            soubor neexistuje (nejvys 30 s)
     # Vsechny ostatni kontroly v kontejneru prochazeji.
     spit("$T/bin-smoke/docker", <<'EOS', 0755);
 #!/bin/bash
 { printf 'docker'; for a in "$@"; do printf '\t%s' "${a//$'\n'/ }"; done; printf '\n'; } >> "$FAKE_LOG"
+in_list() { case " $2 " in *" $1 "*) return 0 ;; esac; return 1; }
+state="${FAKE_SMOKE_STATE:?}"
 name=""
+web=""
+base=""
 for a in "$@"; do
     case "$a" in
-        */pwe:* | */pwe-*:*) name="${a##*/}"; name="${name%%:*}" ;;
+        pwe-smoke-web:*-*)
+            tag="${a#pwe-smoke-web:}"
+            name="web-${tag#*-}"
+            web="pwe-smoke-${tag%%-*}-${tag#*-}.web"
+            case "$name" in
+                web-static) base="pwe-base" ;;
+                *)          base="pwe-${name#web-}" ;;
+            esac
+            ;;
+        */pwe:* | */pwe-*:*)
+            if [ -z "$name" ]; then name="${a##*/}"; name="${name%%:*}"; fi ;;
     esac
 done
-in_list() { case " $2 " in *" $1 "*) return 0 ;; esac; return 1; }
-example=0
-base=""
-case "$name" in
-    pwe-example-static) example=1; base="pwe-base" ;;
-    pwe-example-*)      example=1; base="pwe-${name#pwe-example-}" ;;
-esac
 case "$1 $2" in
+    "context show")
+        if [ "${FAKE_SMOKE_CONTEXT_RC:-0}" != 0 ]; then exit "$FAKE_SMOKE_CONTEXT_RC"; fi
+        echo "${FAKE_SMOKE_CONTEXT:-default}"
+        exit 0
+        ;;
+    "buildx build")
+        kind="nodb"
+        if [ -f "$FAKE_REPO/webapps/$web/conf/mariadb.conf" ]; then kind="db"; fi
+        if [ -f "$FAKE_REPO/webapps/$web/Dockerfile" ]; then printf '%s %s\n' "$web" "$kind" >> "$state/built"; fi
+        if in_list "$name" "${FAKE_SMOKE_BUILD_FAIL:-}"; then echo "ERROR: failed to solve: $base: not found" >&2; exit 1; fi
+        if in_list "$name" "${FAKE_SMOKE_BUILD_NOLOAD:-}"; then exit 0; fi
+        reg=""
+        tg=""
+        for a in "$@"; do
+            case "$a" in
+                PWE_IMAGE_REGISTRY=*) reg="${a#*=}" ;;
+                PWE_IMAGE_TAG=*)      tg="${a#*=}" ;;
+            esac
+        done
+        printf '%s/%s:%s\n' "$reg" "$base" "$tg" > "$state/$name.base"
+        exit 0
+        ;;
+    "image rm") exit 0 ;;
     "image inspect")
         if in_list "$name" "${FAKE_SMOKE_MISSING:-}"; then exit 1; fi
+        if [ -n "$web" ] && [ ! -f "$state/$name.base" ]; then exit 1; fi
         case "$*" in
-            *org.opencontainers.image.title*)   echo "$name" ;;
-            *org.opencontainers.image.version*) if [ "$example" = 1 ]; then echo "${FAKE_SMOKE_LABEL-$FAKE_SMOKE_VERSION}"; else echo "${FAKE_SMOKE_DEPS_LABEL:-}"; fi ;;
-            *org.opencontainers.image.revision*) if [ "$example" = 1 ]; then echo "${FAKE_SMOKE_REVISION:-}"; fi ;;
-            *org.opencontainers.image.created*)  if [ "$example" = 1 ]; then echo "${FAKE_SMOKE_CREATED:-}"; fi ;;
-            *"{{.Id}}"*)                        echo "sha256:0123456789abcdef0123456789abcdef" ;;
+            *org.opencontainers.image.title*)     if [ -n "$web" ]; then echo "${FAKE_SMOKE_WEB_TITLE:-$web}"; else echo "$name"; fi ;;
+            *org.opencontainers.image.base.name*) if [ -n "$web" ]; then echo "${FAKE_SMOKE_WEB_BASE:-$(cat "$state/$name.base")}"; fi ;;
+            *org.opencontainers.image.version*)   if [ -z "$web" ]; then echo "${FAKE_SMOKE_DEPS_LABEL:-}"; fi ;;
+            *"{{.Id}}"*)                          echo "sha256:0123456789abcdef0123456789abcdef" ;;
             *RootFS.Layers*)
-                if [ "$example" = 1 ]; then
+                if [ -n "$web" ]; then
                     if in_list "$name" "${FAKE_SMOKE_OLD_BASE:-}"; then
                         printf 'sha256:ubuntu\nsha256:stary-%s\n\n' "$base"
                     else
                         printf 'sha256:ubuntu\nsha256:%s\n\n' "$base"
                     fi
-                    if ! in_list "$name" "${FAKE_SMOKE_NO_OWN_LAYERS:-}"; then printf 'sha256:engine\nsha256:web-%s\n\n' "$name"; fi
+                    if ! in_list "$name" "${FAKE_SMOKE_NO_OWN_LAYERS:-}"; then printf 'sha256:engine\nsha256:%s\n\n' "$name"; fi
                 else
                     printf 'sha256:ubuntu\nsha256:%s\n\n' "$name"
                 fi
@@ -1411,43 +1530,60 @@ case "$1 $2" in
 esac
 if [ "$1" = run ]; then
     case "$*" in
-        *" uname -m")                                     echo "x86_64" ;;
-        *" cat /PWE/PWE/VERSION")                         printf '%s\n' "$FAKE_SMOKE_VERSION" ;;
-        *" cksum /usr/local/bin/entrypoint.sh")           printf '%s /usr/local/bin/entrypoint.sh\n' "$FAKE_SMOKE_ENTRY" ;;
-        *"-exec cksum "*" sh /PWE/PWE")                   cat "$FAKE_SMOKE_FILES" ;;
-        *"-exec cksum "*" sh /PWE/webapps/example.web")   cat "$FAKE_SMOKE_WEB_FILES" ;;
-        *"-exec cksum "*" sh /PWE/webapps/example-db.web") cat "$FAKE_SMOKE_DBWEB_FILES" ;;
+        *" uname -m")
+            if [ -n "$web" ] && [ -n "${FAKE_SMOKE_HOLD:-}" ]; then
+                : > "$FAKE_SMOKE_HOLD.started"
+                i=0
+                while [ ! -e "$FAKE_SMOKE_HOLD" ] && [ "$i" -lt 300 ]; do sleep 0.1; i=$((i + 1)); done
+            fi
+            echo "${FAKE_SMOKE_MACHINE:-x86_64}"
+            ;;
+        *" cat /PWE/PWE/VERSION")               printf '%s\n' "$FAKE_SMOKE_VERSION" ;;
+        *" cksum /usr/local/bin/entrypoint.sh") printf '%s /usr/local/bin/entrypoint.sh\n' "$FAKE_SMOKE_ENTRY" ;;
+        *"-exec cksum "*" sh /PWE/PWE")         cat "$FAKE_SMOKE_FILES" ;;
+        *"-exec cksum "*" sh /PWE/webapps/"*)
+            (cd "$FAKE_REPO/webapps/$web" && find . \( -type f -o -type l \) ! -path './ramdisk/*' ! -path './log/*' \
+                ! -path './sessions/*' ! -path './uploadfile/*' -exec cksum {} +) > "$state/web.lst"
+            case "${FAKE_SMOKE_WEB_FILES:-same}" in
+                same)    cat "$state/web.lst" ;;
+                missing) grep -v ' \./conf/web\.conf$' "$state/web.lst" ;;
+                extra)   cat "$state/web.lst"; echo "4242424242 7 ./ramdisk/templates/stary.tmplc" ;;
+                changed) sed 's|^[0-9]* [0-9]* \(\./conf/web\.conf\)$|1 2 \1|' "$state/web.lst" ;;
+            esac
+            ;;
         *"/PWE/PWE v zavislostnim image byt nema"*)
             if in_list "$name" "${FAKE_SMOKE_HAS_ENGINE:-}"; then echo "/PWE/PWE v zavislostnim image byt nema, je tam: Libs pwe.fcgi "; exit 1; fi ;;
         *"v /PWE/webapps byt nic nema"*)
-            if in_list "$name" "${FAKE_SMOKE_HAS_WEB:-}"; then echo "v /PWE/webapps byt nic nema, je tam: example-db.web "; exit 1; fi ;;
+            if in_list "$name" "${FAKE_SMOKE_HAS_WEB:-}"; then echo "v /PWE/webapps byt nic nema, je tam: stary.web "; exit 1; fi ;;
         *"v zavislostnim image byt nema (je "*)
             if in_list "$name" "${FAKE_SMOKE_HAS_ENV:-}"; then echo 'PWE_PROFILE v zavislostnim image byt nema (je "mariadb")'; exit 1; fi ;;
+        *"instrukce USER patri do Dockerfile webu"*)
+            if in_list "$name" "${FAKE_SMOKE_DEPS_USER:-}"; then echo "proces bezi pod uid 10001 - instrukce USER patri do Dockerfile webu, ne do zavislostniho image"; exit 1; fi ;;
+        *"ne 10001:10001 (instrukce USER v Dockerfile webu)"*)
+            if in_list "$name" "${FAKE_SMOKE_ROOT:-}"; then
+                echo "proces bezi jako 0:0, ne 10001:10001 (instrukce USER v Dockerfile webu)"
+                echo "conf je pro proces zapisovatelny"
+                exit 1
+            fi ;;
         *" FCGI_SOCKET_PATH=:7779 "*" true")
-            web="example-db.web"
-            if [ "$name" = pwe-example-static ]; then web="example.web"; fi
-            if ! in_list "$name" "${FAKE_SMOKE_NOWARN:-}"; then
-                echo "[entrypoint] VAROVANI: bezi vzorovy web $web zapeceny v image (ukazka: stranky s priklady vcetne nahravani souboru jsou dostupne komukoli) - neni urcen pro verejny provoz" >&2
-            fi
-            if in_list "$name" "${FAKE_SMOKE_WARN_EXTRA:-}"; then echo "[entrypoint] VAROVANI: neznamy PWE_PROFILE='x'" >&2; fi
-            ;;
+            if in_list "$name" "${FAKE_SMOKE_WARN:-}"; then echo "[entrypoint] VAROVANI: neznamy PWE_PROFILE='x'" >&2; fi ;;
         *" SCRIPT_FILENAME=/pwe.fcgi "*)
-            if [ "$name" = pwe-example-static ]; then
+            if [ "$name" = web-static ]; then
                 case "$*" in
                     *" --read-only "*)
                         case "${FAKE_SMOKE_CGI_RO:-ok}" in
-                            rofs)   echo "[E] Libs::Pages:345 :: mkdir /PWE/webapps/example.web/ramdisk/templates//PWE: Read-only file system" >&2; exit 30 ;;
-                            rowarn) echo "mkdir: cannot create directory '/PWE/webapps/example.web/temp': Read-only file system" >&2 ;;
+                            rofs)   echo "[E] Libs::Pages:345 :: mkdir /PWE/webapps/$web/ramdisk/templates//PWE: Read-only file system" >&2; exit 30 ;;
+                            rowarn) echo "mkdir: cannot create directory '/PWE/webapps/$web/temp': Read-only file system" >&2 ;;
                         esac
                         ;;
                 esac
                 case "${FAKE_SMOKE_CGI:-ok}" in
-                    ok)     printf 'Set-Cookie: X=1\r\nContent-Type: text/html; charset=UTF-8\r\n\r\n<html><body>vzor</body></html>\n' ;;
+                    ok)     printf 'Set-Cookie: X=1\r\nContent-Type: text/html; charset=UTF-8\r\n\r\n<html><body>web</body></html>\n' ;;
                     status) printf 'Status: 500 Internal Server Error\r\nContent-Type: text/html\r\n\r\n<html></html>\n' ;;
                     crash)  echo "Can't locate Template.pm in @INC" >&2; exit 2 ;;
                 esac
             else
-                profile="${name#pwe-example-}"
+                profile="${name#web-}"
                 case "${FAKE_SMOKE_DB:-noconnect}" in
                     noconnect) printf '[E] Libs::MyDBI:204 :: Connect to %s dbid:db1 connect_status:0 error:2005 Unknown host\npwe.fcgi: Unable connect to db1, poolid 0 bye...\n' "$profile" >&2; exit 255 ;;
                     nodriver)  echo "install_driver(mysql) failed: Can't locate DBD/mysql.pm in @INC" >&2; exit 255 ;;
@@ -1457,14 +1593,14 @@ if [ "$1" = run ]; then
             fi
             ;;
         *" --read-only "*)
-            if in_list "$name" "${FAKE_SMOKE_WEB_BAD:-}"; then echo "chybi pracovni adresar /PWE/webapps/vzor/log (ma vzniknout pri sestaveni)"; exit 1; fi ;;
+            if in_list "$name" "${FAKE_SMOKE_WEB_BAD:-}"; then echo "chybi pracovni adresar /PWE/webapps/$web/log (ma vzniknout pri sestaveni)"; exit 1; fi ;;
     esac
 fi
 exit 0
 EOS
 
-    # kopie repozitare v docasnem stromu: entrypoint, vzorove weby a .dockerignore (docasna data, conf/database.conf
-    # a testy enginu se do image nedostanou)
+    # kopie repozitare v docasnem stromu: entrypoint, par souboru enginu a .dockerignore (docasna data webu,
+    # conf/database.conf a testy enginu se do image nedostanou)
     make_path("$REPO/PWE/docker");
     copy("$ROOT/docker/entrypoint.sh", "$REPO/PWE/docker/entrypoint.sh") or die "Nelze zkopirovat docker/entrypoint.sh: $!";
     spit("$REPO/PWE/docker/Dockerfile", "FROM scratch\n");
@@ -1472,15 +1608,7 @@ EOS
     # image s pracovni kopii jsou potreba aspon tri soubory enginu)
     make_path("$REPO/PWE/Libs");
     spit("$REPO/PWE/Libs/$_.pm", "package Libs::$_;\n1;\n") foreach (qw(Config Log Validate));
-    spit("$REPO/.dockerignore", "webapps/*/ramdisk\nwebapps/*/log\nwebapps/*/conf/database.conf\nPWE/t\n");
-    foreach my $web (qw(example.web example-db.web)) {
-        spit("$REPO/webapps/$web/conf/web.conf",                  "{}\n");
-        spit("$REPO/webapps/$web/Pages/default/default.pm",       "1;\n");
-        spit("$REPO/webapps/$web/ramdisk/templates/stary.tmplc", 'x');
-        spit("$REPO/webapps/$web/log/pwe.log",                    'x');
-    }
-    spit("$REPO/webapps/example-db.web/conf/mariadb.conf", "{}\n");
-    symlink('mariadb.conf', "$REPO/webapps/example-db.web/conf/database.conf") or die "symlink: $!";
+    spit("$REPO/.dockerignore", "webapps/*/ramdisk\nwebapps/*/log\nwebapps/*/sessions\nwebapps/*/uploadfile\nwebapps/*/conf/database.conf\nPWE/t\n");
 
     # Kontrolni soucty "v image" pocita tentyz program jako smoke-images.sh (cksum): radky "<soucet> <velikost> ./<cesta>".
     # cksum_of(adresar, cesty...) = vystup cksum pro soubory v adresari; soubor, ktery v adresari neni (jen "v image"),
@@ -1518,174 +1646,122 @@ EOS
     ok((grep { $_ eq 'Libs/Config.pm' } @tree) && (grep { $_ eq 'VERSION' } @tree) && !(grep { m{^(?:t|docker|tools)/} } @tree), 'falesny image: soubory enginu = kopie PWE/ bez t/, docker/ a tools/');
     my $same_engine = $cksum_of->("$REPO/PWE", @tree);
     spit("$T/smoke-same.lst", $same_engine);
-    # stary image: jeden soubor chybi (Libs/Log.pm), jeden je navic (Libs/JenVImage.pm) a jeden ma jiny obsah
+    # jiny engine v image: jeden soubor chybi (Libs/Log.pm), jeden je navic (Libs/JenVImage.pm) a jeden ma jiny obsah
     # (Libs/Config.pm - stejna cesta, jiny soucet)
     (my $other_engine = $cksum_of->("$REPO/PWE", (grep { $_ ne 'Libs/Log.pm' } @tree), 'Libs/JenVImage.pm')) =~ s{^\d+ \d+ (\./Libs/Config\.pm)$}{1 2 $1}m or die 'Libs/Config.pm neni v seznamu';
     spit("$T/smoke-other.lst", $other_engine);
-    # jen jiny obsah jednoho souboru (image sestaveny pred posledni zmenou enginu; seznam souboru je stejny)
+    # jen jiny obsah jednoho souboru (seznam souboru je stejny)
     (my $changed_engine = $same_engine) =~ s{^\d+ \d+ (\./Libs/Validate\.pm)$}{1 2 $1}m or die 'Libs/Validate.pm neni v seznamu';
     spit("$T/smoke-changed.lst", $changed_engine);
-    # soubory vzorovych webu "v image": bez docasnych dat; symlink conf/database.conf zaklada az Dockerfile webu
-    # (v kontextu sestaveni neni a do srovnani se nepocita)
-    spit("$T/smoke-web.lst",   $cksum_of->("$REPO/webapps/example.web", 'conf/web.conf', 'Pages/default/default.pm'));
-    spit("$T/smoke-dbweb.lst", $cksum_of->("$REPO/webapps/example-db.web", 'conf/web.conf', 'conf/mariadb.conf', 'conf/database.conf', 'Pages/default/default.pm'));
-    spit("$T/smoke-web-other.lst",   $cksum_of->("$REPO/webapps/example.web", 'conf/web.conf', 'ramdisk/templates/stary.tmplc'));
-    spit("$T/smoke-dbweb-other.lst", $cksum_of->("$REPO/webapps/example-db.web", 'conf/web.conf', 'conf/mariadb.conf', 'Pages/default/default.pm', 'Pages/stara/stara.pm'));
-    (my $dbweb_changed = slurp("$T/smoke-dbweb.lst")) =~ s{^\d+ \d+ (\./conf/web\.conf)$}{1 2 $1}m or die 'conf/web.conf neni v seznamu';
-    spit("$T/smoke-dbweb-changed.lst", $dbweb_changed);
     my ($entry_sum) = $cksum_of->("$REPO/PWE/docker", 'entrypoint.sh') =~ /^(\d+ \d+) /;
 
-    # image = pracovni kopie / image jine verze (jina verze, jine soubory, jiny entrypoint)
-    my %same  = (FAKE_SMOKE_VERSION => $VERSION, FAKE_SMOKE_FILES => "$T/smoke-same.lst",  FAKE_SMOKE_WEB_FILES => "$T/smoke-web.lst",       FAKE_SMOKE_DBWEB_FILES => "$T/smoke-dbweb.lst",       FAKE_SMOKE_ENTRY => $entry_sum);
-    my %other = (FAKE_SMOKE_VERSION => '1.0.0',  FAKE_SMOKE_FILES => "$T/smoke-other.lst", FAKE_SMOKE_WEB_FILES => "$T/smoke-web-other.lst", FAKE_SMOKE_DBWEB_FILES => "$T/smoke-dbweb-other.lst", FAKE_SMOKE_ENTRY => '1 2');
+    # image = pracovni kopie
+    my %same  = (FAKE_SMOKE_VERSION => $VERSION, FAKE_SMOKE_FILES => "$T/smoke-same.lst", FAKE_SMOKE_ENTRY => $entry_sum);
+    my $STATE = "$T/smoke-state";
+    my $smoke_env = sub { my ($env) = @_; return {PATH => "$T/bin-smoke:$T/bin:$SYS_PATH", FAKE_REPO => $REPO, FAKE_SMOKE_STATE => $STATE, %{$env}}; };
     my $run_smoke = sub {
         my ($env, @args) = @_;
         log_reset();
-        return sh({PATH => "$T/bin-smoke:$T/bin:$SYS_PATH", %git, %{$env}}, $smoke, @args);
+        remove_tree($STATE);
+        make_path($STATE);
+        return sh($smoke_env->($env), $smoke, @args);
     };
     my $tree_checks = sub { return scalar(grep { / cksum / } map { join(' ', @{$_}) } calls('docker', 'run')); };    # vypisy souctu z image (soubory enginu a webu, entrypoint)
-    my $E = 'pwe-example-static';    # image vzoroveho webu, na kterem se overuje srovnani s pracovni kopii (se zakladem pwe-base)
-    my @one = ('pwe-base', $E);
+    my $leftovers   = sub { return [map { s{^.*/}{}r } glob("$REPO/webapps/pwe-smoke-*")]; };                        # docasne weby, ktere po behu zustaly
+    my $builds      = sub { return grep { @{$_} >= 2 and $_->[1] eq 'build' } calls('docker', 'buildx'); };
+    my $removed     = sub { return [map { $_->[-1] } grep { @{$_} >= 2 and $_->[1] eq 'rm' } calls('docker', 'image')]; };
+    my $fails       = sub { my ($o) = @_; return scalar(() = $o =~ /^FAIL /mg); };
+    # nazev docasneho webu z radku kontrol (web-static -> pwe-smoke-<pid>-static.web)
+    my $web_of = sub {
+        my ($o, $label) = @_;
+        my ($w) = $o =~ /^OK   \Q$label\E: generator zalozi web [^\n]*: webapps\/(pwe-smoke-\d+-\w+\.web)$/m;
+        return defined($w) ? $w : '';
+    };
+    my $W   = 'web-static';    # image webu z generatoru, na kterem se overuje vetsina chovani (zaklad pwe-base)
+    my @one = ('pwe-base');
 
-    # --- image vzoroveho webu: mistni image s tagem = verze pracovni kopie se srovnava ---
+    # --- pwe-base a image webu bez databaze: web z generatoru, sestaveni, kontroly, uklid ---
     ($rc, $out, $err) = $run_smoke->({%same}, @one);
-    is($rc, 0, 'smoke-images.sh: mistni image verze pracovni kopie shodny s pracovni kopii -> kod 0') or diag($out . $err);
-    like($out, qr/^OK   $E: VERSION = \Q$VERSION\E \(PWE\/VERSION pracovni kopie\)$/m, 'smoke-images.sh: mistni image verze -> VERSION se srovnava s PWE/VERSION');
-    like($out, qr/^OK   $E: popisky image: title=$E, version=\Q$VERSION\E \(revision=neuvedena, created=neuveden\)$/m, 'smoke-images.sh: mistni image verze -> popisek version se srovnava s PWE/VERSION (commit a cas buildu se jen vypisuji)');
-    like($out, qr/^OK   $E: soubory enginu v \/PWE\/PWE = pracovni kopie PWE\/ \(seznam i obsah; .*\): \d+ souboru$/m, 'smoke-images.sh: mistni image verze -> soubory enginu (seznam i obsah) se srovnavaji s pracovni kopii');
-    like($out, qr/^OK   $E: soubory vzoroveho webu v \/PWE\/webapps\/example\.web = pracovni kopie webapps\/example\.web \(seznam i obsah; bez \.dockerignore\): 2 souboru$/m, 'smoke-images.sh: mistni image verze -> soubory vzoroveho webu (seznam i obsah) se srovnavaji s pracovni kopii');
-    like($out, qr/^OK   $E: entrypoint v image \(\/usr\/local\/bin\/entrypoint\.sh\) = PWE\/docker\/entrypoint\.sh pracovni kopie$/m, 'smoke-images.sh: mistni image verze -> entrypoint se srovnava s pracovni kopii');
-    like($out, qr/^OK   pwe-base: entrypoint v image \(\/usr\/local\/bin\/entrypoint\.sh\) = PWE\/docker\/entrypoint\.sh pracovni kopie$/m, 'smoke-images.sh: entrypoint se srovnava i u zavislostniho image (jediny soubor, ktery z pracovni kopie obsahuje)');
-    like($out, qr/^OK   $E: vychazi z image pwe-base tehoz tagu \(vrstvy zakladu jsou zacatkem vrstev image\): 2 vrstev zakladu$/m, 'smoke-images.sh: image vzoroveho webu vychazi z mistniho zakladniho image (vrstvy zakladu jsou zacatkem jeho vrstev)');
+    is($rc, 0, 'smoke-images.sh pwe-base: zavislostni image i image webu z generatoru v poradku -> kod 0') or diag($out . $err);
+    my $web = $web_of->($out, $W);
+    like($web, qr/^pwe-smoke-\d+-static\.web$/, 'smoke-images.sh: po kontrolach pwe-base zalozi generator docasny web bez databaze');
+    like($out, qr/^OK   $W: generator zalozi web bez databaze \(PWE\/tools\/new-webapp\.pl\): webapps\/\Q$web\E$/m, 'smoke-images.sh: web bez databaze zaklada generator bez --db');
+    my ($pid) = $web =~ /^pwe-smoke-(\d+)-/;
+    my $ref = 'pwe-smoke-web:' . ($pid // '') . '-static';
+    my $w   = quotemeta($web);
+    like($out, qr/^OK   $W: Dockerfile webu se sestavi nad ghcr\.io\/kukam\/pwe-base:\Q$VERSION\E \(engine z pracovni kopie, builder default\)$/m, 'smoke-images.sh: Dockerfile webu se stavi nad kontrolovanym image (registr a tag kontrol)');
+    like($out, qr/^OK   $W: kontejner se spusti pres entrypoint image /m, 'smoke-images.sh: z image webu se spusti kontejner');
+    like($out, qr/^OK   $W: vychazi z kontrolovaneho image pwe-base \(vrstvy zakladu jsou zacatkem vrstev image\): 2 vrstev zakladu$/m, 'smoke-images.sh: image webu vychazi z kontrolovaneho zakladniho image');
+    like($out, qr/^OK   $W: perl -c pwe\.fcgi$/m, 'smoke-images.sh: image webu - perl -c pwe.fcgi (image obsahuje engine)');
+    like($out, qr/^OK   $W: obsah \/PWE \(LICENSE, PWE, webapps\) a \/PWE\/PWE \(soubory a adresare enginu, bez t\/, docker\/ a tools\/\)$/m, 'smoke-images.sh: image webu - obsah /PWE a /PWE/PWE');
+    like($out, qr/^OK   $W: VERSION = \Q$VERSION\E \(PWE\/VERSION pracovni kopie\)$/m, 'smoke-images.sh: image webu - verze enginu = PWE/VERSION');
+    like($out, qr/^OK   $W: popisky image: title=$w, base\.name=ghcr\.io\/kukam\/pwe-base:\Q$VERSION\E$/m, 'smoke-images.sh: image webu - popisky title = nazev webu a base.name = zakladni image');
+    like($out, qr/^OK   $W: soubory enginu v \/PWE\/PWE = pracovni kopie PWE\/ \(seznam i obsah; bez t\/, docker\/, tools\/ a \.dockerignore\): \d+ souboru$/m, 'smoke-images.sh: image webu - soubory enginu (seznam i obsah) = pracovni kopie');
+    like($out, qr/^OK   $W: web $w ze sestaveni \(--read-only: entrypoint nic nezalozi\): /m, 'smoke-images.sh: image webu - web tak, jak ho zalozilo sestaveni');
+    like($out, qr/^OK   $W: soubory webu v \/PWE\/webapps\/$w = web z generatoru webapps\/$w \(seznam i obsah; bez \.dockerignore\): \d+ souboru$/m, 'smoke-images.sh: image webu - soubory webu (seznam i obsah) = web z generatoru');
+    like($out, qr/^OK   $W: entrypoint pri startu serveru \(FCGI_SOCKET_PATH\) nic nevypise \(zadne varovani\)$/m, 'smoke-images.sh: image webu - entrypoint pri startu serveru nevaruje');
+    like($out, qr/^OK   $W: proces nebezi jako root \(uid 10001\): zapisuje jen do ramdisk, sessions, uploadfile a log; kod enginu, kod webu ani conf\/ prepsat nemuze$/m, 'smoke-images.sh: image webu - proces bezi pod uid 10001 a zapisuje jen do pracovnich adresaru');
+    like($out, qr/^OK   $W: vychozi prikaz image: jeden request v rezimu CGI vrati stranku webu $w$/m, 'smoke-images.sh: image webu bez databaze - vychozi prikaz vrati stranku webu');
+    like($out, qr/^OK   $W: vychozi prikaz image s korenovym souborovym systemem jen pro cteni \(--read-only, pracovni adresare webu jako tmpfs\): jeden request v rezimu CGI vrati stranku webu $w$/m,
+        'smoke-images.sh: image webu bez databaze - vychozi prikaz vrati stranku i s korenovym souborovym systemem jen pro cteni');
+    like($out, qr/^OK   pwe-base: entrypoint v image \(\/usr\/local\/bin\/entrypoint\.sh\) = PWE\/docker\/entrypoint\.sh pracovni kopie$/m, 'smoke-images.sh: entrypoint zavislostniho image se srovnava s pracovni kopii (jediny soubor, ktery z ni obsahuje)');
     unlike($out, qr/^(?:SKIP|FAIL)/m, 'smoke-images.sh: mistni image verze -> nic se nepreskakuje ani neselze');
-    like($err, qr/^\[smoke-images\] registr=ghcr\.io\/kukam tag=\Q$VERSION\E verze=\Q$VERSION\E .*srovnani-s-pracovni-kopii=ano image=pwe-base $E$/m, 'smoke-images.sh: uvodni radek - vychozi tag = verze z PWE/VERSION, srovnava se s pracovni kopii');
+    unlike($out, qr/^\w+\s+$W: (?:bez kodu enginu|bez webu|zavislostni image bezi jako root|Perl moduly zakladu)/m, 'smoke-images.sh: image webu se nekontroluje jako zavislostni image');
+    like($err, qr/^\[smoke-images\] registr=ghcr\.io\/kukam tag=\Q$VERSION\E verze=\Q$VERSION\E .*srovnani-s-pracovni-kopii=ano image=pwe-base image-webu=web-static$/m, 'smoke-images.sh: uvodni radek - vychozi tag = verze z PWE/VERSION, image a image webu z generatoru');
     like($err, qr/^\[smoke-images\] OK: \d+ kontrol$/m, 'smoke-images.sh: souhrn bez preskocenych kontrol');
     is(scalar(calls('git')), 0, 'smoke-images.sh: git se nevola (tag pracovni kopie = verze, ne vetev)');
+    # sestaveni image webu: builder s ovladacem docker, zaklad = kontrolovany image, kontext = koren repozitare
+    my @b = $builds->();
+    is(scalar(@b), 1, 'smoke-images.sh pwe-base: jedno sestaveni image webu (docker buildx build)');
+    my $b = $b[0] || [];
+    ok(has_pair($b, '--builder', 'default') && (grep { $_ eq '--load' } @{$b}), 'smoke-images.sh: sestaveni builderem aktualniho kontextu dockeru (vidi lokalni image) s --load');
+    ok(has_pair($b, '-f', "$REPO/webapps/$web/Dockerfile") && @{$b} && $b->[-1] eq $REPO, 'smoke-images.sh: stavi se Dockerfile webu z generatoru, kontext = koren repozitare');
+    ok(has_pair($b, '--build-arg', 'PWE_IMAGE_REGISTRY=ghcr.io/kukam') && has_pair($b, '--build-arg', "PWE_IMAGE_TAG=$VERSION"), 'smoke-images.sh: zaklad sestaveni = registr a tag kontrolovanych image');
+    ok(has_pair($b, '-t', $ref), 'smoke-images.sh: image webu dostane docasne jmeno pwe-smoke-web:<pid>-<profil> (jen v lokalnim Dockeru)');
+    ok(!(grep { $_ eq '--platform' or $_ eq '--push' or /^--pull/ } @{$b}), 'smoke-images.sh: sestaveni bez --platform (vychozi platforma), bez --push a bez stahovani zakladu');
+    is(slurp("$STATE/built"), "$web nodb\n", 'smoke-images.sh: v okamziku sestaveni existuje web z generatoru s Dockerfile (bez konfigurace databaze)');
+    is(scalar(grep { $_->[0] eq 'context' } calls('docker')), 1, 'smoke-images.sh: builder se zjistuje z aktualniho kontextu dockeru (docker context show)');
+    # uklid: docasny web ani image po behu nezustanou
+    is_deeply($leftovers->(), [], 'smoke-images.sh: po behu ve webapps/ nezustane docasny web z generatoru');
+    is_deeply($removed->(), [$ref], 'smoke-images.sh: docasny image webu se z lokalniho Dockeru odstrani (docker image rm -f)');
+    ok(-f "$REPO/webapps/st.web/conf/web.conf" && -f "$REPO/webapps/db.web/conf/mariadb.conf", 'smoke-images.sh: ostatni weby ve webapps/ zustavaji beze zmeny');
     my @all_runs = calls('docker', 'run');
-    ok(@all_runs > 10 && !(grep { my $r = $_; !(grep { $_ eq "ghcr.io/kukam/pwe-base:$VERSION" or $_ eq "ghcr.io/kukam/$E:$VERSION" } @{$r}) } @all_runs), 'smoke-images.sh: vsechny kontejnery bezi z image <registr>/<image>:<verze>');
+    ok(@all_runs > 10 && !(grep { my $r = $_; !(grep { $_ eq "ghcr.io/kukam/pwe-base:$VERSION" or $_ eq $ref } @{$r}) } @all_runs), 'smoke-images.sh: kontejnery bezi z image <registr>/<image>:<verze> a z docasneho image webu');
     ok(!(grep { my $r = $_; !(has_pair($r, '--pull', 'never') && has_pair($r, '--network', 'none')) } @all_runs), 'smoke-images.sh: kontejnery bezi jen z lokalniho image (--pull never) a bez site (--network none)');
-    is($tree_checks->(), 4, 'smoke-images.sh: z image se ctou soucty souboru enginu, vzoroveho webu a entrypointu obou image');
-    ($rc, $out, $err) = $run_smoke->({%same, FAKE_SMOKE_REVISION => $HEAD, FAKE_SMOKE_CREATED => '2026-11-16T12:00:00Z'}, @one);
-    like($out, qr/^OK   $E: popisky image: title=$E, version=\Q$VERSION\E \(revision=$HEAD, created=2026-11-16T12:00:00Z\)$/m, 'smoke-images.sh: commit a cas buildu image vzoroveho webu se vypisuji');
-
-    # stary mistni image (jina verze, jine soubory, jiny entrypoint) je FAIL
-    ($rc, $out, $err) = $run_smoke->({%other}, @one);
-    is($rc, 1, 'smoke-images.sh: mistni image, ktery se od pracovni kopie lisi -> kod 1 (stary image)');
-    like($out, qr/^FAIL $E: VERSION = \Q$VERSION\E \(PWE\/VERSION pracovni kopie\)\n\s+v image je verze 1\.0\.0, v pracovni kopii \Q$VERSION\E$/m, 'smoke-images.sh: stary image -> FAIL verze');
-    like($out, qr/^FAIL $E: popisky image: title=$E, version=\Q$VERSION\E\n\s+popisek org\.opencontainers\.image\.version je '1\.0\.0', ocekavano '\Q$VERSION\E' \(PWE\/VERSION\)$/m, 'smoke-images.sh: stary image -> FAIL popisku version');
-    like($out, qr/^FAIL $E: soubory enginu .*\n\s+v image chybi .*\n\s+Libs\/Log\.pm\n\s+v image navic .*\n\s+Libs\/JenVImage\.pm\n\s+v image maji jiny obsah nez v pracovni kopii \(image je starsi nez posledni zmena - sestav znovu: make images\):\n\s+Libs\/Config\.pm$/m,
-        'smoke-images.sh: stary image -> FAIL souboru enginu (chybi, navic i jiny obsah)');
-    like($out, qr/^FAIL $E: entrypoint v image .*\n\s+obsah se lisi \(cksum v image: 1 2, v pracovni kopii: \Q$entry_sum\E\) - image je starsi nez posledni zmena entrypointu; sestav znovu: make images$/m, 'smoke-images.sh: stary image -> FAIL entrypointu (obsah se lisi)');
-    like($out, qr/^FAIL pwe-base: entrypoint v image /m, 'smoke-images.sh: stary zavislostni image -> FAIL entrypointu');
-
-    # stejny seznam souboru, ale jiny OBSAH jednoho souboru enginu / vzoroveho webu (image sestaveny pred posledni zmenou)
-    ($rc, $out, $err) = $run_smoke->({%same, FAKE_SMOKE_FILES => "$T/smoke-changed.lst"}, @one);
-    is($rc, 1, 'smoke-images.sh: soubor enginu ma v image jiny obsah nez v pracovni kopii -> kod 1');
-    like($out, qr/^FAIL $E: soubory enginu .*\n\s+v image maji jiny obsah nez v pracovni kopii .*\n\s+Libs\/Validate\.pm$/m, 'smoke-images.sh: jiny obsah souboru enginu -> FAIL jmenuje soubor');
-    unlike($out, qr/v image chybi|v image navic/, 'smoke-images.sh: jiny obsah souboru enginu -> seznam souboru se nelisi (nic nechybi ani neni navic)');
-    is(scalar(() = $out =~ /^FAIL /mg), 1, 'smoke-images.sh: jiny obsah jednoho souboru enginu -> prave jeden FAIL');
-    ($rc, $out, $err) = $run_smoke->({%same, FAKE_SMOKE_DBWEB_FILES => "$T/smoke-dbweb-changed.lst"}, 'pwe-mariadb', 'pwe-example-mariadb');
-    is($rc, 1, 'smoke-images.sh: soubor vzoroveho webu ma v image jiny obsah nez v pracovni kopii -> kod 1');
-    like($out, qr/^FAIL pwe-example-mariadb: soubory vzoroveho webu v \/PWE\/webapps\/example-db\.web .*\n\s+v image maji jiny obsah nez v pracovni kopii .*\n\s+conf\/web\.conf$/m, 'smoke-images.sh: jiny obsah souboru vzoroveho webu -> FAIL jmenuje soubor');
-
-    # image s jinym tagem (PWE_IMAGE_TAG != verze pracovni kopie; i latest): srovnani se preskoci, overi se vnitrni soulad
-    foreach my $tag ('latest', '1.0.0') {
-        ($rc, $out, $err) = $run_smoke->({%other, PWE_IMAGE_TAG => $tag}, @one);
-        is($rc, 0, "smoke-images.sh: image s tagem $tag v poradku -> kod 0 (bez srovnani s pracovni kopii)") or diag($out . $err);
-        like($out, qr/^SKIP $E: srovnani s pracovni kopii \(PWE\/VERSION, soubory enginu a vzoroveho webu, entrypoint\)\n\s+tag \Q$tag\E neni verze teto pracovni kopie \(\Q$VERSION\E\) - [^\n]*; overuje se jen vnitrni soulad image \(vynuceni srovnani: --tree\)$/m,
-            "smoke-images.sh: image vzoroveho webu s tagem $tag -> SKIP s vysvetlenim a radou --tree");
-        like($out, qr/^SKIP pwe-base: srovnani s pracovni kopii \(entrypoint\)\n\s+tag \Q$tag\E neni verze teto pracovni kopie \(\Q$VERSION\E\) - [^\n]* \(vynuceni srovnani: --tree\)$/m, "smoke-images.sh: zavislostni image s tagem $tag -> SKIP srovnani entrypointu");
-        like($out, qr/^OK   $E: VERSION v image = 1\.0\.0 \(tvar X\.Y\.Z\)$/m, "smoke-images.sh: image s tagem $tag -> VERSION v image ma tvar X.Y.Z");
-        like($out, qr/^OK   $E: popisky image: title=$E, version=1\.0\.0 /m, "smoke-images.sh: image s tagem $tag -> popisek version = VERSION v image");
-        unlike($out, qr/^FAIL/m, "smoke-images.sh: image s tagem $tag -> zadny FAIL");
-        is($tree_checks->(), 0, "smoke-images.sh: image s tagem $tag -> soucty souboru se z image vubec nectou");
-        like($err, qr/tag=\Q$tag\E verze=\Q$VERSION\E .*srovnani-s-pracovni-kopii=ne /, "smoke-images.sh: image s tagem $tag -> uvodni radek rika, ze se nesrovnava");
-        like($err, qr/^\[smoke-images\] OK: \d+ kontrol \(preskoceno: 2\)$/m, "smoke-images.sh: image s tagem $tag -> souhrn uvadi pocet preskocenych kontrol (jedna na image)");
-        ok(!(grep { my $r = $_; !(grep { $_ eq "ghcr.io/kukam/pwe-base:$tag" or $_ eq "ghcr.io/kukam/$E:$tag" } @{$r}) } calls('docker', 'run')), "smoke-images.sh: kontroluji se image s tagem $tag");
-    }
-    unlike($out, qr/^::warning/m, 'smoke-images.sh: mimo GitHub Actions zadna anotace');
-    ($rc, $out, $err) = $run_smoke->({%other, PWE_IMAGE_TAG => 'latest', GITHUB_ACTIONS => 'true'}, @one);
-    like($out, qr/^::warning title=Kourova kontrola $E preskocena::srovnani s pracovni kopii/m, 'smoke-images.sh: v GitHub Actions je preskocena kontrola videt jako anotace ::warning');
-
-    # vnitrni nesoulad image s jinym tagem je porad chyba
-    ($rc, $out, $err) = $run_smoke->({%other, PWE_IMAGE_TAG => 'latest', FAKE_SMOKE_LABEL => '2.0.0'}, @one);
-    is($rc, 1, 'smoke-images.sh: image s jinym tagem, popisek version != VERSION v image -> kod 1');
-    like($out, qr/^FAIL $E: popisky image: title=$E, version=1\.0\.0\n\s+popisek org\.opencontainers\.image\.version je '2\.0\.0', ocekavano '1\.0\.0' \(VERSION v image\)$/m, 'smoke-images.sh: vnitrni nesoulad -> FAIL popisku version proti VERSION v image (tag verze nesmi ukazovat na jiny kod)');
-    ($rc, $out, $err) = $run_smoke->({%other, PWE_IMAGE_TAG => 'latest', FAKE_SMOKE_VERSION => 'vyvoj'}, @one);
-    is($rc, 1, 'smoke-images.sh: image s jinym tagem, VERSION neni X.Y.Z -> kod 1');
-    like($out, qr/^FAIL $E: VERSION v image ma tvar X\.Y\.Z\n\s+v image je verze 'vyvoj'$/m, 'smoke-images.sh: VERSION v image, ktera neni X.Y.Z -> FAIL');
-
-    # image z registru (--pull always) pod tagem verze: taky se nesrovnava
-    ($rc, $out, $err) = $run_smoke->({%other}, '--pull', 'always', @one);
-    is($rc, 0, 'smoke-images.sh --pull always: image z registru v poradku -> kod 0');
-    like($out, qr/^SKIP $E: srovnani s pracovni kopii .*\n\s+image se stahuje z registru \(--pull always\)/m, 'smoke-images.sh --pull always: SKIP s vysvetlenim');
-    is_deeply([grep { $_->[0] eq 'pull' } calls('docker')], [['pull', "ghcr.io/kukam/pwe-base:$VERSION"], ['pull', "ghcr.io/kukam/$E:$VERSION"]], 'smoke-images.sh --pull always: stahnou se image <image>:<verze> (docker pull)');
-
-    # --tree: srovnani vynucene (napr. image z teto pracovni kopie pod tagem latest)
-    ($rc, $out, $err) = $run_smoke->({%same, PWE_IMAGE_TAG => 'latest'}, '--tree', @one);
-    is($rc, 0, 'smoke-images.sh --tree: image pod tagem latest shodny s pracovni kopii -> kod 0') or diag($out . $err);
-    unlike($out, qr/^SKIP/m, 'smoke-images.sh --tree: nic se nepreskakuje');
-    is($tree_checks->(), 4, 'smoke-images.sh --tree: soucty souboru se srovnavaji');
-    ($rc, $out, $err) = $run_smoke->({%other, PWE_IMAGE_TAG => 'latest'}, '--tree', '--pull', 'always', $E);
-    is($rc, 1, 'smoke-images.sh --tree: image, ktery se od pracovni kopie lisi -> kod 1 (i s --pull always)');
-    is(scalar(() = $out =~ /^FAIL $E: /mg), 5, 'smoke-images.sh --tree: FAIL verze, popisku, souboru enginu, souboru vzoroveho webu i entrypointu');
-
-    # --no-tree: srovnani vypnute i u mistniho image verze pracovni kopie
-    ($rc, $out, $err) = $run_smoke->({%other}, '--no-tree', @one);
-    is($rc, 0, 'smoke-images.sh --no-tree: mistni image se s pracovni kopii nesrovnava -> kod 0');
-    like($out, qr/^SKIP $E: srovnani s pracovni kopii .*\n\s+volba --no-tree; /m, 'smoke-images.sh --no-tree: SKIP s vysvetlenim');
-
-    # tag pracovni kopie = verze: PWE_IMAGE_TAG shodny s verzi se srovnava; na stavu gitu nezalezi
-    ($rc, $out, $err) = $run_smoke->({%same, PWE_IMAGE_TAG => $VERSION}, @one);
-    unlike($out, qr/^SKIP/m, 'smoke-images.sh: PWE_IMAGE_TAG shodny s verzi pracovni kopie -> srovnava se');
-    foreach my $c ([{FAKE_GIT_BRANCH => 'feature/kosik'}, 'vetev s lomitkem'], [{FAKE_GIT_BRANCH => ''}, 'odpojeny HEAD'], [{PATH => "$T/bin-smoke:$NOGIT_PATH"}, 'bez prikazu git']) {
-        ($rc, $out, $err) = $run_smoke->({%same, %{$c->[0]}}, @one);
-        like($err, qr/tag=\Q$VERSION\E verze=\Q$VERSION\E .*srovnani-s-pracovni-kopii=ano /, "smoke-images.sh ($c->[1]): tag = verze pracovni kopie, srovnava se");
+    is($tree_checks->(), 3, 'smoke-images.sh: z image se ctou soucty entrypointu (pwe-base) a souboru enginu a webu (image webu)');
+    {
+        my @cgi_runs = grep { $_->[-1] eq $ref and (grep { $_ eq 'SCRIPT_FILENAME=/pwe.fcgi' } @{$_}) } @all_runs;
+        my @web_runs = grep { (grep { $_ eq '--read-only' } @{$_}) and (grep { $_ eq $ref } @{$_}) and !(grep { $_ eq 'SCRIPT_FILENAME=/pwe.fcgi' } @{$_}) } @all_runs;
+        ok(@web_runs == 1 && $web_runs[0]->[-2] eq $web && $web_runs[0]->[-1] eq 'static', 'smoke-images.sh: kontrola webu ze sestaveni bezi s --read-only (bez enginu) a dostane nazev webu a profil static');
+        my ($warn_run) = grep { $_->[-1] eq 'true' and $_->[-2] eq $ref } @all_runs;
+        ok($warn_run && has_pair($warn_run, '-e', 'FCGI_SOCKET_PATH=:7779') && has_pair($warn_run, '--network', 'none'), 'smoke-images.sh: start serveru se overuje s FCGI_SOCKET_PATH a prikazem true (server se nespousti)');
+        my ($cmd_run) = grep { !(grep { $_ eq '--read-only' } @{$_}) } @cgi_runs;
+        ok($cmd_run && has_pair($cmd_run, '--network', 'none') && has_pair($cmd_run, '-e', 'REQUEST_METHOD=GET') && !(grep { /^PWE_CONF_dbi_/ } @{$cmd_run}),
+            'smoke-images.sh: vychozi prikaz image webu (za jmenem image nic) jako jeden request CGI, bez site a bez nastaveni databaze');
+        my @ro_runs = grep { (grep { $_ eq '--read-only' } @{$_}) } @cgi_runs;
+        is(scalar(@cgi_runs) . '|' . scalar(@ro_runs), '2|1', 'smoke-images.sh: vychozi prikaz image webu bez databaze bezi dvakrat: bezne a s --read-only');
+        # tmpfs pres adresar z image patri rootovi (rezim 755): proces image webu (uid 10001) do nej zapise, jen
+        # kdyz tmpfs dostane vlastnika. Regrese: bez uid/gid engine neobslouzil request (mkdir: Permission denied).
+        ok(@ro_runs == 1 && !(grep { !has_pair($ro_runs[0], '--tmpfs', "/PWE/webapps/$web/$_:uid=10001,gid=10001") } qw(ramdisk sessions uploadfile log)),
+            'smoke-images.sh: beh s --read-only ma tmpfs pres ramdisk, sessions, uploadfile a log webu, vlastnikem je uzivatel image (uid=10001,gid=10001)');
+        is(scalar(grep { $_ eq '--tmpfs' } @{$ro_runs[0] || []}), 4, 'smoke-images.sh: beh s --read-only ma prave ctyri tmpfs (nic dalsiho zapisovatelneho)');
     }
 
-    # PWE/VERSION bez verze: neni s cim srovnavat ani jak urcit vychozi tag -> kod 2
-    spit($VERSION_FILE, "neni-verze\n");
-    ($rc, $out, $err) = $run_smoke->({%same}, @one);
-    is($rc . '|' . scalar(calls('docker')), '2|0', 'smoke-images.sh: PWE/VERSION bez verze -> kod 2, docker se nevola');
-    like($err, qr/neobsahuje verzi enginu tvaru X\.Y\.Z/, 'smoke-images.sh: PWE/VERSION bez verze -> hlaska z pwe_image_version');
-    spit($VERSION_FILE, "$VERSION\n");
-
-    # volby a jmena image
-    ($rc, $out, $err) = $run_smoke->({%same}, '--strom', 'pwe-base');
-    is($rc, 2, 'smoke-images.sh: neznama volba -> kod 2');
-    ($rc, $out, $err) = $run_smoke->({%same}, 'pwe-neznamy');
-    is($rc . '|' . scalar(calls('docker')), '2|0', 'smoke-images.sh: neznamy image -> kod 2, docker se nevola');
-    like($err, qr/^Neznamy image pwe-neznamy \(image: pwe-base pwe-mariadb pwe-mysql pwe-postgres pwe-debugger pwe-example-static pwe-example-mariadb pwe-example-mysql pwe-example-postgres\)$/, 'smoke-images.sh: neznamy image -> hlaska vyjmenuje 9 image');
-    # image zrusene pri prestavbe: odmitnuti s vysvetlenim
-    foreach my $c (['pwe', qr/^Image pwe \(jen engine\) byl zrusen: engine je soucasti image webu/], ['pwe-static', qr/^Image pwe-static byl zrusen: web bez databaze bezi nad pwe-base, vzorovy web bez databaze je pwe-example-static/], ['static', qr/^Image pwe-static byl zrusen/]) {
-        ($rc, $out, $err) = $run_smoke->({%same}, 'pwe-base', $c->[0]);
-        is($rc . '|' . scalar(calls('docker')), '2|0', "smoke-images.sh $c->[0]: zruseny image -> kod 2, docker se nevola");
-        like($err, $c->[1], "smoke-images.sh $c->[0]: zruseny image -> hlaska rika, ze byl zrusen a co ho nahrazuje");
-    }
-    ($rc, $out, $err) = sh({%git}, $smoke, '--help');
-    like($out, qr/--tree .*--no-tree /s, 'smoke-images.sh --help: popisuje --tree a --no-tree');
-    like($out, qr/zavislostni image\s+pwe-base pwe-mariadb pwe-mysql pwe-postgres pwe-debugger - jen knihovny, zadny kod enginu, zadny web/, 'smoke-images.sh --help: zavislostni image jsou jen knihovny (zadny kod enginu, zadny web)');
-    like($out, qr/vzorove weby\s+pwe-example-static pwe-example-mariadb pwe-example-mysql pwe-example-postgres/, 'smoke-images.sh --help: vyjmenuje image vzorovych webu');
-    like($out, qr/Srovnava se OBSAH souboru/, 'smoke-images.sh --help: srovnani s pracovni kopii srovnava obsah souboru, ne jen seznam');
-    like($out, qr/--read-only a tmpfs pres pracovni adresare webu/, 'smoke-images.sh --help: beh s --read-only popisuje vcetne tmpfs pres pracovni adresare');
-    like($out, qr/Jen s --read-only, bez zapisovatelnych pracovnich adresaru,\s+engine request neobslouzi/, 'smoke-images.sh --help: netvrdi, ze image bezi jen s --read-only');
-    unlike($out, qr/pwe-static|\bimage pwe(?![\w.-])|vsech 7|COPY --from=pwe/, 'smoke-images.sh --help: zadna zminka o zrusenych image pwe a pwe-static');
-    # vyjimky z enginu v image (t, docker, tools): skript = PWE::ToolEnv::engine_image_excludes
-    like(slurp($smoke), qr/^ENGINE_EXCLUDES="@{[join(' ', PWE::ToolEnv::engine_image_excludes())]}"$/m, 'smoke-images.sh: polozky enginu mimo image (ENGINE_EXCLUDES) = PWE::ToolEnv::engine_image_excludes()');
-
-    # --- vsech 9 image: zavislostni image bez enginu a bez webu, image vzorovych webu s enginem a vzorovym webem ---
+    # --- vsech 5 image: zavislostni image bez enginu a bez webu, po pwe-base a pwe-mariadb image webu z generatoru ---
     ($rc, $out, $err) = $run_smoke->({%same});
-    is($rc, 0, 'smoke-images.sh (vsech 9 image shodnych s pracovni kopii): kod 0') or diag($out . $err);
-    unlike($out, qr/^(?:FAIL|SKIP)/m, 'smoke-images.sh (vsech 9 image): zadny FAIL ani SKIP');
-    is_deeply([$out =~ /^OK   (\S+): kontejner se spusti pres entrypoint image/mg], [@deps, @examples], 'smoke-images.sh bez vyberu: vsech 9 image v pevnem poradi (zavislostni pred vzorovymi)');
-    like($err, qr/ image=@{[join(' ', @deps, @examples)]}$/m, 'smoke-images.sh bez vyberu: uvodni radek vyjmenuje vsech 9 image');
+    is($rc, 0, 'smoke-images.sh (vsech 5 image shodnych s pracovni kopii): kod 0') or diag($out . $err);
+    unlike($out, qr/^(?:FAIL|SKIP)/m, 'smoke-images.sh (vsech 5 image): zadny FAIL ani SKIP');
+    is_deeply([$out =~ /^OK   (\S+): kontejner se spusti pres entrypoint image/mg], [qw(pwe-base web-static pwe-mariadb web-mariadb pwe-mysql pwe-postgres pwe-debugger)],
+        'smoke-images.sh bez vyberu: vsech 5 image v pevnem poradi, image webu z generatoru hned po svem zakladu');
+    like($err, qr/ image=@{[join(' ', @deps)]} image-webu=web-static web-mariadb$/m, 'smoke-images.sh bez vyberu: uvodni radek vyjmenuje vsech 5 image a oba image webu');
     foreach my $name (@deps) {
         like($out, qr/^OK   \Q$name\E: bez kodu enginu \(\/PWE\/PWE v image neni\)$/m, "smoke-images.sh: $name je bez kodu enginu");
         like($out, qr/^OK   \Q$name\E: bez webu \(\/PWE\/webapps je prazdny\)$/m, "smoke-images.sh: $name je bez webu");
         like($out, qr/^OK   \Q$name\E: ENV: PWE_CONF_pwe_core=\/PWE\/PWE, zadne PWE_CONF_pwe_home ani PWE_PROFILE$/m, "smoke-images.sh: $name nema zapecene nastaveni webu");
         like($out, qr/^OK   \Q$name\E: popisky image: title=\Q$name\E, version prazdna$/m, "smoke-images.sh: $name - popisek title a prazdna verze (engine neobsahuje)");
         like($out, qr/^OK   \Q$name\E: entrypoint v image /m, "smoke-images.sh: $name - entrypoint = pracovni kopie");
-        unlike($out, qr/^\w+\s+\Q$name\E: (?:perl -c pwe\.fcgi|VERSION|vzorovy web|vychazi z image|vychozi prikaz|soubory enginu)/m, "smoke-images.sh: $name se nekontroluje jako image s enginem a webem");
+        like($out, qr/^OK   \Q$name\E: zavislostni image bezi jako root \(uzivatele nastavuje az image webu\)$/m, "smoke-images.sh: $name bezi jako root (vyvojovy stack a nastroje nad pracovni kopii)");
+        unlike($out, qr/^\w+\s+\Q$name\E: (?:proces nebezi jako root|perl -c pwe\.fcgi|VERSION|web |vychazi z|vychozi prikaz|soubory enginu)/m, "smoke-images.sh: $name se nekontroluje jako image s enginem a webem");
     }
     like($out, qr/^OK   pwe-base: bez ovladacu databazi$/m,                                 'smoke-images.sh: pwe-base je bez ovladacu databazi');
     like($out, qr/^OK   pwe-mariadb: DBD::mysql a DBD::MariaDB$/m,                          'smoke-images.sh: pwe-mariadb ma DBD::mysql a DBD::MariaDB');
@@ -1695,153 +1771,348 @@ EOS
     like($out, qr/^OK   pwe-postgres: DBD::Pg$/m,                                           'smoke-images.sh: pwe-postgres ma DBD::Pg');
     like($out, qr/^OK   pwe-postgres: bez ovladacu jinych profilu \(DBD::mysql DBD::MariaDB\)$/m, 'smoke-images.sh: pwe-postgres nema ovladace jinych profilu');
     like($out, qr/^OK   pwe-debugger: ovladace vsech databazi$/m,                           'smoke-images.sh: pwe-debugger ma ovladace vsech databazi');
-    foreach my $p (@samples) {
-        my ($name, $web, $profile, $base) = @{$p};
-        my $w = quotemeta($web);
-        unlike($out, qr/^\w+\s+\Q$name\E: bez (?:kodu enginu|webu)/m, "smoke-images.sh: $name se nekontroluje jako image bez enginu a bez webu");
-        like($out, qr/^OK   \Q$name\E: vychazi z image \Q$base\E tehoz tagu \(vrstvy zakladu jsou zacatkem vrstev image\): \d+ vrstev zakladu$/m, "smoke-images.sh: $name vychazi ze zakladu $base");
-        like($out, qr/^OK   \Q$name\E: perl -c pwe\.fcgi$/m, "smoke-images.sh: $name - perl -c pwe.fcgi (image obsahuje engine)");
-        like($out, qr/^OK   \Q$name\E: obsah \/PWE \(LICENSE, PWE, webapps\) a \/PWE\/PWE /m, "smoke-images.sh: $name - obsah /PWE a /PWE/PWE");
-        like($out, qr/^OK   \Q$name\E: VERSION = \Q$VERSION\E \(PWE\/VERSION pracovni kopie\)$/m, "smoke-images.sh: $name - verze enginu = PWE/VERSION");
-        like($out, qr/^OK   \Q$name\E: popisky image: title=\Q$name\E, version=\Q$VERSION\E /m, "smoke-images.sh: $name - popisek version = verze enginu");
-        like($out, qr/^OK   \Q$name\E: soubory enginu v \/PWE\/PWE = pracovni kopie PWE\/ .*: \d+ souboru$/m, "smoke-images.sh: $name - soubory enginu = pracovni kopie");
-        like($out, qr/^OK   \Q$name\E: vzorovy web $w ze sestaveni \(--read-only: entrypoint nic nezalozi\): /m, "smoke-images.sh: $name - vzorovy web $web tak, jak ho zalozilo sestaveni");
-        like($out, qr/^OK   \Q$name\E: entrypoint pri startu serveru \(FCGI_SOCKET_PATH\) varuje, ze bezi vzorovy web $w \(neni urcen pro verejny provoz\)$/m, "smoke-images.sh: $name - entrypoint pri startu serveru varuje, ze bezi vzorovy web");
-        like($out, qr/^OK   \Q$name\E: soubory vzoroveho webu v \/PWE\/webapps\/$w = pracovni kopie webapps\/$w \(seznam i obsah; bez \.dockerignore\): \d+ souboru$/m, "smoke-images.sh: $name - soubory vzoroveho webu = pracovni kopie (bez docasnych dat a conf/database.conf)");
-        my $ref = "ghcr.io/kukam/$name:$VERSION";
-        my @cgi_runs = grep { $_->[-1] eq $ref and (grep { $_ eq 'SCRIPT_FILENAME=/pwe.fcgi' } @{$_}) } calls('docker', 'run');
-        my @web_runs = grep { (grep { $_ eq '--read-only' } @{$_}) and (grep { $_ eq $ref } @{$_}) and !(grep { $_ eq 'SCRIPT_FILENAME=/pwe.fcgi' } @{$_}) } calls('docker', 'run');
-        ok(@web_runs == 1 && $web_runs[0]->[-2] eq $web && $web_runs[0]->[-1] eq $profile, "smoke-images.sh: $name - kontrola vzoroveho webu bezi s --read-only (bez enginu) a dostane web $web a profil $profile");
-        my ($warn_run) = grep { $_->[-1] eq 'true' and $_->[-2] eq $ref } calls('docker', 'run');
-        ok($warn_run && has_pair($warn_run, '-e', 'FCGI_SOCKET_PATH=:7779') && has_pair($warn_run, '--network', 'none'), "smoke-images.sh: $name - varovani o vzorovem webu se overuje startem s FCGI_SOCKET_PATH a prikazem true (server se nespousti)");
-        my ($cmd_run) = grep { !(grep { $_ eq '--read-only' } @{$_}) } @cgi_runs;
-        ok($cmd_run && has_pair($cmd_run, '--network', 'none') && has_pair($cmd_run, '-e', 'REQUEST_METHOD=GET'), "smoke-images.sh: $name - vychozi prikaz image (za jmenem image nic) jako jeden request CGI, bez site");
-        if ($profile eq 'static') {
-            like($out, qr/^OK   \Q$name\E: bez ovladacu databazi$/m, "smoke-images.sh: $name je bez ovladacu databazi (zaklad pwe-base)");
-            like($out, qr/^OK   \Q$name\E: vychozi prikaz image: jeden request v rezimu CGI vrati stranku vzoroveho webu example\.web$/m, "smoke-images.sh: $name - vychozi prikaz vrati stranku vzoroveho webu");
-            ok($cmd_run && !(grep { /^PWE_CONF_dbi_/ } @{$cmd_run}), "smoke-images.sh: $name - request bez nastaveni databaze");
-            # beh s korenovym souborovym systemem jen pro cteni: engine se opravdu spusti (vychozi prikaz image),
-            # zapisovatelne jsou jen pracovni adresare webu (tmpfs)
-            like($out, qr/^OK   \Q$name\E: vychozi prikaz image s korenovym souborovym systemem jen pro cteni \(--read-only, pracovni adresare webu jako tmpfs\): jeden request v rezimu CGI vrati stranku vzoroveho webu example\.web$/m,
-                "smoke-images.sh: $name - vychozi prikaz vrati stranku i s korenovym souborovym systemem jen pro cteni");
-            my @ro_runs = grep { (grep { $_ eq '--read-only' } @{$_}) } @cgi_runs;
-            is(scalar(@cgi_runs) . '|' . scalar(@ro_runs), '2|1', "smoke-images.sh: $name - vychozi prikaz bezi dvakrat: bezne a s --read-only");
-            ok(@ro_runs == 1 && !(grep { !has_pair($ro_runs[0], '--tmpfs', "/PWE/webapps/example.web/$_") } qw(ramdisk sessions uploadfile log)),
-                "smoke-images.sh: $name - beh s --read-only ma tmpfs pres ramdisk, sessions, uploadfile a log vzoroveho webu");
-            is(scalar(grep { $_ eq '--tmpfs' } @{$ro_runs[0] || []}), 4, "smoke-images.sh: $name - beh s --read-only ma prave ctyri tmpfs (nic dalsiho zapisovatelneho)");
-            ok(@ro_runs == 1 && has_pair($ro_runs[0], '--network', 'none') && has_pair($ro_runs[0], '-e', 'REQUEST_METHOD=GET'), "smoke-images.sh: $name - beh s --read-only je tentyz request CGI bez site");
-        }
-        else {
-            like($out, qr/^OK   \Q$name\E: DBD::/m, "smoke-images.sh: $name ma ovladac databaze sveho zakladu");
-            like($out, qr/^OK   \Q$name\E: vychozi prikaz image bez databaze: engine nacte konfiguraci a ovladac profilu $profile a skonci az na pripojeni$/m, "smoke-images.sh: $name - bez databaze engine dojde az k pripojeni");
-            ok($cmd_run && has_pair($cmd_run, '-e', 'PWE_CONF_dbi_db1_trayconnect=1'), "smoke-images.sh: $name - start bez databaze jen s jednim pokusem o pripojeni (trayconnect=1)");
-            is(scalar(@cgi_runs), 1, "smoke-images.sh: $name - engine se s --read-only nespousti (bez databaze skonci driv, nez do pracovnich adresaru zapise - kontrola by nic nerekla)");
-            unlike($out, qr/^\w+\s+\Q$name\E: [^\n]*jen pro cteni/m, "smoke-images.sh: $name - zadna kontrola netvrdi beh se souborovym systemem jen pro cteni");
-        }
+    is(scalar($builds->()), 2, 'smoke-images.sh bez vyberu: sestavi se prave dva image webu (nad pwe-base a nad pwe-mariadb)');
+    is($tree_checks->(), 9, 'smoke-images.sh bez vyberu: soucty entrypointu 5 image a souboru enginu a webu obou image webu');
+    is_deeply($leftovers->(), [], 'smoke-images.sh bez vyberu: po behu nezustane zadny docasny web');
+    is(scalar(@{$removed->()}), 2, 'smoke-images.sh bez vyberu: oba docasne image webu se odstrani');
+    {
+        my $dbweb = $web_of->($out, 'web-mariadb');
+        like($out, qr/^OK   web-mariadb: generator zalozi web s databazi \(PWE\/tools\/new-webapp\.pl --db mariadb\): webapps\/pwe-smoke-\d+-mariadb\.web$/m, 'smoke-images.sh: po kontrolach pwe-mariadb zalozi generator web s databazi (--db mariadb)');
+        like(slurp("$STATE/built"), qr/^pwe-smoke-\d+-static\.web nodb\n\Q$dbweb\E db\n\z/, 'smoke-images.sh: web pro pwe-mariadb ma v okamziku sestaveni konfiguraci databaze (conf/mariadb.conf)');
+        my ($dbpid) = $dbweb =~ /^pwe-smoke-(\d+)-/;
+        my $dbref = 'pwe-smoke-web:' . ($dbpid // '') . '-mariadb';
+        my $dw    = quotemeta($dbweb);
+        my ($db_build) = grep { has_pair($_, '-t', $dbref) } $builds->();
+        ok($db_build && has_pair($db_build, '-f', "$REPO/webapps/$dbweb/Dockerfile") && has_pair($db_build, '--build-arg', "PWE_IMAGE_TAG=$VERSION"), 'smoke-images.sh: image webu s databazi se stavi z Dockerfile sveho webu nad tagem kontrol');
+        like($out, qr/^OK   web-mariadb: Dockerfile webu se sestavi nad ghcr\.io\/kukam\/pwe-mariadb:\Q$VERSION\E /m, 'smoke-images.sh: image webu s databazi se stavi nad pwe-mariadb');
+        like($out, qr/^OK   web-mariadb: vychazi z kontrolovaneho image pwe-mariadb \(vrstvy zakladu jsou zacatkem vrstev image\): \d+ vrstev zakladu$/m, 'smoke-images.sh: image webu s databazi vychazi z pwe-mariadb');
+        like($out, qr/^OK   web-mariadb: popisky image: title=$dw, base\.name=ghcr\.io\/kukam\/pwe-mariadb:\Q$VERSION\E$/m, 'smoke-images.sh: image webu s databazi - popisky');
+        like($out, qr/^OK   web-mariadb: soubory webu v \/PWE\/webapps\/$dw = web z generatoru webapps\/$dw \(seznam i obsah; bez \.dockerignore\): \d+ souboru$/m,
+            'smoke-images.sh: image webu s databazi - soubory webu = web z generatoru (symlink conf/database.conf z Dockerfile webu se do srovnani nepocita)');
+        like($out, qr/^OK   web-mariadb: vychozi prikaz image bez databaze: engine nacte konfiguraci a ovladac profilu mariadb a skonci az na pripojeni$/m, 'smoke-images.sh: image webu s databazi - bez databaze engine dojde az k pripojeni');
+        my @db_runs  = grep { (grep { $_ eq $dbref } @{$_}) } calls('docker', 'run');
+        my @cgi_runs = grep { $_->[-1] eq $dbref and (grep { $_ eq 'SCRIPT_FILENAME=/pwe.fcgi' } @{$_}) } @db_runs;
+        my @web_runs = grep { (grep { $_ eq '--read-only' } @{$_}) and !(grep { $_ eq 'SCRIPT_FILENAME=/pwe.fcgi' } @{$_}) } @db_runs;
+        ok(@web_runs == 1 && $web_runs[0]->[-2] eq $dbweb && $web_runs[0]->[-1] eq 'mariadb', 'smoke-images.sh: kontrola webu s databazi dostane nazev webu a profil mariadb');
+        ok(@cgi_runs == 1 && has_pair($cgi_runs[0], '-e', 'PWE_CONF_dbi_db1_trayconnect=1') && !(grep { $_ eq '--read-only' } @{$cgi_runs[0]}),
+            'smoke-images.sh: image webu s databazi - jediny start enginu, s jednim pokusem o pripojeni (trayconnect=1) a bez --read-only');
+        unlike($out, qr/^\w+\s+web-mariadb: [^\n]*jen pro cteni/m, 'smoke-images.sh: image webu s databazi - zadna kontrola netvrdi beh se souborovym systemem jen pro cteni');
     }
 
-    # poradi a opakovani na prikazove radce: kazdy image jednou, zavislostni pred vzorovymi; jmeno i bez predpony pwe-
-    ($rc, $out, $err) = $run_smoke->({%same}, 'example-mysql', 'debugger', 'pwe-mysql', 'pwe-example-mysql', 'mysql', 'base');
-    is_deeply([$out =~ /^OK   (\S+): kontejner se spusti pres entrypoint image/mg], [qw(pwe-base pwe-mysql pwe-debugger pwe-example-mysql)], 'smoke-images.sh: vybrane image se kontroluji jednou a v pevnem poradi (zaklad pred vzorovym image)');
+    # --no-web: jen zavislostni image - zadny generator, zadne sestaveni, nic se nezapisuje do webapps/
+    ($rc, $out, $err) = $run_smoke->({%same}, '--no-web');
+    is($rc, 0, 'smoke-images.sh --no-web: kod 0') or diag($out . $err);
+    is_deeply([$out =~ /^OK   (\S+): kontejner se spusti pres entrypoint image/mg], [@deps], 'smoke-images.sh --no-web: kontroluje se jen 5 zavislostnich image');
+    unlike($out, qr/^\w+\s+web-/m, 'smoke-images.sh --no-web: zadny radek image webu');
+    is(scalar($builds->()) . '|' . scalar(@{$removed->()}) . '|' . scalar(grep { $_->[0] eq 'context' } calls('docker')), '0|0|0', 'smoke-images.sh --no-web: nic se nestavi ani neodstranuje');
+    like($err, qr/ image-webu=zadny$/m, 'smoke-images.sh --no-web: uvodni radek rika, ze se zadny image webu nestavi');
+    ok(!-e "$STATE/built", 'smoke-images.sh --no-web: generator se nespusti');
 
-    # image s jinym tagem: srovnani s pracovni kopii se preskoci u vsech image, vzorovy web a zaklad se overuji dal
-    ($rc, $out, $err) = $run_smoke->({%other, PWE_IMAGE_TAG => 'latest'});
-    is($rc, 0, 'smoke-images.sh (vsech 9 image s tagem latest, jina verze nez pracovni kopie): kod 0') or diag($out . $err);
-    is_deeply([$out =~ /^SKIP (\S+): srovnani s pracovni kopii/mg], [@deps, @examples], 'smoke-images.sh: srovnani s pracovni kopii se preskoci u kazdeho image');
-    like($err, qr/^\[smoke-images\] OK: \d+ kontrol \(preskoceno: 9\)$/m, 'smoke-images.sh: souhrn - 9 preskocenych kontrol');
-    is($tree_checks->(), 0, 'smoke-images.sh: bez srovnani se soucty souboru enginu, vzorovych webu ani entrypointu z image nectou');
-    is(scalar(() = $out =~ /^OK   pwe-example-\w+: vzorovy web example(?:-db)?\.web ze sestaveni \(--read-only: /mg), 4, 'smoke-images.sh: vzorovy web se overuje i bez srovnani s pracovni kopii');
-    is(scalar(() = $out =~ /^OK   pwe-example-\w+: entrypoint pri startu serveru \(FCGI_SOCKET_PATH\) varuje, ze bezi vzorovy web /mg), 4, 'smoke-images.sh: varovani o vzorovem webu se overuje i bez srovnani s pracovni kopii');
-    is(scalar(() = $out =~ /^OK   pwe-example-\w+: vychazi z image pwe-\w+ tehoz tagu/mg), 4, 'smoke-images.sh: zaklad image vzoroveho webu se overuje i bez srovnani s pracovni kopii');
-    is(scalar(() = $out =~ /^OK   pwe-\w+: bez kodu enginu /mg), 5, 'smoke-images.sh: zavislostni image bez enginu se overuji i bez srovnani s pracovni kopii');
+    # poradi a opakovani na prikazove radce: kazdy image jednou, v pevnem poradi; jmeno i bez predpony pwe-.
+    # Image webu se stavi jen nad pwe-base a pwe-mariadb, kdyz jsou ve vyberu.
+    ($rc, $out, $err) = $run_smoke->({%same}, 'debugger', 'pwe-mysql', 'mysql', 'base', 'postgres');
+    is_deeply([$out =~ /^OK   (\S+): kontejner se spusti pres entrypoint image/mg], [qw(pwe-base web-static pwe-mysql pwe-postgres pwe-debugger)], 'smoke-images.sh: vybrane image se kontroluji jednou a v pevnem poradi');
+    ($rc, $out, $err) = $run_smoke->({%same}, 'pwe-mysql', 'pwe-postgres', 'pwe-debugger');
+    is($rc . '|' . scalar($builds->()), '0|0', 'smoke-images.sh: nad pwe-mysql, pwe-postgres ani pwe-debugger se image webu nestavi');
+    like($err, qr/ image=pwe-mysql pwe-postgres pwe-debugger image-webu=zadny$/m, 'smoke-images.sh: vyber bez pwe-base a pwe-mariadb -> zadny image webu');
 
-    # zavislostni image, ktery obsahuje engine, web nebo nastaveni webu (image ze starsiho usporadani pod novym tagem)
-    ($rc, $out, $err) = $run_smoke->({%same, FAKE_SMOKE_HAS_ENGINE => 'pwe-mariadb', FAKE_SMOKE_HAS_WEB => 'pwe-mariadb', FAKE_SMOKE_HAS_ENV => 'pwe-mariadb', FAKE_SMOKE_DEPS_LABEL => $VERSION}, 'pwe-mariadb');
-    is($rc, 1, 'smoke-images.sh: zavislostni image s enginem a webem (starsi usporadani) -> kod 1');
-    like($out, qr/^FAIL pwe-mariadb: bez kodu enginu \(\/PWE\/PWE v image neni\)\n\s+\/PWE\/PWE v zavislostnim image byt nema, je tam: /m, 'smoke-images.sh: zavislostni image s kodem enginu -> FAIL');
-    like($out, qr/^FAIL pwe-mariadb: bez webu \(\/PWE\/webapps je prazdny\)\n\s+v \/PWE\/webapps byt nic nema, je tam: example-db\.web/m, 'smoke-images.sh: zavislostni image s webem -> FAIL');
-    like($out, qr/^FAIL pwe-mariadb: ENV: PWE_CONF_pwe_core=\/PWE\/PWE, zadne PWE_CONF_pwe_home ani PWE_PROFILE\n\s+PWE_PROFILE v zavislostnim image byt nema/m, 'smoke-images.sh: zavislostni image se zapecenym PWE_PROFILE -> FAIL');
-    like($out, qr/^FAIL pwe-mariadb: popisky image: title=pwe-mariadb, version prazdna\n\s+popisek org\.opencontainers\.image\.version je '\Q$VERSION\E', ocekavan prazdny \(zavislostni image engine neobsahuje\)$/m, 'smoke-images.sh: zavislostni image s popiskem verze enginu -> FAIL');
-    is(scalar(() = $out =~ /^FAIL /mg), 4, 'smoke-images.sh: zavislostni image ze starsiho usporadani -> prave tyto ctyri FAIL');
+    # stary mistni zavislostni image (jiny entrypoint) je FAIL
+    ($rc, $out, $err) = $run_smoke->({%same, FAKE_SMOKE_ENTRY => '1 2'}, '--no-web', @one);
+    is($rc, 1, 'smoke-images.sh: mistni image s jinym entrypointem nez pracovni kopie -> kod 1 (stary image)');
+    like($out, qr/^FAIL pwe-base: entrypoint v image .*\n\s+obsah se lisi \(cksum v image: 1 2, v pracovni kopii: \Q$entry_sum\E\) - image je starsi nez posledni zmena entrypointu; sestav znovu: make images$/m, 'smoke-images.sh: stary image -> FAIL entrypointu (obsah se lisi)');
 
-    # stare image vzorovych webu: soubory vzoroveho webu se lisi od pracovni kopie
-    ($rc, $out, $err) = $run_smoke->({%same, FAKE_SMOKE_WEB_FILES => "$T/smoke-web-other.lst", FAKE_SMOKE_DBWEB_FILES => "$T/smoke-dbweb-other.lst"}, 'pwe-base', 'pwe-mariadb', 'pwe-example-static', 'pwe-example-mariadb');
-    is($rc, 1, 'smoke-images.sh: vzorovy web v image se lisi od pracovni kopie -> kod 1');
-    like($out, qr/^FAIL pwe-example-static: soubory vzoroveho webu v \/PWE\/webapps\/example\.web .*\n\s+v image chybi .*\n\s+Pages\/default\/default\.pm\n\s+v image navic .*\n\s+ramdisk\/templates\/stary\.tmplc$/m, 'smoke-images.sh: pwe-example-static - chybejici soubor webu a docasna data v image -> FAIL');
-    like($out, qr/^FAIL pwe-example-mariadb: soubory vzoroveho webu v \/PWE\/webapps\/example-db\.web .*\n\s+v image navic .*\n\s+Pages\/stara\/stara\.pm$/m, 'smoke-images.sh: pwe-example-mariadb - soubor navic (stary image) -> FAIL');
-    unlike($out, qr/^\s+conf\/database\.conf$/m, 'smoke-images.sh: symlink conf/database.conf (zaklada ho Dockerfile webu) se do srovnani nepocita');
-    is(scalar(() = $out =~ /^FAIL /mg), 2, 'smoke-images.sh: lisi se jen soubory vzorovych webu -> prave dva FAIL');
+    # image s jinym tagem (PWE_IMAGE_TAG != verze pracovni kopie; i latest): srovnani entrypointu se preskoci,
+    # image webu se nad nim stavi a s pracovni kopii srovnava dal
+    foreach my $tag ('latest', '1.0.0') {
+        ($rc, $out, $err) = $run_smoke->({%same, FAKE_SMOKE_ENTRY => '1 2', PWE_IMAGE_TAG => $tag}, @one);
+        is($rc, 0, "smoke-images.sh: image s tagem $tag v poradku -> kod 0 (bez srovnani entrypointu s pracovni kopii)") or diag($out . $err);
+        like($out, qr/^SKIP pwe-base: srovnani s pracovni kopii \(entrypoint\)\n\s+tag \Q$tag\E neni verze teto pracovni kopie \(\Q$VERSION\E\) - [^\n]* \(vynuceni srovnani: --tree\)$/m, "smoke-images.sh: zavislostni image s tagem $tag -> SKIP srovnani entrypointu s vysvetlenim a radou --tree");
+        unlike($out, qr/^FAIL/m, "smoke-images.sh: image s tagem $tag -> zadny FAIL");
+        like($out, qr/^OK   $W: Dockerfile webu se sestavi nad ghcr\.io\/kukam\/pwe-base:\Q$tag\E /m, "smoke-images.sh: image webu se stavi nad image s tagem $tag");
+        ok((grep { has_pair($_, '--build-arg', "PWE_IMAGE_TAG=$tag") } $builds->()) == 1, "smoke-images.sh: sestaveni dostane PWE_IMAGE_TAG=$tag");
+        like($out, qr/^OK   $W: soubory enginu v \/PWE\/PWE = pracovni kopie PWE\/ /m, "smoke-images.sh: image webu nad tagem $tag se s pracovni kopii srovnava (stavi se z ni)");
+        is($tree_checks->(), 2, "smoke-images.sh: image s tagem $tag -> soucet entrypointu se necte, soucty souboru image webu ano");
+        like($err, qr/tag=\Q$tag\E verze=\Q$VERSION\E .*srovnani-s-pracovni-kopii=ne /, "smoke-images.sh: image s tagem $tag -> uvodni radek rika, ze se entrypoint nesrovnava");
+        like($err, qr/^\[smoke-images\] OK: \d+ kontrol \(preskoceno: 1\)$/m, "smoke-images.sh: image s tagem $tag -> souhrn uvadi pocet preskocenych kontrol");
+        ok(!(grep { my $r = $_; !(grep { $_ eq "ghcr.io/kukam/pwe-base:$tag" or /^pwe-smoke-web:\d+-static$/ } @{$r}) } calls('docker', 'run')), "smoke-images.sh: kontroluje se image s tagem $tag");
+    }
+    unlike($out, qr/^::warning/m, 'smoke-images.sh: mimo GitHub Actions zadna anotace');
+    ($rc, $out, $err) = $run_smoke->({%same, PWE_IMAGE_TAG => 'latest', GITHUB_ACTIONS => 'true'}, '--no-web', @one);
+    like($out, qr/^::warning title=Kourova kontrola pwe-base preskocena::srovnani s pracovni kopii/m, 'smoke-images.sh: v GitHub Actions je preskocena kontrola videt jako anotace ::warning');
 
-    # image vzoroveho webu sestaveny nad jinym zakladem, nez je mistni zakladni image (image nepochazeji z jednoho sestaveni)
-    ($rc, $out, $err) = $run_smoke->({%same, FAKE_SMOKE_OLD_BASE => 'pwe-example-mysql'});
-    is($rc, 1, 'smoke-images.sh: pwe-example-mysql nevychazi z mistniho pwe-mysql -> kod 1');
-    like($out, qr/^FAIL pwe-example-mysql: vychazi z image pwe-mysql tehoz tagu \(vrstvy zakladu jsou zacatkem vrstev image\)\n\s+vrstvy image ghcr\.io\/kukam\/pwe-mysql:\Q$VERSION\E nejsou zacatkem vrstev image ghcr\.io\/kukam\/pwe-example-mysql:\Q$VERSION\E - image nepochazeji z jednoho sestaveni; sestav znovu vsechny: make images$/m,
-        'smoke-images.sh: jiny zaklad -> FAIL s radou make images');
-    like($out, qr/^\s+vrstvy zakladu \(2\):\n\s+sha256:ubuntu\n\s+sha256:pwe-mysql\n\s+vrstvy image:\n\s+sha256:ubuntu\n\s+sha256:stary-pwe-mysql\n/m, 'smoke-images.sh: jiny zaklad -> duvod vypise vrstvy zakladu i image');
-    is(scalar(() = $out =~ /^FAIL /mg), 1, 'smoke-images.sh: jiny zaklad jednoho image -> prave jeden FAIL');
+    # image z registru (--pull always) pod tagem verze: entrypoint se taky nesrovnava; stahuje se jen zavislostni image
+    ($rc, $out, $err) = $run_smoke->({%same, FAKE_SMOKE_ENTRY => '1 2'}, '--pull', 'always', @one);
+    is($rc, 0, 'smoke-images.sh --pull always: image z registru v poradku -> kod 0') or diag($out . $err);
+    like($out, qr/^SKIP pwe-base: srovnani s pracovni kopii .*\n\s+image se stahuje z registru \(--pull always\)/m, 'smoke-images.sh --pull always: SKIP s vysvetlenim');
+    is_deeply([grep { $_->[0] eq 'pull' } calls('docker')], [['pull', "ghcr.io/kukam/pwe-base:$VERSION"]], 'smoke-images.sh --pull always: stahne se zavislostni image <image>:<verze> (docker pull), image webu se stavi mistne');
 
-    # pod tagem image vzoroveho webu je sam zakladni image (zadne vlastni vrstvy s enginem a webem): take FAIL
-    ($rc, $out, $err) = $run_smoke->({%same, FAKE_SMOKE_NO_OWN_LAYERS => 'pwe-example-postgres'}, 'pwe-postgres', 'pwe-example-postgres');
-    like($out, qr/^FAIL pwe-example-postgres: vychazi z image pwe-postgres tehoz tagu \(vrstvy zakladu jsou zacatkem vrstev image\)\n/m, 'smoke-images.sh: image vzoroveho webu se stejnymi vrstvami jako zaklad (nic nad nim) -> FAIL');
-    is($rc . '|' . scalar(() = $out =~ /^FAIL /mg), '1|1', 'smoke-images.sh: image vzoroveho webu bez vlastnich vrstev -> kod 1, prave jeden FAIL');
+    # --tree: srovnani vynucene (napr. image z teto pracovni kopie pod tagem latest)
+    ($rc, $out, $err) = $run_smoke->({%same, PWE_IMAGE_TAG => 'latest'}, '--tree', @one);
+    is($rc, 0, 'smoke-images.sh --tree: image pod tagem latest shodny s pracovni kopii -> kod 0') or diag($out . $err);
+    unlike($out, qr/^SKIP/m, 'smoke-images.sh --tree: nic se nepreskakuje');
+    is($tree_checks->(), 3, 'smoke-images.sh --tree: soucet entrypointu se srovnava');
+    ($rc, $out, $err) = $run_smoke->({%same, FAKE_SMOKE_ENTRY => '1 2', PWE_IMAGE_TAG => 'latest'}, '--tree', '--pull', 'always', '--no-web', @one);
+    is($rc . '|' . $fails->($out), '1|1', 'smoke-images.sh --tree: image, ktery se od pracovni kopie lisi -> kod 1 (i s --pull always), FAIL entrypointu');
 
-    # zakladni image se nekontroluje: srovnani vrstev se preskoci (mistni zaklad muze byt starsi), ostatni kontroly bezi
-    ($rc, $out, $err) = $run_smoke->({%same, FAKE_SMOKE_OLD_BASE => 'pwe-example-static'}, 'pwe-example-static', 'pwe-example-postgres');
-    is($rc, 0, 'smoke-images.sh: jen image vzorovych webu -> kod 0') or diag($out . $err);
-    is_deeply([$out =~ /^SKIP (\S+): vychazi z image /mg], [qw(pwe-example-static pwe-example-postgres)], 'smoke-images.sh: bez zakladniho image ve vyberu se srovnani vrstev preskoci (SKIP)');
-    like($out, qr/^SKIP pwe-example-static: vychazi z image pwe-base tehoz tagu .*\n\s+image pwe-base se v tomto behu nekontroluje \(srovnani: spust bez vyberu image, nebo pridej pwe-base\)$/m, 'smoke-images.sh: SKIP srovnani vrstev s vysvetlenim');
-    is(scalar(grep { join(' ', @{$_}) =~ /RootFS\.Layers/ } calls('docker', 'image')), 0, 'smoke-images.sh: bez zakladniho image ve vyberu se vrstvy nectou');
+    # --no-tree: srovnani entrypointu vypnute i u mistniho image verze pracovni kopie; image webu se srovnava dal
+    ($rc, $out, $err) = $run_smoke->({%same, FAKE_SMOKE_ENTRY => '1 2'}, '--no-tree', @one);
+    is($rc, 0, 'smoke-images.sh --no-tree: entrypoint mistniho image se s pracovni kopii nesrovnava -> kod 0') or diag($out . $err);
+    like($out, qr/^SKIP pwe-base: srovnani s pracovni kopii \(entrypoint\)\n\s+volba --no-tree /m, 'smoke-images.sh --no-tree: SKIP s vysvetlenim');
+    like($out, qr/^OK   $W: soubory webu v /m, 'smoke-images.sh --no-tree: image webu z generatoru se s pracovni kopii srovnava vzdy');
 
-    # zakladni image chybi v lokalnim Dockeru: jeho FAIL, srovnani vrstev u image vzoroveho webu se preskoci
-    ($rc, $out, $err) = $run_smoke->({%same, FAKE_SMOKE_MISSING => 'pwe-base'}, 'pwe-base', 'pwe-example-static');
+    # tag pracovni kopie = verze: PWE_IMAGE_TAG shodny s verzi se srovnava; na stavu gitu nezalezi
+    ($rc, $out, $err) = $run_smoke->({%same, PWE_IMAGE_TAG => $VERSION}, '--no-web', @one);
+    unlike($out, qr/^SKIP/m, 'smoke-images.sh: PWE_IMAGE_TAG shodny s verzi pracovni kopie -> srovnava se');
+    foreach my $c ([{FAKE_GIT_BRANCH => 'feature/kosik'}, 'vetev s lomitkem'], [{FAKE_GIT_BRANCH => ''}, 'odpojeny HEAD'], [{PATH => "$T/bin-smoke:$NOGIT_PATH"}, 'bez prikazu git']) {
+        ($rc, $out, $err) = $run_smoke->({%same, %{$c->[0]}}, '--no-web', @one);
+        like($err, qr/tag=\Q$VERSION\E verze=\Q$VERSION\E .*srovnani-s-pracovni-kopii=ano /, "smoke-images.sh ($c->[1]): tag = verze pracovni kopie, srovnava se");
+    }
+
+    # PWE/VERSION bez verze: neni s cim srovnavat ani jak urcit vychozi tag -> kod 2
+    spit($VERSION_FILE, "neni-verze\n");
+    ($rc, $out, $err) = $run_smoke->({%same}, @one);
+    is($rc . '|' . scalar(calls('docker')), '2|0', 'smoke-images.sh: PWE/VERSION bez verze -> kod 2, docker se nevola');
+    like($err, qr/neobsahuje verzi enginu tvaru X\.Y\.Z/, 'smoke-images.sh: PWE/VERSION bez verze -> hlaska z pwe_image_version');
+    is_deeply($leftovers->(), [], 'smoke-images.sh: PWE/VERSION bez verze -> zadny web se nezaklada');
+    spit($VERSION_FILE, "$VERSION\n");
+
+    # volby a jmena image
+    ($rc, $out, $err) = $run_smoke->({%same}, '--strom', 'pwe-base');
+    is($rc, 2, 'smoke-images.sh: neznama volba -> kod 2');
+    ($rc, $out, $err) = $run_smoke->({%same}, 'pwe-neznamy');
+    is($rc . '|' . scalar(calls('docker')), '2|0', 'smoke-images.sh: neznamy image -> kod 2, docker se nevola');
+    like($err, qr/^Neznamy image pwe-neznamy \(image: pwe-base pwe-mariadb pwe-mysql pwe-postgres pwe-debugger\)$/, 'smoke-images.sh: neznamy image -> hlaska vyjmenuje 5 image');
+    # zrusene image: odmitnuti s vysvetlenim
+    foreach my $c (
+        ['pwe',                qr/^Image pwe \(jen engine\) byl zrusen: engine se do image webu kopiruje z repozitare/],
+        ['pwe-static',         qr/^Image pwe-static byl zrusen: web bez databaze bezi nad pwe-base\./],
+        ['static',             qr/^Image pwe-static byl zrusen/],
+        ['pwe-example-static', qr/^Image pwe-example-static byl zrusen: image webu se stavi Dockerfilem webu \(webapps\/<web>\/Dockerfile\) nad zavislostnim image\./],
+        ['example-mysql',      qr/^Image pwe-example-mysql byl zrusen: image webu se stavi Dockerfilem webu/]
+        )
+    {
+        ($rc, $out, $err) = $run_smoke->({%same}, 'pwe-base', $c->[0]);
+        is($rc . '|' . scalar(calls('docker')), '2|0', "smoke-images.sh $c->[0]: zruseny image -> kod 2, docker se nevola");
+        like($err, $c->[1], "smoke-images.sh $c->[0]: zruseny image -> hlaska rika, ze byl zrusen a co ho nahrazuje");
+        like($err, qr/ Image: pwe-base pwe-mariadb pwe-mysql pwe-postgres pwe-debugger$/, "smoke-images.sh $c->[0]: zruseny image -> hlaska vyjmenuje 5 image");
+    }
+    ($rc, $out, $err) = sh({}, $smoke, '--help');
+    like($out, qr/--tree .*--no-tree .*--no-web /s, 'smoke-images.sh --help: popisuje --tree, --no-tree a --no-web');
+    like($out, qr/pwe-base pwe-mariadb pwe-mysql pwe-postgres pwe-debugger - zavislostni image: jen knihovny, zadny kod enginu, zadny web/, 'smoke-images.sh --help: zavislostni image jsou jen knihovny (zadny kod enginu, zadny web)');
+    like($out, qr/Image webu z generatoru: .*PWE\/tools\/new-webapp\.pl.*web-static.*web-mariadb.*uklidi/s, 'smoke-images.sh --help: popisuje image webu z generatoru vcetne uklidu');
+    like($out, qr/PWE_SMOKE_BUILDER/, 'smoke-images.sh --help: popisuje promennou PWE_SMOKE_BUILDER');
+    like($out, qr/Srovnava se OBSAH souboru/, 'smoke-images.sh --help: srovnani s pracovni kopii srovnava obsah souboru, ne jen seznam');
+    like($out, qr/--read-only a tmpfs pres pracovni adresare webu/, 'smoke-images.sh --help: beh s --read-only popisuje vcetne tmpfs pres pracovni adresare');
+    like($out, qr/Jen s --read-only, bez zapisovatelnych pracovnich adresaru,\s+engine\s+request neobslouzi/, 'smoke-images.sh --help: netvrdi, ze image bezi jen s --read-only');
+    unlike($out, qr/pwe-static|pwe-example|vzorov|\bimage pwe(?![\w.-])|vsech [79]|COPY --from=pwe/, 'smoke-images.sh --help: zadna zminka o zrusenych image (pwe, pwe-static, pwe-example-*)');
+    # vyjimky z enginu v image (t, docker, tools): skript = PWE::ToolEnv::engine_image_excludes
+    like(slurp($smoke), qr/^ENGINE_EXCLUDES="@{[join(' ', PWE::ToolEnv::engine_image_excludes())]}"$/m, 'smoke-images.sh: polozky enginu mimo image (ENGINE_EXCLUDES) = PWE::ToolEnv::engine_image_excludes()');
+
+    # platforma: kontejnery i sestaveni image webu dostanou --platform
+    ($rc, $out, $err) = $run_smoke->({%same, FAKE_SMOKE_MACHINE => 'aarch64'}, '--platform', 'linux/arm64', @one);
+    is($rc, 0, 'smoke-images.sh --platform linux/arm64: kod 0') or diag($out . $err);
+    ok((grep { has_pair($_, '--platform', 'linux/arm64') } $builds->()) == 1, 'smoke-images.sh --platform: image webu se stavi pro pozadovanou platformu');
+    ok(!(grep { !has_pair($_, '--platform', 'linux/arm64') } calls('docker', 'run')), 'smoke-images.sh --platform: vsechny kontejnery bezi na pozadovane platforme');
+    ($rc, $out, $err) = $run_smoke->({%same}, '--platform', 'linux/arm64', @one);
+    is($rc, 1, 'smoke-images.sh --platform linux/arm64: kontejner bezi na jine platforme -> kod 1');
+    like($out, qr/^FAIL pwe-base: kontejner bezi na platforme linux\/arm64\n\s+uname -m vratil 'x86_64', ocekavano 'aarch64'$/m, 'smoke-images.sh --platform: FAIL jmenuje skutecnou platformu');
+    like($out, qr/^SKIP web-static: image webu z generatoru nad pwe-base\n\s+image pwe-base neni k dispozici /m, 'smoke-images.sh --platform: image webu se nad nepouzitelnym zakladem nestavi (SKIP)');
+
+    # builder: PWE_SMOKE_BUILDER, jinak aktualni kontext dockeru, jinak default
+    ($rc, $out, $err) = $run_smoke->({%same, PWE_SMOKE_BUILDER => 'muj-builder'}, @one);
+    ok((grep { has_pair($_, '--builder', 'muj-builder') } $builds->()) == 1 && !(grep { $_->[0] eq 'context' } calls('docker')), 'smoke-images.sh: PWE_SMOKE_BUILDER urci builder (kontext dockeru se nezjistuje)');
+    ($rc, $out, $err) = $run_smoke->({%same, FAKE_SMOKE_CONTEXT => 'desktop-linux'}, @one);
+    ok((grep { has_pair($_, '--builder', 'desktop-linux') } $builds->()) == 1, 'smoke-images.sh: builder = aktualni kontext dockeru (Docker Desktop: desktop-linux)');
+    ($rc, $out, $err) = $run_smoke->({%same, FAKE_SMOKE_CONTEXT_RC => 1}, @one);
+    ok((grep { has_pair($_, '--builder', 'default') } $builds->()) == 1, 'smoke-images.sh: kontext dockeru nejde zjistit -> builder default');
+
+    # jiny registr (pipeline: image druhe platformy pod mistnim jmenem): sestaveni i popisek base.name ho pouziji
+    ($rc, $out, $err) = $run_smoke->({%same, PWE_IMAGE_REGISTRY => 'localhost/pwe-arm64'}, @one);
+    is($rc, 0, 'smoke-images.sh s PWE_IMAGE_REGISTRY: kod 0') or diag($out . $err);
+    ok((grep { has_pair($_, '--build-arg', 'PWE_IMAGE_REGISTRY=localhost/pwe-arm64') } $builds->()) == 1, 'smoke-images.sh s PWE_IMAGE_REGISTRY: image webu se stavi nad image z tohoto registru');
+    like($out, qr/^OK   $W: popisky image: title=pwe-smoke-\d+-static\.web, base\.name=localhost\/pwe-arm64\/pwe-base:\Q$VERSION\E$/m, 'smoke-images.sh s PWE_IMAGE_REGISTRY: popisek base.name = zaklad z tohoto registru');
+
+    # --- selhani pri zakladani a sestaveni image webu: FAIL, dalsi kontroly image webu se preskoci, uklid probehne ---
+    # generator selze
+    spit($generator, "#!/usr/bin/env perl\nprint STDERR \"generator: neco se pokazilo\\n\";\nexit 3;\n", 0755);
+    ($rc, $out, $err) = $run_smoke->({%same}, @one);
+    is($rc . '|' . $fails->($out), '1|1', 'smoke-images.sh: generator selze -> kod 1, prave jeden FAIL');
+    like($out, qr/^FAIL $W: generator zalozi web bez databaze \(PWE\/tools\/new-webapp\.pl\)\n\s+generator: neco se pokazilo\n\s+\(kod 3; ocekavan web s Dockerfile v /m, 'smoke-images.sh: generator selze -> FAIL s vystupem generatoru');
+    is(scalar($builds->()) . '|' . scalar(grep { (grep { /^pwe-smoke-web:/ } @{$_}) } calls('docker', 'run')), '0|0', 'smoke-images.sh: generator selze -> nic se nestavi ani nespousti');
+    like($out, qr/^OK   pwe-base: entrypoint v image /m, 'smoke-images.sh: generator selze -> kontroly zavislostniho image probehly');
+    # generator skonci kodem 0, ale web nema Dockerfile
+    spit($generator, "#!/usr/bin/env perl\nexit 0;\n", 0755);
+    ($rc, $out, $err) = $run_smoke->({%same}, @one);
+    is($rc . '|' . $fails->($out) . '|' . scalar($builds->()), '1|1|0', 'smoke-images.sh: generator nezalozi web s Dockerfile -> kod 1, jeden FAIL, nic se nestavi');
+    copy("$TOOLS/new-webapp.pl", $generator) or die "Nelze zkopirovat tools/new-webapp.pl: $!";
+    chmod(0755, $generator);
+    # sestaveni selze
+    ($rc, $out, $err) = $run_smoke->({%same, FAKE_SMOKE_BUILD_FAIL => $W}, @one);
+    is($rc . '|' . $fails->($out), '1|1', 'smoke-images.sh: sestaveni image webu selze -> kod 1, prave jeden FAIL');
+    like($out, qr/^FAIL $W: Dockerfile webu se sestavi nad ghcr\.io\/kukam\/pwe-base:\Q$VERSION\E [^\n]*\n\s+ERROR: failed to solve: pwe-base: not found\n\s+\(kod 1; builder, ktery vidi image z lokalniho Dockeru, urci PWE_SMOKE_BUILDER\)$/m,
+        'smoke-images.sh: sestaveni selze -> FAIL s vystupem sestaveni a radou PWE_SMOKE_BUILDER');
+    is(scalar(grep { (grep { /^pwe-smoke-web:/ } @{$_}) } calls('docker', 'run')), 0, 'smoke-images.sh: sestaveni selze -> z image webu se nic nespousti');
+    is_deeply($leftovers->(), [], 'smoke-images.sh: sestaveni selze -> docasny web se uklidi');
+    is(scalar(@{$removed->()}), 1, 'smoke-images.sh: sestaveni selze -> docasny image se presto odstranuje (mohl vzniknout)');
+    # sestaveni skonci kodem 0, ale image v lokalnim Dockeru neni (builder, ktery image nenacte)
+    ($rc, $out, $err) = $run_smoke->({%same, FAKE_SMOKE_BUILD_NOLOAD => $W}, @one);
+    is($rc . '|' . $fails->($out), '1|1', 'smoke-images.sh: po sestaveni image v lokalnim Dockeru neni -> kod 1, prave jeden FAIL');
+    like($out, qr/^FAIL $W: Dockerfile webu se sestavi nad /m, 'smoke-images.sh: po sestaveni image v lokalnim Dockeru neni -> FAIL sestaveni');
+    # zakladni image chybi v lokalnim Dockeru: jeho FAIL, image webu se nestavi
+    ($rc, $out, $err) = $run_smoke->({%same, FAKE_SMOKE_MISSING => 'pwe-base'}, @one);
     is($rc, 1, 'smoke-images.sh: image pwe-base neni v lokalnim Dockeru -> kod 1');
     like($out, qr/^FAIL pwe-base: image je v lokalnim Dockeru\n\s+ghcr\.io\/kukam\/pwe-base:\Q$VERSION\E neni v lokalnim Dockeru \(sestaveni: make images; image z registru: --pull always\)$/m, 'smoke-images.sh: chybejici image -> FAIL s radou');
-    like($out, qr/^SKIP pwe-example-static: vychazi z image pwe-base tehoz tagu .*\n\s+image pwe-base neni k dispozici /m, 'smoke-images.sh: chybejici zakladni image -> srovnani vrstev se u image vzoroveho webu preskoci');
-    is(scalar(() = $out =~ /^FAIL /mg), 1, 'smoke-images.sh: chybejici zakladni image -> jediny FAIL (dalsi kontroly image se preskoci)');
+    like($out, qr/^SKIP web-static: image webu z generatoru nad pwe-base\n\s+image pwe-base neni k dispozici \(viz jeho kontroly vyse\)$/m, 'smoke-images.sh: chybejici zakladni image -> image webu se nestavi (SKIP)');
+    is($fails->($out) . '|' . scalar($builds->()) . '|' . (-e "$STATE/built" ? 1 : 0), '1|0|0', 'smoke-images.sh: chybejici zakladni image -> jediny FAIL, zadny generator ani sestaveni');
+    ($rc, $out, $err) = $run_smoke->({%same, FAKE_SMOKE_MISSING => 'pwe-base'}, '--no-web', @one);
+    unlike($out, qr/^SKIP/m, 'smoke-images.sh --no-web: chybejici zakladni image -> zadny SKIP image webu');
 
-    # vzorovy web v image neni v poradku (chybi pracovni adresar, spatny symlink...)
-    ($rc, $out, $err) = $run_smoke->({%same, FAKE_SMOKE_WEB_BAD => 'pwe-example-postgres'}, 'pwe-postgres', 'pwe-example-postgres');
-    is($rc, 1, 'smoke-images.sh: vzorovy web v image neni v poradku -> kod 1');
-    like($out, qr/^FAIL pwe-example-postgres: vzorovy web example-db\.web ze sestaveni \(--read-only: .*\n\s+chybi pracovni adresar /m, 'smoke-images.sh: vzorovy web neni v poradku -> FAIL s duvodem z kontejneru');
-    is(scalar(() = $out =~ /^FAIL /mg), 1, 'smoke-images.sh: vzorovy web neni v poradku -> prave jeden FAIL');
-
-    # entrypoint pri startu serveru o vzorovem webu nevaruje, nebo varuje jeste na neco
-    foreach my $c (['FAKE_SMOKE_NOWARN', qr/kod 0, vystup:\n\s+\(zadny\)$/m, 'entrypoint nevaruje'], ['FAKE_SMOKE_WARN_EXTRA', qr/kod 0, vystup:\n\s+\[entrypoint\] VAROVANI: bezi vzorovy web example-db\.web [^\n]*\n\s+\[entrypoint\] VAROVANI: neznamy PWE_PROFILE/m, 'entrypoint varuje i na neco dalsiho']) {
-        ($rc, $out, $err) = $run_smoke->({%same, $c->[0] => 'pwe-example-mysql'}, 'pwe-mysql', 'pwe-example-mysql');
-        is($rc, 1, "smoke-images.sh: pwe-example-mysql, $c->[2] -> kod 1");
-        like($out, qr/^FAIL pwe-example-mysql: entrypoint pri startu serveru \(FCGI_SOCKET_PATH\) varuje, ze bezi vzorovy web example-db\.web \(neni urcen pro verejny provoz\)\n\s+ocekavan jediny radek "\[entrypoint\] VAROVANI: bezi vzorovy web example-db\.web \.\.\." a kod 0; /m, "smoke-images.sh: pwe-example-mysql, $c->[2] -> FAIL kontroly varovani");
-        like($out, $c->[1], "smoke-images.sh: pwe-example-mysql, $c->[2] -> duvod s vystupem entrypointu");
-        is(scalar(() = $out =~ /^FAIL /mg), 1, "smoke-images.sh: pwe-example-mysql, $c->[2] -> prave jeden FAIL");
+    # preruseni uprostred kontrol image webu (SIGTERM): docasny web i image se uklidi
+    {
+        my $hold = "$T/smoke-hold";
+        unlink($hold, "$hold.started");
+        log_reset();
+        remove_tree($STATE);
+        make_path($STATE);
+        my $h = start_bg({'env' => $smoke_env->({%same, FAKE_SMOKE_HOLD => $hold})}, $BASH, $smoke, @one);
+        ok(wait_for(sub { -e "$hold.started" }, 60), 'smoke-images.sh: beh dosel ke kontrolam image webu (ceka v kontejneru)');
+        is(scalar(@{$leftovers->()}), 1, 'smoke-images.sh: behem kontrol image webu docasny web ve webapps/ existuje');
+        kill('TERM', $h->{'pid'});
+        spit($hold, '');
+        ($rc, $out, $err) = finish_bg($h);
+        is($rc, 143, 'smoke-images.sh: SIGTERM -> kod 143');
+        is_deeply($leftovers->(), [], 'smoke-images.sh: po preruseni se docasny web uklidi');
+        is(scalar(@{$removed->()}), 1, 'smoke-images.sh: po preruseni se docasny image odstrani');
     }
 
-    # pwe-example-static s korenovym souborovym systemem jen pro cteni: engine request neobslouzi / zapisuje mimo tmpfs
-    my $ro_desc = qr/vychozi prikaz image s korenovym souborovym systemem jen pro cteni \(--read-only, pracovni adresare webu jako tmpfs\): jeden request v rezimu CGI vrati stranku vzoroveho webu example\.web/;
-    ($rc, $out, $err) = $run_smoke->({%same, FAKE_SMOKE_CGI_RO => 'rofs'}, @one);
-    is($rc, 1, 'smoke-images.sh: pwe-example-static s --read-only request neobslouzi -> kod 1');
-    like($out, qr/^FAIL $E: $ro_desc\n\s+engine skoncil kodem 30\n\s+odpoved nema hlavicku Content-Type: text\/html\n/m, 'smoke-images.sh: pwe-example-static s --read-only request neobslouzi -> FAIL behu jen pro cteni');
-    like($out, qr/^\s+zapis mimo pracovni adresare webu \(ramdisk, sessions, uploadfile, log\) - na stderr je "Read-only file system"$/m, 'smoke-images.sh: pwe-example-static s --read-only -> duvod jmenuje zapis mimo pracovni adresare');
-    like($out, qr/^OK   $E: vychozi prikaz image: jeden request v rezimu CGI vrati stranku vzoroveho webu example\.web$/m, 'smoke-images.sh: bezny beh pwe-example-static je pritom v poradku (selhal jen beh s --read-only)');
-    is(scalar(() = $out =~ /^FAIL /mg), 1, 'smoke-images.sh: pwe-example-static s --read-only request neobslouzi -> prave jeden FAIL');
-    ($rc, $out, $err) = $run_smoke->({%same, FAKE_SMOKE_CGI_RO => 'rowarn'}, @one);
-    is($rc, 1, 'smoke-images.sh: pwe-example-static s --read-only vrati stranku, ale zapisuje mimo pracovni adresare -> kod 1');
-    like($out, qr/^FAIL $E: $ro_desc\n\s+zapis mimo pracovni adresare webu /m, 'smoke-images.sh: zapis mimo pracovni adresare pri behu s --read-only -> FAIL, i kdyz stranka prisla');
+    # bez prikazu perl (generator bezi na hostiteli): kod 2 s radou --no-web; s --no-web skript perl nepotrebuje
+    {
+        my $noperl = "$T/bin-noperl";
+        make_path($noperl);
+        foreach my $dir (grep { length and -d $_ } split(/:/, $SYS_PATH)) {
+            opendir(my $dh, $dir) or next;
+            foreach my $f (readdir($dh)) {
+                next if ($f =~ /^\.\.?$/ or $f =~ /^perl/ or -e "$noperl/$f" or -d "$dir/$f" or !-x "$dir/$f");
+                symlink("$dir/$f", "$noperl/$f");
+            }
+            closedir($dh);
+        }
+        ($rc, $out, $err) = $run_smoke->({%same, PATH => "$T/bin-smoke:$noperl"}, @one);
+        is($rc . '|' . scalar(calls('docker')), '2|0', 'smoke-images.sh bez prikazu perl: kod 2, docker se nevola');
+        like($err, qr/^\[smoke-images\] chybi prikaz perl: generator webu PWE\/tools\/new-webapp\.pl bezi na hostiteli \(bez image webu z generatoru: --no-web\)$/m, 'smoke-images.sh bez prikazu perl: hlaska s radou --no-web');
+        ($rc, $out, $err) = $run_smoke->({%same, PATH => "$T/bin-smoke:$noperl"}, '--no-web', @one);
+        is($rc, 0, 'smoke-images.sh --no-web bez prikazu perl: kod 0 (zavislostni image perl na hostiteli nepotrebuji)') or diag($out . $err);
+        ($rc, $out, $err) = $run_smoke->({%same, PATH => "$T/bin-smoke:$noperl"}, 'pwe-mysql');
+        is($rc, 0, 'smoke-images.sh pwe-mysql bez prikazu perl: kod 0 (nad pwe-mysql se image webu nestavi)') or diag($out . $err);
+    }
 
-    # vychozi prikaz image pwe-example-static nevrati stranku
+    # --- image webu, ktery neodpovida sablone nebo pracovni kopii ---
+    # sestaveni vzalo jiny zaklad, nez je kontrolovany image (builder, ktery lokalni image nevidi)
+    ($rc, $out, $err) = $run_smoke->({%same, FAKE_SMOKE_OLD_BASE => $W}, @one);
+    is($rc . '|' . $fails->($out), '1|1', 'smoke-images.sh: image webu nevychazi z kontrolovaneho pwe-base -> kod 1, prave jeden FAIL');
+    like($out, qr/^FAIL $W: vychazi z kontrolovaneho image pwe-base \(vrstvy zakladu jsou zacatkem vrstev image\)\n\s+vrstvy image ghcr\.io\/kukam\/pwe-base:\Q$VERSION\E nejsou zacatkem vrstev image pwe-smoke-web:\d+-static - sestaveni vzalo jiny zaklad \(builder s ovladacem docker: PWE_SMOKE_BUILDER\)$/m,
+        'smoke-images.sh: jiny zaklad -> FAIL s radou PWE_SMOKE_BUILDER');
+    like($out, qr/^\s+vrstvy zakladu \(2\):\n\s+sha256:ubuntu\n\s+sha256:pwe-base\n\s+vrstvy image:\n\s+sha256:ubuntu\n\s+sha256:stary-pwe-base\n/m, 'smoke-images.sh: jiny zaklad -> duvod vypise vrstvy zakladu i image');
+    # image webu bez vlastnich vrstev (stejne vrstvy jako zaklad): take FAIL
+    ($rc, $out, $err) = $run_smoke->({%same, FAKE_SMOKE_NO_OWN_LAYERS => 'web-mariadb'}, 'pwe-mariadb');
+    like($out, qr/^FAIL web-mariadb: vychazi z kontrolovaneho image pwe-mariadb \(vrstvy zakladu jsou zacatkem vrstev image\)\n/m, 'smoke-images.sh: image webu se stejnymi vrstvami jako zaklad (nic nad nim) -> FAIL');
+    is($rc . '|' . $fails->($out), '1|1', 'smoke-images.sh: image webu bez vlastnich vrstev -> kod 1, prave jeden FAIL');
+
+    # jina verze enginu v image nez v pracovni kopii
+    ($rc, $out, $err) = $run_smoke->({%same, FAKE_SMOKE_VERSION => '1.0.0'}, @one);
+    is($rc . '|' . $fails->($out), '1|1', 'smoke-images.sh: image webu s jinou verzi enginu -> kod 1, prave jeden FAIL');
+    like($out, qr/^FAIL $W: VERSION = \Q$VERSION\E \(PWE\/VERSION pracovni kopie\)\n\s+v image je verze 1\.0\.0, v pracovni kopii \Q$VERSION\E$/m, 'smoke-images.sh: jina verze enginu -> FAIL verze');
+
+    # soubory enginu v image se lisi od pracovni kopie (sablona Dockerfile webu nektery nekopiruje, nebo kopiruje navic)
+    ($rc, $out, $err) = $run_smoke->({%same, FAKE_SMOKE_FILES => "$T/smoke-other.lst"}, @one);
+    is($rc . '|' . $fails->($out), '1|1', 'smoke-images.sh: soubory enginu v image webu se lisi od pracovni kopie -> kod 1, prave jeden FAIL');
+    like($out, qr/^FAIL $W: soubory enginu .*\n\s+v image chybi \(jsou v pracovni kopii; polozku nekopiruje Dockerfile webu - sablona v PWE\/tools\/new-webapp\.pl\):\n\s+Libs\/Log\.pm\n\s+v image navic .*\n\s+Libs\/JenVImage\.pm\n\s+v image maji jiny obsah nez v pracovni kopii .*\n\s+Libs\/Config\.pm$/m,
+        'smoke-images.sh: jine soubory enginu -> FAIL (chybi, navic i jiny obsah) s odkazem na sablonu Dockerfile webu');
+    ($rc, $out, $err) = $run_smoke->({%same, FAKE_SMOKE_FILES => "$T/smoke-changed.lst"}, @one);
+    is($rc . '|' . $fails->($out), '1|1', 'smoke-images.sh: soubor enginu ma v image jiny obsah nez v pracovni kopii -> kod 1, prave jeden FAIL');
+    like($out, qr/^FAIL $W: soubory enginu .*\n\s+v image maji jiny obsah nez v pracovni kopii .*\n\s+Libs\/Validate\.pm$/m, 'smoke-images.sh: jiny obsah souboru enginu -> FAIL jmenuje soubor');
+    unlike($out, qr/v image chybi|v image navic/, 'smoke-images.sh: jiny obsah souboru enginu -> seznam souboru se nelisi (nic nechybi ani neni navic)');
+
+    # soubory webu v image se lisi od webu z generatoru
+    foreach my $c (
+        ['missing', qr/\n\s+v image chybi .*\n\s+conf\/web\.conf$/m,                         'soubor webu v image chybi'],
+        ['extra',   qr/\n\s+v image navic .*\n\s+ramdisk\/templates\/stary\.tmplc$/m,        'docasna data webu v image'],
+        ['changed', qr/\n\s+v image maji jiny obsah nez v pracovni kopii .*\n\s+conf\/web\.conf$/m, 'soubor webu ma v image jiny obsah']
+        )
+    {
+        ($rc, $out, $err) = $run_smoke->({%same, FAKE_SMOKE_WEB_FILES => $c->[0]}, 'pwe-mariadb');
+        is($rc . '|' . $fails->($out), '1|1', "smoke-images.sh: $c->[2] -> kod 1, prave jeden FAIL");
+        like($out, qr/^FAIL web-mariadb: soubory webu v \/PWE\/webapps\/pwe-smoke-\d+-mariadb\.web = web z generatoru [^\n]*$c->[1]/m, "smoke-images.sh: $c->[2] -> FAIL jmenuje soubor");
+        unlike($out, qr/^\s+conf\/database\.conf$/m, "smoke-images.sh: $c->[2] -> symlink conf/database.conf (zaklada ho Dockerfile webu) se do srovnani nepocita");
+    }
+
+    # popisky image webu neodpovidaji sablone
+    ($rc, $out, $err) = $run_smoke->({%same, FAKE_SMOKE_WEB_TITLE => 'pwe-base', FAKE_SMOKE_WEB_BASE => 'ghcr.io/kukam/pwe-base:latest'}, @one);
+    is($rc . '|' . $fails->($out), '1|1', 'smoke-images.sh: popisky image webu neodpovidaji -> kod 1, prave jeden FAIL');
+    like($out, qr/^FAIL $W: popisky image: title=pwe-smoke-\d+-static\.web, base\.name=ghcr\.io\/kukam\/pwe-base:\Q$VERSION\E\n\s+popisek org\.opencontainers\.image\.title je 'pwe-base', ocekavano 'pwe-smoke-\d+-static\.web'\n\s+popisek org\.opencontainers\.image\.base\.name je 'ghcr\.io\/kukam\/pwe-base:latest', ocekavano 'ghcr\.io\/kukam\/pwe-base:\Q$VERSION\E'$/m,
+        'smoke-images.sh: zdedene popisky zakladu v image webu -> FAIL jmenuje oba popisky');
+
+    # web v image neni v poradku (chybi pracovni adresar, spatny symlink...)
+    ($rc, $out, $err) = $run_smoke->({%same, FAKE_SMOKE_WEB_BAD => 'web-mariadb'}, 'pwe-mariadb');
+    is($rc . '|' . $fails->($out), '1|1', 'smoke-images.sh: web v image neni v poradku -> kod 1, prave jeden FAIL');
+    like($out, qr/^FAIL web-mariadb: web pwe-smoke-\d+-mariadb\.web ze sestaveni \(--read-only: .*\n\s+chybi pracovni adresar /m, 'smoke-images.sh: web neni v poradku -> FAIL s duvodem z kontejneru');
+
+    # image webu bezi jako root (sablona Dockerfile bez instrukce USER)
+    ($rc, $out, $err) = $run_smoke->({%same, FAKE_SMOKE_ROOT => 'web-mariadb'}, 'pwe-mariadb');
+    is($rc . '|' . $fails->($out), '1|1', 'smoke-images.sh: image webu bezi jako root -> kod 1, prave jeden FAIL');
+    like($out, qr/^FAIL web-mariadb: proces nebezi jako root \(uid 10001\): [^\n]*\n\s+proces bezi jako 0:0, ne 10001:10001 \(instrukce USER v Dockerfile webu\)\n\s+conf je pro proces zapisovatelny$/m, 'smoke-images.sh: image webu bezi jako root -> FAIL s duvodem z kontejneru');
+    like($out, qr/^OK   pwe-mariadb: zavislostni image bezi jako root /m, 'smoke-images.sh: zavislostni image jako root zustava v poradku');
+
+    # entrypoint image webu pri startu serveru varuje
+    ($rc, $out, $err) = $run_smoke->({%same, FAKE_SMOKE_WARN => $W}, @one);
+    is($rc . '|' . $fails->($out), '1|1', 'smoke-images.sh: entrypoint image webu pri startu serveru varuje -> kod 1, prave jeden FAIL');
+    like($out, qr/^FAIL $W: entrypoint pri startu serveru \(FCGI_SOCKET_PATH\) nic nevypise \(zadne varovani\)\n\s+ocekavan prazdny vystup a kod 0; kod 0, vystup:\n\s+\[entrypoint\] VAROVANI: neznamy PWE_PROFILE/m, 'smoke-images.sh: varovani entrypointu -> FAIL s vystupem entrypointu');
+
+    # image webu bez databaze s korenovym souborovym systemem jen pro cteni: engine request neobslouzi / zapisuje mimo tmpfs
+    my $ro_desc = qr/vychozi prikaz image s korenovym souborovym systemem jen pro cteni \(--read-only, pracovni adresare webu jako tmpfs\): jeden request v rezimu CGI vrati stranku webu pwe-smoke-\d+-static\.web/;
+    ($rc, $out, $err) = $run_smoke->({%same, FAKE_SMOKE_CGI_RO => 'rofs'}, @one);
+    is($rc . '|' . $fails->($out), '1|1', 'smoke-images.sh: image webu s --read-only request neobslouzi -> kod 1, prave jeden FAIL');
+    like($out, qr/^FAIL $W: $ro_desc\n\s+engine skoncil kodem 30\n\s+odpoved nema hlavicku Content-Type: text\/html\n/m, 'smoke-images.sh: image webu s --read-only request neobslouzi -> FAIL behu jen pro cteni');
+    like($out, qr/^\s+zapis mimo pracovni adresare webu \(ramdisk, sessions, uploadfile, log\) - na stderr je "Read-only file system"$/m, 'smoke-images.sh: image webu s --read-only -> duvod jmenuje zapis mimo pracovni adresare');
+    like($out, qr/^OK   $W: vychozi prikaz image: jeden request v rezimu CGI vrati stranku webu /m, 'smoke-images.sh: bezny beh image webu je pritom v poradku (selhal jen beh s --read-only)');
+    ($rc, $out, $err) = $run_smoke->({%same, FAKE_SMOKE_CGI_RO => 'rowarn'}, @one);
+    is($rc, 1, 'smoke-images.sh: image webu s --read-only vrati stranku, ale zapisuje mimo pracovni adresare -> kod 1');
+    like($out, qr/^FAIL $W: $ro_desc\n\s+zapis mimo pracovni adresare webu /m, 'smoke-images.sh: zapis mimo pracovni adresare pri behu s --read-only -> FAIL, i kdyz stranka prisla');
+
+    # vychozi prikaz image webu bez databaze nevrati stranku
     foreach my $c (['status', qr/odpoved ma chybovy stav: Status: 500 Internal Server Error/, 'odpoved se stavem 500'], ['crash', qr/engine skoncil kodem 2\n\s+odpoved nema hlavicku Content-Type: text\/html/, 'engine spadne']) {
         ($rc, $out, $err) = $run_smoke->({%same, FAKE_SMOKE_CGI => $c->[0]}, @one);
-        is($rc, 1, "smoke-images.sh: pwe-example-static, $c->[2] -> kod 1");
-        like($out, qr/^FAIL $E: vychozi prikaz image: jeden request v rezimu CGI vrati stranku vzoroveho webu example\.web\n/m, "smoke-images.sh: pwe-example-static, $c->[2] -> FAIL vychoziho prikazu");
-        like($out, $c->[1], "smoke-images.sh: pwe-example-static, $c->[2] -> duvod");
-        like($out, qr/^\s+stdout \(prvnich 15 radku\):\n(?:.*\n)*?\s+stderr \(prvnich 15 radku\):$/m, "smoke-images.sh: pwe-example-static, $c->[2] -> duvod obsahuje vystup enginu");
+        is($rc, 1, "smoke-images.sh: image webu bez databaze, $c->[2] -> kod 1");
+        like($out, qr/^FAIL $W: vychozi prikaz image: jeden request v rezimu CGI vrati stranku webu pwe-smoke-\d+-static\.web\n/m, "smoke-images.sh: image webu bez databaze, $c->[2] -> FAIL vychoziho prikazu");
+        like($out, $c->[1], "smoke-images.sh: image webu bez databaze, $c->[2] -> duvod");
+        like($out, qr/^\s+stdout \(prvnich 15 radku\):\n(?:.*\n)*?\s+stderr \(prvnich 15 radku\):$/m, "smoke-images.sh: image webu bez databaze, $c->[2] -> duvod obsahuje vystup enginu");
     }
 
-    # databazovy profil bez databaze: engine musi dojit az k pripojeni konfiguraci a ovladacem profilu
+    # web s databazi bez databaze: engine musi dojit az k pripojeni konfiguraci a ovladacem profilu
     foreach my $c (['nodriver', qr/chybi ovladac databaze nebo modul/, 'chybi ovladac'], ['wrongconf', qr/v logu chybi pokus o pripojeni "Connect to mariadb dbid:db1 \.\.\."/, 'jina konfigurace nez profilu'], ['started', qr/engine skoncil kodem 0, bez databaze ma start selhat/, 'engine nabehl bez databaze']) {
-        ($rc, $out, $err) = $run_smoke->({%same, FAKE_SMOKE_DB => $c->[0]}, 'pwe-mariadb', 'pwe-example-mariadb');
-        is($rc, 1, "smoke-images.sh: pwe-example-mariadb bez databaze, $c->[2] -> kod 1");
-        like($out, qr/^FAIL pwe-example-mariadb: vychozi prikaz image bez databaze: /m, "smoke-images.sh: pwe-example-mariadb bez databaze, $c->[2] -> FAIL");
-        like($out, $c->[1], "smoke-images.sh: pwe-example-mariadb bez databaze, $c->[2] -> duvod");
+        ($rc, $out, $err) = $run_smoke->({%same, FAKE_SMOKE_DB => $c->[0]}, 'pwe-mariadb');
+        is($rc, 1, "smoke-images.sh: image webu s databazi bez databaze, $c->[2] -> kod 1");
+        like($out, qr/^FAIL web-mariadb: vychozi prikaz image bez databaze: /m, "smoke-images.sh: image webu s databazi bez databaze, $c->[2] -> FAIL");
+        like($out, $c->[1], "smoke-images.sh: image webu s databazi bez databaze, $c->[2] -> duvod");
     }
+
+    # --- zavislostni image, ktery neni jen zavislostni ---
+    # obsahuje engine, web nebo nastaveni webu, nebo nese popisek verze enginu
+    ($rc, $out, $err) = $run_smoke->({%same, FAKE_SMOKE_HAS_ENGINE => 'pwe-mysql', FAKE_SMOKE_HAS_WEB => 'pwe-mysql', FAKE_SMOKE_HAS_ENV => 'pwe-mysql', FAKE_SMOKE_DEPS_LABEL => $VERSION}, 'pwe-mysql');
+    is($rc, 1, 'smoke-images.sh: zavislostni image s enginem a webem -> kod 1');
+    like($out, qr/^FAIL pwe-mysql: bez kodu enginu \(\/PWE\/PWE v image neni\)\n\s+\/PWE\/PWE v zavislostnim image byt nema, je tam: /m, 'smoke-images.sh: zavislostni image s kodem enginu -> FAIL');
+    like($out, qr/^FAIL pwe-mysql: bez webu \(\/PWE\/webapps je prazdny\)\n\s+v \/PWE\/webapps byt nic nema, je tam: stary\.web/m, 'smoke-images.sh: zavislostni image s webem -> FAIL');
+    like($out, qr/^FAIL pwe-mysql: ENV: PWE_CONF_pwe_core=\/PWE\/PWE, zadne PWE_CONF_pwe_home ani PWE_PROFILE\n\s+PWE_PROFILE v zavislostnim image byt nema/m, 'smoke-images.sh: zavislostni image se zapecenym PWE_PROFILE -> FAIL');
+    like($out, qr/^FAIL pwe-mysql: popisky image: title=pwe-mysql, version prazdna\n\s+popisek org\.opencontainers\.image\.version je '\Q$VERSION\E', ocekavan prazdny \(zavislostni image engine neobsahuje\)$/m, 'smoke-images.sh: zavislostni image s popiskem verze enginu -> FAIL');
+    is($fails->($out), 4, 'smoke-images.sh: zavislostni image s enginem a webem -> prave tyto ctyri FAIL');
+
+    # zavislostni image s instrukci USER (vyvojovy stack a nastroje by nezapsaly do pracovni kopie)
+    ($rc, $out, $err) = $run_smoke->({%same, FAKE_SMOKE_DEPS_USER => 'pwe-postgres pwe-debugger'}, 'pwe-postgres', 'pwe-debugger', 'pwe-mysql');
+    is($rc, 1, 'smoke-images.sh: zavislostni image pod neprivilegovanym uzivatelem -> kod 1');
+    is_deeply([$out =~ /^FAIL (\S+): zavislostni image bezi jako root \(uzivatele nastavuje az image webu\)\n\s+proces bezi pod uid 10001 - instrukce USER patri do Dockerfile webu, ne do zavislostniho image$/mg], [qw(pwe-postgres pwe-debugger)], 'smoke-images.sh: zavislostni image pod neprivilegovanym uzivatelem -> FAIL s duvodem, jen u nich');
+    is($fails->($out), 2, 'smoke-images.sh: zavislostni image pod neprivilegovanym uzivatelem -> prave dva FAIL');
+
+    is_deeply($leftovers->(), [], 'smoke-images.sh: po vsech bezich ve webapps/ nezustal zadny docasny web');
 }
 
 # ---------------------------------------------------------------------------------------------
@@ -1857,13 +2128,14 @@ SKIP: {
         'compile'      => ['$(TOOLS)/perl-compile.sh'],
         'new'          => ['$(require-web)', '$(TOOLS)/new-webapp.pl $(WEB) $(ARGS)'],
         'module'       => ['$(require-web)', '$(TOOLS)/new-module.pl $(TYPE) $(WEB) $(NAME) $(ARGS)'],
-        'check'        => ['$(TOOLS)/check-webapp.pl $(WEB) $(ARGS)'],
-        'cgi'          => [q{$(TOOLS)/pwe-cgi.sh $(WEB) '$(Q)' $(ARGS)}],
-        'smtp-test'    => ['$(TOOLS)/smtp-test.pl $(WEB) $(ARGS)'],
-        'run'          => ['$(TOOLS)/run-webapp.sh $(WEB) $(PROFILE) up --remove-orphans $(ARGS)'],
-        'restart'      => ['$(TOOLS)/run-webapp.sh $(WEB) $(PROFILE) restart fcgi'],
-        'logs'         => ['$(TOOLS)/run-webapp.sh $(WEB) $(PROFILE) logs -f fcgi'],
-        'down'         => ['$(TOOLS)/run-webapp.sh $(WEB) $(PROFILE) down $(ARGS)'],
+        'check'        => ['$(require-web)', '$(TOOLS)/check-webapp.pl $(WEB) $(ARGS)'],
+        'cgi'          => ['$(require-web)', q{$(TOOLS)/pwe-cgi.sh $(WEB) '$(Q)' $(ARGS)}],
+        'smtp-test'    => ['$(require-web)', '$(TOOLS)/smtp-test.pl $(WEB) $(ARGS)'],
+        'maintenance'  => ['$(require-web)', q{@$(TOOLS)/maintenance.sh $(WEB) $(ARGS) || { rc=$$?; [ "$(firstword $(ARGS))" = status ] && [ $$rc -eq 1 ] || exit $$rc; }}],
+        'run'          => ['$(require-web)', '$(TOOLS)/run-webapp.sh $(WEB) $(PROFILE) up --remove-orphans $(ARGS)'],
+        'restart'      => ['$(require-web)', '$(TOOLS)/run-webapp.sh $(WEB) $(PROFILE) restart fcgi'],
+        'logs'         => ['$(require-web)', '$(TOOLS)/run-webapp.sh $(WEB) $(PROFILE) logs -f fcgi'],
+        'down'         => ['$(require-web)', '$(TOOLS)/run-webapp.sh $(WEB) $(PROFILE) down $(ARGS)'],
         'images'       => ['$(TOOLS)/build-images.sh $(ARGS)'],
         'images-check' => ['$(TOOLS)/smoke-images.sh $(ARGS)'],
         (map { ("k8s-$_" => [q{$(TOOLS)/k8s.sh $(patsubst k8s-%,%,$@) '$(K8S)' $(ARGS)}]) } qw(image template deploy status test logs delete)),
@@ -1877,24 +2149,26 @@ SKIP: {
         [['new', 'WEB=x.web', 'ARGS=--db mariadb --title "Muj web"'],    'PWE/tools/new-webapp.pl x.web --db mariadb --title "Muj web"'],
         [['module', 'WEB=x.web', 'NAME=kontakt'],                        'PWE/tools/new-module.pl page x.web kontakt'],
         [['module', 'TYPE=service', 'WEB=x.web', 'NAME=Kos', 'ARGS=--force'], 'PWE/tools/new-module.pl service x.web Kos --force'],
-        [['check'],                                                      'PWE/tools/check-webapp.pl example-db.web'],
+        [['check', 'WEB=x.web'],                                         'PWE/tools/check-webapp.pl x.web'],
         [['check', 'WEB=x.web', 'ARGS=--static'],                        'PWE/tools/check-webapp.pl x.web --static'],
-        [['cgi'],                                                        q{PWE/tools/pwe-cgi.sh example-db.web 'page=default&func=default'}],
+        [['cgi', 'WEB=x.web'],                                           q{PWE/tools/pwe-cgi.sh x.web 'page=default&func=default'}],
         [['cgi', 'WEB=x.web', 'Q=page=a&func=b', 'ARGS=--loglevel 4'],   q{PWE/tools/pwe-cgi.sh x.web 'page=a&func=b' --loglevel 4}],
         [['smtp-test', 'WEB=x.web', 'ARGS=--dry-run'],                   'PWE/tools/smtp-test.pl x.web --dry-run'],
         [['images'],                                                     'PWE/tools/build-images.sh'],
-        [['images', 'ARGS=base example-static'],                         'PWE/tools/build-images.sh base example-static'],
+        [['images', 'ARGS=base debugger'],                               'PWE/tools/build-images.sh base debugger'],
         [['images-check'],                                               'PWE/tools/smoke-images.sh'],
-        [['images-check', 'ARGS=pwe-base pwe-example-static'],           'PWE/tools/smoke-images.sh pwe-base pwe-example-static'],
-        [['k8s-template', 'K8S=static'],                                 q{PWE/tools/k8s.sh template 'static'}],
-        [['k8s-logs', 'K8S=generic', 'ARGS=--tail 20'],                  q{PWE/tools/k8s.sh logs 'generic' --tail 20}],
+        [['images-check', 'ARGS=pwe-base pwe-mariadb'],                  'PWE/tools/smoke-images.sh pwe-base pwe-mariadb'],
+        [['images-check', 'ARGS=--no-web'],                              'PWE/tools/smoke-images.sh --no-web'],
+        [['k8s-template', 'K8S=mujweb'],                                 q{PWE/tools/k8s.sh template 'mujweb'}],
+        [['k8s-logs', 'K8S=mujweb', 'ARGS=--tail 20'],                   q{PWE/tools/k8s.sh logs 'mujweb' --tail 20}],
         # znak dolaru se v ARGS a Q pise zdvojene (napoveda v hlavicce Makefile)
-        [['cgi', 'Q=page=x&cena=$$5'],                                   q{PWE/tools/pwe-cgi.sh example-db.web 'page=x&cena=$5'}],
+        [['cgi', 'WEB=x.web', 'Q=page=x&cena=$$5'],                      q{PWE/tools/pwe-cgi.sh x.web 'page=x&cena=$5'}],
         [['new', 'WEB=x.web', 'ARGS=--title "Cena \\$$5"'],              q{PWE/tools/new-webapp.pl x.web --title "Cena \\$5"}],
     );
     my @run_cases = grep { $_->[4] } @MAKE_RUN_CASES;
-    my $n_text    = 9 + scalar(keys %recipes);
-    my $n_make    = scalar(@expand) + scalar(@run_cases) + 8;
+    my @need_web  = qw(new module check cgi smtp-test maintenance run restart logs down);
+    my $n_text    = 10 + scalar(keys %recipes);
+    my $n_make    = scalar(@expand) + scalar(@run_cases) + 3 * scalar(@need_web) + 2 + 6;
     skip 'Makefile neni k dispozici (engine bez korene repozitare)', $n_text + $n_make unless (length($mk));
 
     # --- text: cile a jejich recepty (radky zacinajici tabulatorem), .PHONY, napoveda ---
@@ -1910,8 +2184,8 @@ SKIP: {
         is_deeply($recipe{$target}, $recipes{$target}, "Makefile: recept cile $target") or diag(join("\n", @{$recipe{$target} || ['(cil neexistuje)']}));
     }
     is_deeply([grep { my $t = $_; !grep { $_ eq $t } @phony } sort keys %recipe], [], 'Makefile: vsechny cile s receptem jsou v .PHONY (soubor stejneho jmena cil nevyradi)');
-    like($mk, qr/^require-web = \$\(if \$\(filter command line environment,\$\(origin WEB\)\),,\$\(error Zadej web vyslovne: make \$\@ WEB=<nazev>\.web /m, 'Makefile: require-web = chyba, kdyz WEB neprisel z prikazove radky ani z prostredi');
-    like($mk, qr/^WEB\s+\?= example-db\.web$/m, 'Makefile: vychozi WEB je vzorovy web example-db.web (proto cile new a module vyzaduji WEB vyslovne)');
+    like($mk, qr/^require-web = \$\(if \$\(strip \$\(WEB\)\),,\$\(error Zadej web: make \$\@ WEB=<nazev>\.web\)\)$/m, 'Makefile: require-web = chyba, kdyz WEB neni zadan');
+    like($mk, qr/^WEB\s+\?=\s*$/m, 'Makefile: vychozi web neni (cile, ktere s webem pracuji, vyzaduji WEB)');
     like($mk, qr/^TOOLS\s+= PWE\/tools$/m, 'Makefile: nastroje se volaji z PWE/tools');
     # make help vypisuje hlavicku Makefile (radky 2..N): N musi byt posledni radek hlavicky s textem a kazdy cil v ni ma byt zminen
     my @lines = split(/\n/, $mk);
@@ -1922,11 +2196,12 @@ SKIP: {
     is($help_to, $header, 'Makefile: make help vypisuje celou hlavicku (radky 2 az posledni radek komentare s textem)');
     my $help = join("\n", @lines[1 .. ($help_to || 1) - 1]);
     is_deeply([grep { $help !~ /(?<![\w-])\Q$_\E(?![\w-])/ } sort keys %recipe], [], 'Makefile: napoveda (make help) zminuje kazdy cil');
-    # napoveda k image: 9 image, cile sestaveni = jmena image bez predpony pwe-, profil static bezi nad pwe-base
+    # napoveda k image: 5 image, cile sestaveni = jmena image bez predpony pwe-, profil static bezi nad pwe-base
     my @targets = map { s/^pwe-//r } PWE::ToolEnv::image_names();
-    is_deeply([grep { $help !~ /(?<![\w-])\Q$_\E(?![\w-])/ } @targets], [], 'Makefile: napoveda u make images vyjmenuje vsech 9 cilu sestaveni (base ... example-postgres)');
+    is_deeply([grep { $help !~ /(?<![\w-])\Q$_\E(?![\w-])/ } @targets], [], 'Makefile: napoveda u make images vyjmenuje vsech 5 cilu sestaveni (base mariadb mysql postgres debugger)');
     like($help, qr/profil static v pwe-base:<verze>/, 'Makefile: napoveda rika, ze profil static bezi v pwe-base (zadny image profilu static)');
     unlike($mk, qr/pwe-static|vsech 7|ARGS='pwe /, 'Makefile: zadna zminka o zrusenych image pwe a pwe-static ani o 7 image');
+    unlike($mk, qr/pwe-example|example-(?:static|mariadb|mysql|postgres)|example(?:-db)?\.web|vzorov|vsech 9/, 'Makefile: zadna zminka o zrusenych image pwe-example-*, o vzorovych webech ani o 9 image');
 
     # --- make -n: rozvinuti receptu (nic se nespousti; pracovni adresar je prazdny, nastroje v nem nejsou) ---
   SKIP: {
@@ -1941,6 +2216,29 @@ SKIP: {
             $out =~ s/ ?\n/\n/g;
             return ($rc, $out, $err);
         };
+
+        # make maintenance: "status" pri beznem provozu (kod 1 skriptu) neni pro make chyba
+        {
+            my $mdir = "$T/make-maint";
+            make_path("$mdir/PWE/tools");
+            spit("$mdir/PWE/tools/maintenance.sh", "#!/bin/sh\necho \"[fake] \$*\"\nexit \${FAKE_MAINT_RC:-0}\n");
+            chmod(0755, "$mdir/PWE/tools/maintenance.sh");
+            my $run = sub {
+                my ($code, @args) = @_;
+                return run_cmd({env => {FAKE_MAINT_RC => $code}, cwd => $mdir}, $make, '-f', $makefile, 'maintenance', 'WEB=x.web', @args);
+            };
+            my ($rc_m, $out_m, $err_m) = $run->(1, 'ARGS=status');
+            is($rc_m, 0, 'regrese: make maintenance ARGS=status pri beznem provozu koncil "make: *** Error 1"') or diag($err_m);
+            is($out_m, "[fake] x.web status\n", '... vypise jen stav (recept se neopisuje)');
+            ($rc_m) = $run->(0, 'ARGS=status');
+            is($rc_m, 0, 'make maintenance ARGS=status pri udrzbe: kod 0');
+            ($rc_m) = $run->(2, 'ARGS=status');
+            isnt($rc_m, 0, 'make maintenance ARGS=status: jiny kod skriptu nez 1 je chyba');
+            ($rc_m) = $run->(1, 'ARGS=on 900');
+            isnt($rc_m, 0, 'make maintenance ARGS=on: kod 1 skriptu je chyba');
+            ($rc_m, $out_m) = $run->(0, 'ARGS=on 900');
+            is("$rc_m|$out_m", "0|[fake] x.web on 900\n", 'make maintenance ARGS="on 900": argumenty se predaji skriptu');
+        }
         foreach my $c (@expand) {
             my ($args, $want) = @{$c};
             my ($rc, $out, $err) = $make_n->({}, @{$args});
@@ -1952,11 +2250,11 @@ SKIP: {
             my ($rc, $out, $err) = $make_n->({}, @{$make_args});
             is_deeply([$rc, split(' ', $out)], [0, 'PWE/tools/run-webapp.sh', @{$tool_args}], "make -n ($what): PWE/tools/run-webapp.sh @{$tool_args}") or diag($out . $err);
         }
-        # cile new a module bez WEB: chyba jeste pred spustenim nastroje (vychozi WEB je vzorovy web jen ke cteni)
-        foreach my $target (qw(new module)) {
+        # cile, ktere pracuji s webem, bez WEB: chyba jeste pred spustenim nastroje (vychozi web neni)
+        foreach my $target (@need_web) {
             my ($rc, $out, $err) = $make_n->({}, $target, 'NAME=kontakt');
             isnt($rc, 0, "make -n $target bez WEB: chyba");
-            like($err, qr/Zadej web vyslovne: make $target WEB=<nazev>\.web \(vychozi example-db\.web je vzorovy web jen ke cteni\)/, "make -n $target bez WEB: hlaska s radou");
+            like($err, qr/Zadej web: make \Q$target\E WEB=<nazev>\.web/, "make -n $target bez WEB: hlaska s radou");
             is($out, '', "make -n $target bez WEB: zadny prikaz se nevypise (nastroj by se nespustil)");
         }
         my ($rc, $out, $err) = $make_n->({WEB => 'y.web'}, 'new');
@@ -1969,7 +2267,7 @@ SKIP: {
 # ---------------------------------------------------------------------------------------------
 # .github/workflows/images.yml: zakladni image se v registru vyhleda jednou a vsechna volani bake ho
 # dostanou pripnuty na digest (jinak by Publish mohl sestavit a nahrat image nad jinym zakladem, nez jaky
-# prosel testy); kourove kontroly srovnavaji image pwe s checkoutem vzdy (--tree)
+# prosel testy); kourove kontroly srovnavaji image s checkoutem vzdy (--tree)
 # ---------------------------------------------------------------------------------------------
 SKIP: {
     my $wf = slurp(dirname($ROOT) . '/.github/workflows/images.yml');
@@ -1993,38 +2291,34 @@ SKIP: {
 }
 
 # ---------------------------------------------------------------------------------------------
-# docker-bake.hcl: 9 cilu = jmena image bez predpony pwe-. Zavislostni image (base, mariadb, mysql, postgres,
-# debugger) jsou stage PWE/docker/Dockerfile; image vzorovych webu (example-*) stavi primo Dockerfile vzoroveho
-# webu z korene repozitare a pres "contexts" berou zaklad z prave sestaveneho ciloveho image (ne z registru).
-# Kazdy cil ma prave tagy <verze> (promenna VERSION, povinna) a latest ve vsech registrech; tag podle vetve
-# (promenna TAG) zanikl; verzi enginu, cas buildu a commit nesou jen image vzorovych webu (jedine obsahuji engine)
+# docker-bake.hcl: 5 cilu = jmena image bez predpony pwe- (base, mariadb, mysql, postgres, debugger), kazdy
+# je stage PWE/docker/Dockerfile. Kazdy cil ma prave tagy <verze> (promenna VERSION, povinna) a latest ve
+# vsech registrech; tag podle vetve (promenna TAG) neexistuje. Image webu bake nestavi - ten stavi Dockerfile
+# webu (webapps/<web>/Dockerfile) nad zavislostnim image.
 # ---------------------------------------------------------------------------------------------
 SKIP: {
     my $bake = slurp(dirname($ROOT) . '/docker-bake.hcl');
-    skip 'docker-bake.hcl neni k dispozici (engine bez korene repozitare)', 95 unless (length($bake));
+    skip 'docker-bake.hcl neni k dispozici (engine bez korene repozitare)', 53 unless (length($bake));
     (my $code = $bake) =~ s/^\s*#.*\n//mg;    # bez komentaru
-    my @deps     = qw(base mariadb mysql postgres debugger);
-    # cil vzoroveho webu: [cil, vzorovy web, profil, zakladni image, cil zakladu]
-    my @examples = (['example-static', 'example.web', 'static', 'pwe-base', 'base'], ['example-mariadb', 'example-db.web', 'mariadb', 'pwe-mariadb', 'mariadb'],
-        ['example-mysql', 'example-db.web', 'mysql', 'pwe-mysql', 'mysql'], ['example-postgres', 'example-db.web', 'postgres', 'pwe-postgres', 'postgres']);
-    my @names = (@deps, map { $_->[0] } @examples);
+    my @names = qw(base mariadb mysql postgres debugger);
 
     my %target;
     while ($code =~ /^target\s+"([^"]+)"\s*\{\n(.*?)^\}/msg) { $target{$1} = $2; }
-    is_deeply([sort grep { !/^_/ } keys %target], [sort @names], 'docker-bake.hcl: prave 9 cilu (base, mariadb, mysql, postgres, debugger, example-static, example-mariadb, example-mysql, example-postgres)');
+    is_deeply([sort grep { !/^_/ } keys %target], [sort @names], 'docker-bake.hcl: prave 5 cilu (base, mariadb, mysql, postgres, debugger)');
     is_deeply([map { "pwe-$_" } @names], [PWE::ToolEnv::image_names()], 'docker-bake.hcl: cile = jmena image PWE bez predpony pwe- (image_names)');
-    ok(!exists($target{'pwe'}) && !exists($target{'static'}) && !exists($target{'_engine'}), 'docker-bake.hcl: zrusene cile pwe (nosic enginu) a static uz neexistuji');
-    unlike($code, qr{pwe-static|"pwe"|/pwe:}, 'docker-bake.hcl: zadna zminka o zrusenych image pwe a pwe-static');
+    ok(!exists($target{'pwe'}) && !exists($target{'static'}) && !exists($target{'_engine'}) && !exists($target{'_example'}), 'docker-bake.hcl: zrusene cile pwe (nosic enginu), static ani spolecne nastaveni image webu neexistuji');
+    unlike($bake, qr{pwe-static|"pwe"|/pwe:|example|vzorov}, 'docker-bake.hcl: zadna zminka o zrusenych image (pwe, pwe-static, pwe-example-*)');
+    unlike($code, qr{webapps/|\bcontexts\b}, 'docker-bake.hcl: bake nestavi zadny image webu (zadny Dockerfile z webapps/, zadne contexts)');
 
     my ($group) = $code =~ /^group\s+"default"\s*\{\n(.*?)^\}/ms;
     my @default = (defined($group) and $group =~ /targets\s*=\s*\[([^\]]*)\]/) ? ($1 =~ /"([^"]+)"/g) : ();
-    is_deeply(\@default, \@names, 'docker-bake.hcl: skupina default stavi vsech 9 cilu (zavislostni image pred image vzorovych webu)');
+    is_deeply(\@default, \@names, 'docker-bake.hcl: skupina default stavi vsech 5 cilu');
 
-    # promenne: REGISTRIES, VERSION (povinna), SOURCE, REVISION, CREATED - a zadna TAG
+    # promenne: REGISTRIES, VERSION (povinna), SOURCE - a zadna TAG, REVISION ani CREATED
     my %variable;
     while ($code =~ /^variable\s+"([^"]+)"\s*\{\n(.*?)^\}/msg) { $variable{$1} = $2; }
-    is_deeply([sort keys %variable], [qw(CREATED REGISTRIES REVISION SOURCE VERSION)], 'docker-bake.hcl: promenne REGISTRIES, VERSION, SOURCE, REVISION, CREATED (promenna TAG zanikla)');
-    unlike($code, qr/\bTAG\b/, 'docker-bake.hcl: promenna TAG se nikde nepouziva (zadny tag podle vetve)');
+    is_deeply([sort keys %variable], [qw(REGISTRIES SOURCE VERSION)], 'docker-bake.hcl: promenne REGISTRIES, VERSION a SOURCE (zadna TAG, REVISION ani CREATED)');
+    unlike($code, qr/\bTAG\b|\bREVISION\b|\bCREATED\b/, 'docker-bake.hcl: zadny tag podle vetve ani popisky commitu a casu sestaveni (digest image se meni jen se zavislostmi)');
     like($variable{'REGISTRIES'} || '', qr{^\s*default\s*=\s*"ghcr\.io/kukam"\s*$}m, 'docker-bake.hcl: vychozi registr ghcr.io/kukam');
     like($variable{'VERSION'} || '', qr/^\s*validation\s*\{\s*\n\s*condition\s*=\s*VERSION != ""\s*$/m, 'docker-bake.hcl: VERSION je povinna (validation: prazdna hodnota = chyba)');
     unlike($variable{'VERSION'} || '', qr/^\s*default\s*=\s*"[^"]/m, 'docker-bake.hcl: VERSION nema zadnou vychozi verzi (cislo verze je jen v PWE/VERSION)');
@@ -2033,59 +2327,30 @@ SKIP: {
     # funkce image_tags: pro kazdy registr prave tagy VERSION a latest
     my %function;
     while ($code =~ /^function\s+"([^"]+)"\s*\{\n(.*?)^\}/msg) { $function{$1} = $2; }
+    is_deeply([sort keys %function], ['image_tags'], 'docker-bake.hcl: jedina funkce image_tags');
     my $fn = $function{'image_tags'} || '';
     like($fn, qr/^\s*params\s*=\s*\[image\]\s*$/m, 'docker-bake.hcl: image_tags(image) - tagy si volajici nevybira');
     like($fn, qr/for tag in \[VERSION,\s*"latest"\]\s*:\s*"\$\{trimspace\(registry\)\}\/\$\{image\}:\$\{tag\}"/, 'docker-bake.hcl: image_tags dava <registr>/<image>:<VERSION> a <registr>/<image>:latest');
     like($fn, qr/for registry in split\(",",\s*REGISTRIES\)/, 'docker-bake.hcl: image_tags pro kazdy registr z REGISTRIES');
     is(scalar(() = $code =~ /"latest"/g), 1, 'docker-bake.hcl: tag latest je jen ve funkci image_tags (zadny cil si tagy nesklada sam)');
-    # zaklad image vzorovych webu: <prvni registr>/<image>:<VERSION> = to, co stoji ve FROM Dockerfile webu
-    like($function{'base_registry'} || '', qr/^\s*result\s*=\s*\[for registry in split\(",",\s*REGISTRIES\)\s*:\s*trimspace\(registry\) if trimspace\(registry\) != ""\]\[0\]\s*$/m, 'docker-bake.hcl: base_registry() = prvni neprazdny registr ze seznamu REGISTRIES');
-    like($function{'base_ref'} || '', qr/^\s*result\s*=\s*regex_replace\("\$\{base_registry\(\)\}\/\$\{image\}:\$\{VERSION\}", "\^\(index\[\.\]\)\?docker\[\.\]io\/\(library\/\)\?", ""\)\s*$/m, 'docker-bake.hcl: base_ref(image) = <prvni registr>/<image>:<VERSION> (zaklad se stejnou verzi jako image vzoroveho webu)');
+    (my $rest = $code) =~ s/^variable\s+"VERSION"\s*\{\n.*?^\}//ms;
+    is(scalar(() = $rest =~ /\bVERSION\b/g), 1, 'docker-bake.hcl: mimo definici promenne se VERSION pouziva jen ve funkci image_tags - verze je jen tag, image ji nenesou');
 
-    # --- zavislostni image: stage v PWE/docker/Dockerfile, bez verze enginu, bez popisku commitu a casu ---
+    # --- kazdy image je stage PWE/docker/Dockerfile, bez verze enginu a bez popisku commitu a casu ---
     my $common = $target{'_common'} || '';
-    like($common, qr/^\s*context\s*=\s*"\."\s*$/m,                        'docker-bake.hcl: zavislostni image - kontext = koren repozitare');
-    like($common, qr{^\s*dockerfile\s*=\s*"PWE/docker/Dockerfile"\s*$}m, 'docker-bake.hcl: zavislostni image - jeden Dockerfile (PWE/docker/Dockerfile)');
-    unlike($common, qr/^\s*(?:tags|target)\s*=/m,                         'docker-bake.hcl: spolecne nastaveni zavislostnich image samo nic nestavi ani neoznacuje');
-    unlike($common, qr/\bVERSION\b/,                                      'docker-bake.hcl: zavislostni image verzi enginu nedostavaji (engine neobsahuji)');
-    foreach my $name (@deps) {
+    like($common, qr/^\s*context\s*=\s*"\."\s*$/m,                        'docker-bake.hcl: kontext = koren repozitare');
+    like($common, qr{^\s*dockerfile\s*=\s*"PWE/docker/Dockerfile"\s*$}m, 'docker-bake.hcl: jeden Dockerfile (PWE/docker/Dockerfile)');
+    like($common, qr/^\s*PWE_SOURCE\s*=\s*SOURCE\s*$/m,                   'docker-bake.hcl: adresa repozitare (popisek source) jde do sestaveni argumentem PWE_SOURCE');
+    unlike($common, qr/^\s*(?:tags|target)\s*=/m,                         'docker-bake.hcl: spolecne nastaveni samo nic nestavi ani neoznacuje');
+    unlike($common, qr/\bVERSION\b/,                                      'docker-bake.hcl: image verzi enginu nedostavaji (engine neobsahuji)');
+    foreach my $name (@names) {
         my $body = $target{$name} || '';
-        like($body, qr/^\s*inherits\s*=\s*\["_common"\]\s*$/m, "docker-bake.hcl: cil $name dedi spolecne nastaveni zavislostnich image (_common)");
+        like($body, qr/^\s*inherits\s*=\s*\["_common"\]\s*$/m, "docker-bake.hcl: cil $name dedi spolecne nastaveni (_common)");
         like($body, qr/^\s*target\s*=\s*"\Q$name\E"\s*$/m,     "docker-bake.hcl: cil $name stavi stage $name");
         like($body, qr/^\s*tags\s*=\s*image_tags\("pwe-\Q$name\E"\)\s*$/m, "docker-bake.hcl: cil $name oznacuje image pwe-$name tagy <verze> a latest (image_tags)");
         is(scalar(() = $body =~ /^\s*tags\s*=/mg), 1,           "docker-bake.hcl: cil $name ma prave jedno nastaveni tagu");
-        unlike($body, qr/\bVERSION\b|\blabels\b|CREATED|REVISION|\bcontexts\b|\bdockerfile\b/, "docker-bake.hcl: cil $name nema verzi enginu, popisky casu buildu a commitu, contexts ani vlastni Dockerfile (stabilni digest, dokud se nezmeni zavislosti)");
-    }
-
-    # --- image vzorovych webu: Dockerfile webu z korene repozitare, zaklad z prave sestaveneho cile ---
-    my $example = $target{'_example'} || '';
-    like($example, qr/^\s*context\s*=\s*"\."\s*$/m,                           'docker-bake.hcl: image vzorovych webu - kontext = koren repozitare (engine i web se berou z pracovni kopie)');
-    like($example, qr/^\s*PWE_IMAGE_REGISTRY\s*=\s*base_registry\(\)\s*$/m,   'docker-bake.hcl: image vzorovych webu - argument PWE_IMAGE_REGISTRY = prvni registr');
-    like($example, qr/^\s*PWE_IMAGE_TAG\s*=\s*VERSION\s*$/m,                  'docker-bake.hcl: image vzorovych webu - argument PWE_IMAGE_TAG = VERSION (zaklad teze verze)');
-    like($example, qr/"org\.opencontainers\.image\.version"\s*=\s*VERSION/,   'docker-bake.hcl: image vzorovych webu - popisek version = VERSION (obsahuji engine)');
-    like($example, qr/"org\.opencontainers\.image\.source"\s*=\s*SOURCE/,     'docker-bake.hcl: image vzorovych webu - popisek source = SOURCE (Dockerfile webu ho ma prazdny)');
-    like($example, qr/"org\.opencontainers\.image\.licenses"\s*=\s*"Apache-2\.0"/, 'docker-bake.hcl: image vzorovych webu - popisek licenses');
-    like($example, qr/CREATED != "" \? \{\s*"org\.opencontainers\.image\.created"\s*=\s*CREATED\s*\}/,    'docker-bake.hcl: image vzorovych webu - popisek created (cas buildu), jen kdyz je zadan');
-    like($example, qr/REVISION != "" \? \{\s*"org\.opencontainers\.image\.revision"\s*=\s*REVISION\s*\}/, 'docker-bake.hcl: image vzorovych webu - popisek revision (commit), jen kdyz je zadan');
-    unlike($example, qr/^\s*(?:tags|target|dockerfile)\s*=/m,                 'docker-bake.hcl: spolecne nastaveni image vzorovych webu samo nic nestavi ani neoznacuje');
-    foreach my $e (@examples) {
-        my ($name, $web, $profile, $base_image, $base_target) = @{$e};
-        my $body = $target{$name} || '';
-        like($body, qr/^\s*inherits\s*=\s*\["_example"\]\s*$/m, "docker-bake.hcl: cil $name dedi spolecne nastaveni image vzorovych webu (_example)");
-        like($body, qr{^\s*dockerfile\s*=\s*"webapps/\Q$web\E/Dockerfile"\s*$}m, "docker-bake.hcl: cil $name stavi primo Dockerfile vzoroveho webu webapps/$web/Dockerfile (zadna zvlastni stage)");
-        unlike($body, qr/^\s*target\s*=/m,                      "docker-bake.hcl: cil $name nestavi zadny stage PWE/docker/Dockerfile");
-        like($body, qr/^\s*PWE_PROFILE\s*=\s*"\Q$profile\E"\s*$/m, "docker-bake.hcl: cil $name - argument PWE_PROFILE=$profile");
-        like($body, qr/^\s*contexts\s*=\s*\{\s*\n\s*"\$\{base_ref\("\Q$base_image\E"\)\}"\s*=\s*"target:\Q$base_target\E"\s*\n\s*\}/m, "docker-bake.hcl: cil $name - FROM <registr>/$base_image:<verze> se nahradi prave sestavenym cilem $base_target (contexts)");
-        is_deeply([sort($body =~ /^\s*(PWE_\w+)\s*=/mg)], ['PWE_PROFILE'], "docker-bake.hcl: cil $name nastavuje jen argument PWE_PROFILE (PWE_IMAGE_REGISTRY a PWE_IMAGE_TAG jen ve spolecnem _example - jinak by FROM neodpovidal klici contexts)");
-        is(scalar(() = $body =~ /"target:/g), 1,                "docker-bake.hcl: cil $name zavisi prave na jednom cili (svem zakladu)");
-        like($body, qr/"org\.opencontainers\.image\.title"\s*=\s*"pwe-\Q$name\E"/, "docker-bake.hcl: cil $name - popisek title = jmeno image pwe-$name (ne nazev webu)");
-        like($body, qr/^\s*tags\s*=\s*image_tags\("pwe-\Q$name\E"\)\s*$/m, "docker-bake.hcl: cil $name oznacuje image pwe-$name tagy <verze> a latest (image_tags)");
-        is(scalar(() = $body =~ /^\s*tags\s*=/mg), 1,           "docker-bake.hcl: cil $name ma prave jedno nastaveni tagu");
-        # zaklad v bake = zaklad v Dockerfile webu: FROM se po dosazeni argumentu musi shodovat s klicem contexts
-        my $df = slurp(dirname($ROOT) . "/webapps/$web/Dockerfile");
-        my ($from) = $df =~ /^FROM (\S+)$/m;
-        (my $resolved = defined($from) ? $from : '') =~ s/\$\{PWE_PROFILE\}/$profile/g;
-        is($resolved, "\${PWE_IMAGE_REGISTRY}/$base_image:\${PWE_IMAGE_TAG}", "docker-bake.hcl: cil $name - radek FROM v webapps/$web/Dockerfile s PWE_PROFILE=$profile je $base_image (stejny image, jaky contexts nahrazuje)");
+        unlike($body, qr/\bVERSION\b|\blabels\b|\bcontexts\b|\bdockerfile\b/, "docker-bake.hcl: cil $name nema verzi enginu, vlastni popisky, contexts ani vlastni Dockerfile (stabilni digest, dokud se nezmeni zavislosti)");
+        like(slurp("$ROOT/docker/Dockerfile"), qr/^FROM \S+ AS \Q$name\E$/m, "docker-bake.hcl: stage $name v PWE/docker/Dockerfile existuje");
     }
 }
 

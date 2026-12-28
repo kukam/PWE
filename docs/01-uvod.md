@@ -106,7 +106,7 @@ Podrobně [17 — Běh procesu enginu](17-nasazeni.md#běh-procesu-enginu).
 8. `$SITES->flush()`, `$SERVICES->flush()`, `$WEB->flush()`, `$USER->flush()` — úklid, uložení
    opts / DB session; pak `$DBI->endRequest()` — transakce, kterou akce nepotvrdila (`commit`), se
    zahodí.
-9. Do logu se zapíše řádek `Page printed : PID:… page:… func:… result:…`.
+9. Do logu se zapíše řádek `Page printed : PID:… page:… func:… result:… status:… time:…`.
 
 > Důsledek FastCGI: proměnné `my` na úrovni modulu **přežívají mezi requesty**. Stav patřící
 > requestu drž v `$USER` (parametry, opts) nebo v session, nikdy v proměnných modulu.
@@ -157,11 +157,11 @@ PWE/                          KOŘEN REPOZITÁŘE (pracovní kopie; v kontejnere
 │   │                         MyDBI (+ DAO, DRIVER/MySQL, DRIVER/Postgre), Send, Pics
 │   ├── templates/            HTTP hlavičky, výchozí layouty, messenger, resource_bundle, href
 │   ├── assets/               pwe.js, ajaxprogress.js, Bootstrap 5.3.8, jQuery 4.0.0, Font Awesome 6.4.2
-│   ├── Pages/                css, errorPage, systemPage, ajaxExamples, formExamples, responsive
+│   ├── Pages/                css, errorPage, systemPage, sitemap, ajaxExamples, formExamples, responsive
 │   ├── Sites/                Default (tenká fasáda), Responsive (ukázka)
-│   ├── Services/             Session, UserAccount (ukázka), DBTable, Email
+│   ├── Services/             Session, UserAccount (ukázka), DBTable, Email, Throttle, Cache, Http, Images, Sitemap
 │   ├── Entities/             Entity (základní třída), Session, MailQueue
-│   ├── tools/                new-webapp.pl, new-module.pl, check-webapp.pl, smtp-test.pl, pwe-cgi.sh, run-webapp.sh,
+│   ├── tools/                new-webapp.pl, new-module.pl, check-webapp.pl, docs-web.pl, smtp-test.pl, pwe-cgi.sh, run-webapp.sh,
 │   │                         run-tests.sh, perl-compile.sh, build-images.sh (make images), smoke-images.sh
 │   │                         (make images-check), k8s.sh (make k8s-*), lib/images.sh (název image)
 │   ├── t/                    testy enginu
@@ -169,30 +169,32 @@ PWE/                          KOŘEN REPOZITÁŘE (pracovní kopie; v kontejnere
 │   │                         a entrypoint.sh (vstupní skript všech image včetně image webu)
 │   ├── VERSION  CHANGELOG.md   verze enginu = tag image (vedle latest)
 ├── webapps/                  WEBY: každý ve vlastním adresáři, vlastní git (gitignore webapps/*)
-│   ├── example.web/  example-db.web/   vzorové weby (v gitu enginu; vznikají z nich image pwe-example-*)
 │   └── <nazev>/              conf/ Pages/ Sites/ Services/ Entities/ static/ Dockerfile README.md
-├── docs/                     tato dokumentace
+├── docs/                     tato dokumentace; docs/ukazky/ = úplné weby ukázek, které se z ní sestavují (make docs-web)
 ├── Makefile                  jednotný vstup pro vývoj (make new/module/check/cgi/run/test/images/k8s-*)
 ├── docker-compose.yml        vývojový stack: nginx + 3× fcgi + databáze
 ├── docker-compose/           soubory stacku: docker-compose_nginx.conf (nginx) a docker-compose_*.env (proměnné služeb)
-├── kubernetes/               nasazení do Kubernetes (make k8s-*, chart nxs-universal-chart): values-example-static.yml,
-│                             values-example-mariadb.yml, vzory secrets-example-mariadb.example.yml a local.env.example, README.md
-├── docker-bake.hcl           sestavení 9 image PWE (cíle a tagy pro docker buildx bake)
+├── kubernetes/               nasazení do Kubernetes (make k8s-*, chart nxs-universal-chart): vzory hodnot
+│                             values-template-<profil>.yml, vzory hesel secrets-template-<profil>.example.yml,
+│                             local.env.example, README.md
+├── docker-bake.hcl           sestavení pěti závislostních image PWE (cíle a tagy pro docker buildx bake)
 ├── .github/                  GitHub Actions: workflows/images.yml (testy, sestavení, kouřové kontroly a publikace
 │                             image do ghcr.io/kukam z výchozí větve a z větví v proměnné PUBLISH_BRANCHES),
 │                             workflows/tests.yml (jen testy), dependabot.yml
 └── AGENTS.md                 závazná pravidla pro AI asistenty
 ```
 
-PWE se dodává jako devět image z registru `ghcr.io/kukam`; každý má právě dva tagy — verzi enginu
-(obsah `PWE/VERSION`) a `latest`. Pět **závislostních image** nese jen závislosti, bez kódu enginu
-a bez webu: základ `pwe-base` (běhové knihovny; nad ním běží web bez databáze), `pwe-mariadb`,
+PWE se dodává jako pět image z registru `ghcr.io/kukam`; každý má právě dva tagy — verzi enginu
+(obsah `PWE/VERSION`) a `latest`. Všech pět jsou **závislostní image**: nesou jen závislosti, bez kódu
+enginu a bez webu: základ `pwe-base` (běhové knihovny; nad ním běží web bez databáze), `pwe-mariadb`,
 `pwe-mysql` a `pwe-postgres` (základ + DB ovladač) a `pwe-debugger` (všechny ovladače + ladicí
 nástroje). **Image webu** = závislostní image + engine zkopírovaný z repozitáře + web; staví ho
-`Dockerfile` webu z kořene repozitáře. Stejně vznikají čtyři **image vzorových webů**
-`pwe-example-static`, `pwe-example-mariadb`, `pwe-example-mysql` a `pwe-example-postgres` — samy
-spustitelné ukázky, které nejsou určené pro veřejný provoz (stránky s příklady — formuláře,
-zakládání záznamů — jsou v nich dostupné komukoli). Podrobně [17 — Nasazení](17-nasazeni.md#image).
+`Dockerfile` webu z kořene repozitáře a patří k webu, ne k enginu. Podrobně
+[17 — Nasazení](17-nasazeni.md#image).
+
+Hotový web repozitář enginu neobsahuje. Weby ukázek (`ukazky.web`, `ukazky-db.web`) a web tutoriálu
+(`ukoly.web`) jsou celé zapsané v dokumentaci a sestaví je z ní `make docs-web WEB=<web>`
+([Ukázky](ukazky/README.md)).
 
 Cesty v dokumentaci jsou relativní ke kořeni repozitáře: `PWE/pwe.fcgi` je tedy soubor enginu,
 `webapps/<nazev>/conf/web.conf` konfigurace webu.

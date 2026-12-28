@@ -64,13 +64,29 @@ Každý klíč lze **přepsat proměnnou prostředí** `PWE_CONF_<sekce>_<klic>`
 `PWE_CONF_log_loglevel=4`, `PWE_CONF_pwe_development=0`) a klíče databáze
 `PWE_CONF_dbi_<dbid>_<klic>` (`PWE_CONF_dbi_db1_password=…`). **Přepíše se jen klíč, který
 v konfiguraci existuje** — hesla tak nepatří do souborů, ale do prostředí. Platí to i pro klíče
-přidané ve verzi 3.0.0 (`http.csrf_check`, `pwe.strict_validation`, `http.cookie_secure`, …): web
-založený starším generátorem je v `conf/web.conf` nemá, takže je proměnná prostředí nenastaví, dokud
-je do souboru nedoplníš (stačí s výchozí hodnotou enginu z tabulek níže). Hodnota z prostředí je vždy
-**řetězec**: pole (např. `http.languages`, `pwe.smtp_servers`) takto přepsat nejde (výjimkou jsou
-`pwe.core_*`, které berou i názvy oddělené čárkou) a u přepínačů 0/1 piš `0` nebo `1` — řetězec
-`false` je v Perlu pravdivý. Jen `pwe.development` čte engine přísně (`1`, `true`, `yes`, `on` =
-zapnuto, cokoli jiného vypnuto).
+přidané v novějších verzích enginu (`http.csrf_check`, `pwe.strict_validation`, `pwe.maintenance`, …):
+web založený starším generátorem je v `conf/web.conf` nemá, takže je proměnná prostředí nenastaví,
+dokud je do souboru nedoplníš (stačí s výchozí hodnotou enginu z tabulek níže).
+
+| Klíč v `conf/web.conf` | Hodnota z prostředí |
+| --- | --- |
+| řetězec, číslo | řetězec tak, jak je v proměnné |
+| přepínač 0/1 | piš `0` nebo `1` — řetězec `false` je v Perlu pravdivý. Přísně (`1`, `true`, `yes`, `on` = zapnuto, cokoli jiného vypnuto) čte engine `pwe.development`, `pwe.maintenance` a klíče, které kód webu čte přes `$CONF->getBool` |
+| pole (`http.languages`, `pwe.maintenance_allow`, `pwe.core_services`) | položky oddělené čárkou, mezery kolem položek se oříznou: `PWE_CONF_http_languages=CZE,EN`; prázdná hodnota = prázdné pole |
+| hash (`http.cors`, `http.lang_codes`) | nepřepisuje se; engine to při startu zapíše do logu (`[W] Konfigurace z prostredi: …`) |
+
+**Tajná hodnota ze souboru.** Proměnná s příponou `_FILE` dá klíči obsah souboru (bez jednoho
+koncového řádku) — tak předávají hesla Docker secrets a svazky typu `Secret` v Kubernetes:
+`PWE_CONF_dbi_db1_password_FILE=/run/secrets/db_password`. Soubor, který nejde přečíst, je prázdná
+cesta nebo má víc než 64 kB, ukončí start enginu chybou (heslo se nesmí tiše nahradit hodnotou ze
+souboru v gitu). Je-li nastavená proměnná s příponou i bez ní, platí ta bez přípony.
+
+**Povinné klíče.** `pwe.require_conf` vyjmenuje klíče, bez kterých web nesmí nastartovat
+(`["web.api_key", "dbi.db1.password", "smtp_default.password"]`): chybí-li některý nebo je prázdný,
+engine skončí při startu s `[E] Konfigurace: chybi povinne klice (pwe.require_conf): …` a kontejner
+se nespustí — chyba nasazení se ukáže hned, ne až prvním requestem, který hodnotu potřebuje. Jednu
+hodnotu si kód webu vyžádá sám: `$CONF->requireValue('web', 'api_key')` vrátí hodnotu, nebo skončí
+výjimkou s názvem klíče i proměnné.
 
 ### Sekce `pwe` — engine
 
@@ -82,22 +98,25 @@ zapnuto, cokoli jiného vypnuto).
 | `default_page`, `default_func` | `default`, `default` | stránka a akce bez parametrů `page`/`func` |
 | `pages_dir`, `sites_dir`, `services_dir`, `entities_dir` | `Pages/`, `Sites/`, `Services/`, `Entities/` | adresáře modulů (relativně k oběma kořenům) |
 | `require_core` | `">=<aktuální verze>"` | požadovaná verze enginu z `PWE/VERSION` (`>=1.2`, `=2.1` = řada 2.1.x, `>2.0`); při nesplnění engine nenastartuje |
-| `core_pages` | `["css","errorPage","systemPage"]` | stránky enginu, které web používá; `errorPage` a `systemPage` potřebuje každý web (chybové stavy, statické soubory). S `--examples` navíc ukázky `ajaxExamples`, `formExamples`, `responsive` — jen pro vývoj (stránky dokumentace z `--examples` jsou vlastní moduly webu, do `core_pages` nepatří) |
+| `core_pages` | `["css","errorPage","systemPage"]` | stránky enginu, které web používá; `errorPage` a `systemPage` potřebuje každý web (chybové stavy, statické soubory). S `--accounts` navíc `account`. Ukázkové stránky enginu `ajaxExamples`, `formExamples` a `responsive` sem přidej jen při vývoji ([15](15-vestavene-moduly.md#stránky-pwepages)) |
 | `core_sites` | `[]` | vzhledy enginu (web má vlastní `Sites/Default`); výchozí bez klíče `["Default"]` |
-| `core_services` | `["DBTable","Session"]` s DB, `[]` bez DB | služby enginu (`Session`, `DBTable`, `Email`, `UserAccount`) |
-| `core_entities` | `["Session"]` s DB | entity enginu (`Session`, `MailQueue`). Služba `DBTable` entitu od verze 3.0.0 nemá; starší `web.conf`, který `DBTable` v seznamu ještě uvádí, engine načte dál (seznam jen povoluje, co se smí načíst) — položku přesto odstraň |
+| `core_services` | `["DBTable","Session","Throttle"]` s DB, `["Throttle"]` bez DB | služby enginu (`Session`, `DBTable`, `Email`, `Throttle`, `Cache`, `Http`, `Images`, `Sitemap`, `Accounts`); generátor s `--accounts` přidává `Email` a `Accounts` |
+| `core_entities` | `["Session"]` s DB | entity enginu (`Session`, `MailQueue`, `Account`; generátor s `--accounts` přidává `MailQueue` a `Account`). Služba `DBTable` entitu od verze 3.0.0 nemá; starší `web.conf`, který `DBTable` v seznamu ještě uvádí, engine načte dál (seznam jen povoluje, co se smí načíst) — položku přesto odstraň |
 | `enable_opt` | `1` | ukládat data uživatele mezi requesty (opts). Web bez tohoto klíče opts nenačítá ani neukládá. Parametr requestu `opt`, kterým šlo do verze 2.x ukládání pro jeden request vypnout, engine už nečte |
 | `save_opt_to` | `db` s DB, `file` bez DB | `file` = soubor v `opts_dir` (`Libs::User`), `db` = ukládá aplikace přes `Services::Session` |
 | `opts_dir` | `sessions/` | adresář opts souborů (`<3 znaky sid>/<sid>.bin`) při `save_opt_to = file` |
 | `expire_opts_time` | `48` | po kolika hodinách od poslední změny soubor opts expiruje (engine ho nenačte a smaže); bez klíče nebo `0` = bez expirace |
 | `upload_dir` | `uploadfile/` | cílový adresář `$USER->saveUploadFile` |
-| `cgi_maxfilesize` | `1048576` (1 MB); s `--examples` `10 * 1048576` | největší tělo requestu v bajtech — platí pro **každou** stránku ještě před kontrolou práv (větší request → `errorPage/cgi_error`, 413). Nastav nejmenší hodnotu, kterou web potřebuje, a stejný limit ve webserveru (`client_max_body_size`) |
-| `cgi_disableupload` | `1`; s `--examples` `0` | `1` = nahrávání souborů vypnuté. Zapni (`0`), jen když web upload má |
+| `sendfile_roots` | — (platí `upload_dir`) | adresáře, ze kterých smí `$WEB->sendFile` posílat soubory: pole, nebo řetězec oddělený čárkou; cesty od kořene webu nebo absolutní. Soubor odjinud (i přes symbolický odkaz) = 404 a `[E]` v logu; `[]` = nic |
+| `accel_prefix` | — | cesta vnitřní `location` nginx (např. `"/chranene/"`): `$WEB->sendFile` pak pošle jen hlavičku `X-Accel-Redirect` a soubor vydá webserver ([17](17-nasazeni.md#soubory-přes-x-accel-redirect)) |
+| `cgi_maxfilesize` | `1048576` (1 MB) | největší tělo requestu v bajtech — platí pro **každou** stránku ještě před kontrolou práv (větší request → `errorPage/cgi_error`, 413). Nastav nejmenší hodnotu, kterou web potřebuje, a stejný limit ve webserveru (`client_max_body_size`) |
+| `json_max` | `65536` | největší tělo JSON v bajtech, které přijme `$USER->getJsonBody()` a akce s atributem `json` (větší = 413); nikdy víc než `cgi_maxfilesize` |
+| `cgi_disableupload` | `1` | `1` = nahrávání souborů vypnuté. Zapni (`0`), jen když web upload má |
 | `cgi_tmpdirectory` | `ramdisk/` | adresář dočasných souborů webu, relativně k `pwe.home`. Dočasné soubory nahrávaných souborů (upload) jdou do jeho podadresáře `cgitemp/` (např. `<web>/ramdisk/cgitemp/`), který engine založí při prvním uploadu s právy 0700; soubory mají práva 0600 a s koncem requestu zanikají. Bez klíče (výchozí hodnota enginu) nebo s prázdnou hodnotou rozhoduje systém (`TMPDIR`, jinak `/tmp`). Adresář nesmí ležet v cestě, kterou web servíruje (`assets_dir`, `assets_browse_dir`, `upload_dir`), ani obsahovat `..` — takovou hodnotu engine odmítne (`[E]` v logu při startu) a dočasné soubory nechá na systému; stejně když adresář nejde založit. Je to i záložní dočasný adresář služby `Email` (rozbalování příloh), když nejde psát do systémového |
 | `cgi_maxopentries` | `1000` | **nemá účinek** (býval to počet pokusů o založení dočasného souboru ve starém CGI.pm); klíč zůstává jen kvůli starším konfiguracím |
-| `assets_dir` | `"assets/, static/"`; s `--examples` i `uploadfile/` | adresáře, ze kterých smí engine servírovat soubory (`assets/` = engine, `static/` = web); čárkami oddělený řetězec. Adresář s nahranými soubory sem přidej, jen když u uploadu kontroluješ typ souboru. V compose statiku i `uploadfile/` servíruje nginx přímo a tento klíč nečte |
+| `assets_dir` | `"assets/, static/"` | adresáře, ze kterých smí engine servírovat soubory (`assets/` = engine, `static/` = web); čárkami oddělený řetězec. Adresář s nahranými soubory sem přidej, jen když u uploadu kontroluješ typ souboru. V compose statiku i `uploadfile/` servíruje nginx přímo a tento klíč nečte |
 | `assets_file` | `"/favicon.ico, robots.txt"` | konkrétní soubory servírované z kořene |
-| `assets_browse_dir` | `""`; s `--examples` `uploadfile/` | adresáře, jejichž obsah smí **kdokoli** vypsat (`systemPage/folder`); prázdné = žádný |
+| `assets_browse_dir` | `""` | adresáře, jejichž obsah smí **kdokoli** vypsat (`systemPage/folder`); prázdné = žádný |
 | `development` | `0` | vývojový režim: `1` = v šablonách `conf_development` (DataDump v patičce) a vygenerovaná služba `UserAccount` dá skupinu `admin` **každému návštěvníkovi**. Jen pro vývoj (`PWE_CONF_pwe_development=1` v `conf/local.env`); **v provozu vždy 0** — `Dockerfile` webu ho má zapečené (`ENV PWE_CONF_pwe_development=0`). Zapíná jen `1`/`true`/`yes`/`on` |
 | `prettyhtml` | — | `1` = zjednodušit bílé znaky ve výstupu `printHtmlHeader`, `printHtmlLayout` i ve fragmentech `printAjaxLayout` (může změnit i vložené skripty) |
 | `db_ping_interval` | `60` | jak často (s) ověřovat DB spojení pingem; `0` = každý request |
@@ -121,17 +140,161 @@ v `conf/web.conf` chybí (tedy pro web založený starším generátorem — cho
 | `static_deny_status` | `401` | — | stav pro zakázanou statickou cestu (mimo `assets_dir`, s `..`); `404` = stejná odpověď jako pro neexistující soubor |
 | `opts_cleanup_every` | `20` | `20` | úklid expirovaných opts souborů při každém N-tém nově založeném souboru (`0` = vypnuto); potřebuje `expire_opts_time` |
 | `opts_save_last` | `0` | `0` | `1` = ukládat do opts i poslední stránku, akci, prostředí a parametry requestu (`$USER->getLastParam`); `0` = neukládat, `getLastParam` vrací výchozí hodnotu |
+| `session_strict` | `0` | `1` | `1` = id session z cookie engine přijme jen tehdy, když k němu má uložený stav (soubor opts při `save_opt_to = file`, řádek tabulky `session` u `Services::Session`); id, které nikdy nevydal, nahradí novým. Web bez databáze kvůli tomu zakládá soubor opts už při odeslání cookie novému návštěvníkovi — nech zapnuté `expire_opts_time`. Bez úložiště stavu (`enable_opt => 0`) nemá účinek ([11](11-uzivatele-a-prava.md#session-cookie)) |
 | `upload_deny_ext` | `[]` | `["html","htm","xhtml","svg","xml","js","mjs"]` | další přípony, které `saveUploadFile` neuloží, dokud je volající výslovně nepovolí volbou `ext` (pole, nebo řetězec oddělený čárkou či mezerou). Spustitelné přípony (`php`, `pl`, `cgi`, `py`, `sh`, `tmpl`, `htaccess`, …) odmítá engine vždy |
 | `assets_untrusted_dir` | hodnota `upload_dir` | — | adresáře s obsahem od uživatelů (čárkami oddělený řetězec): soubory aktivních typů (HTML, SVG, XML, JavaScript) z nich `systemPage` posílá jen jako přílohu |
+
+**Údržba, limit doby akce a povinné klíče** (sloupce jako výše):
+
+| Klíč | Engine | Generátor | Význam |
+| --- | --- | --- | --- |
+| `maintenance` | `0` | `0` | `1` = web je v údržbě: každá stránka odpoví 503 s `Retry-After` a šablonou `templates/Maintenance.html`, bez session, služeb a databáze; statické soubory a `/healthz` fungují dál. Čte se při startu (`PWE_CONF_pwe_maintenance=1`) — bez restartu se údržba zapíná souborem příznaku ([17](17-nasazeni.md#údržba-webu)) |
+| `maintenance_file` | `ramdisk/maintenance` | `ramdisk/maintenance` | soubor příznaku údržby (od adresáře webu, nebo absolutní cesta): existuje = údržba; engine se na něj ptá při každém requestu. Obsah je volitelně počet sekund pro `Retry-After`. `""` = soubor se nesleduje |
+| `maintenance_retry` | `300` | `300` | sekundy v hlavičce `Retry-After` odpovědi 503 |
+| `maintenance_allow` | `[]` | `[]` | adresy a sítě (IPv4 i IPv6, `"10.0.0.0/8"`, `"2001:db8::/32"`), které web během údržby vidí normálně — rozhoduje `REMOTE_ADDR` requestu (za proxy adresa, kterou enginu předá webserver; request z příkazové řádky má `127.0.0.1`) |
+| `request_timeout` | `0` | `60` | nejdelší doba běhu akce stránky v sekundách, `0` = bez limitu; po ní engine akci ukončí a odpoví 503. Jednu akci mění atribut stránky `timeout`, akce `cli` limit z konfigurace nemají ([04](04-stranky.md#timeout--nejdelší-doba-akce)) |
+| `require_conf` | `[]` | `[]` | klíče `sekce.klic` (databáze `dbi.<dbid>.<klic>`), které musí mít neprázdnou hodnotu, jinak engine nenastartuje — viz [výše](#confwebconf) |
+
+**Klíče přidané ve verzi 3.1.0** (hesla; sloupce jako výše):
+
+| Klíč | Engine | Generátor | Význam |
+| --- | --- | --- | --- |
+| `password_cost` | `12` | `12` | cena hashe bcrypt pro `$USER->hashPassword` (4 až 31; každý krok zdvojnásobí dobu výpočtu). Hash s jinou cenou hlásí `passwordNeedsRehash` ([11](11-uzivatele-a-prava.md#hesla)) |
+| `password_min` | `10` | `10` | nejmenší počet znaků nového hesla pro validátor `is_password` bez druhého argumentu |
+
+### Sekce `throttle` — limit počtu pokusů
+
+Čte ji služba `Throttle` ([08 — Služby](08-sluzby.md#throttle--limit-počtu-pokusů)); bez služby
+v `pwe.core_services` nemá sekce žádný účinek.
+
+| Klíč | Engine | Generátor | Význam |
+| --- | --- | --- | --- |
+| `storage` | `file` | `db` u webu s databází, jinak `file` | `file` = soubory v `dir` (počítadlo jednoho kontejneru), `db` = tabulka `throttle` (společná všem kontejnerům webu) |
+| `dir` | `ramdisk/throttle/` | `ramdisk/throttle/` | adresář souborů počítadla; relativní cesta je od kořene webu |
+| `max_keys` | `100000` | `100000` | `file`: nejvyšší počet současně sledovaných klíčů |
+| `dbid` | `db1` | `db1` | `db`: databáze s tabulkou `throttle` |
+| `cleanup_every` | `100` | `100` | `db`: úklid vypršelých řádků při každém N-tém započítaném pokusu procesu (`0` = nikdy) |
+| `fail_open` | `1` | `1` | výpadek úložiště: `1` = pokus projde, `0` = pokus se odmítne (atribut stránky odpoví 503) |
+
+### Sekce `email` — fronta e-mailů
+
+Čte ji služba `Email` ([08 — Služby](08-sluzby.md#email--fronta-e-mailů)); bez služby
+v `pwe.core_services` nemá sekce žádný účinek.
+
+| Klíč | Engine | Generátor | Význam |
+| --- | --- | --- | --- |
+| `storage` | `db` u webu s databází `db1`, jinak `file` | `db` u webu s databází, jinak `file` | `db` = tabulka `mailqueue` (společná všem kontejnerům webu), `file` = soubory v `dir` |
+| `dir` | `sessions/mailqueue/` | `sessions/mailqueue/` | `file`: adresář fronty; relativní cesta je od kořene webu. Nesmí ležet v `assets_dir`, `assets_browse_dir` ani `upload_dir` |
+| `max_bytes` | `10485760` | `10485760` | `file`: největší zpráva včetně příloh |
+| `max_files` | `10000` | `10000` | `file`: nejvyšší počet čekajících zpráv |
+| `claim_timeout` | `900` | `900` | `file`: po kolika sekundách se nedokončená zpráva vrátí do fronty |
+| `failed_days` | `30` | `30` | `file`: kolik dní zůstávají vyřazené zprávy v `<dir>/failed/` (`0` = nemazat) |
+| `soft_bounce` | `0` | `0` | `0` = zprávu, kterou každý nastavený server odmítl natrvalo (odpověď 5xx), fronta hned vyřadí; `1` = zkouší ji dál jako při dočasné chybě — pro ladění nastavení SMTP serveru ([08](08-sluzby.md#email--fronta-e-mailů)) |
+| `from` | — | `""` | odesílatel pro `sendTemplate`; prázdná hodnota = `web.email_from`, `web.company_email`, `web.email_admin` |
+| `replyto` | — | `""` | adresa pro odpověď pro `sendTemplate` |
+
+### Sekce `accounts` — účty uživatelů
+
+Čte ji služba `Accounts` ([11 — Účty](11-uzivatele-a-prava.md#účty)); bez služby v `pwe.core_services`
+nemá sekce žádný účinek. Generátor ji zapisuje jen s volbou `--accounts`, s hodnotami shodnými
+s výchozími hodnotami enginu.
+
+| Klíč | Výchozí | Význam |
+| --- | --- | --- |
+| `registration` | `0` | `1` = návštěvník si smí založit účet sám; `0` = účty zakládá jen kód webu |
+| `verify_email` | `1` | `1` = účet z registrace se přihlásí až po potvrzení e-mailu |
+| `reset_minutes` | `60` | platnost odkazu na nové heslo v minutách |
+| `verify_hours` | `48` | platnost odkazu na potvrzení e-mailu a pozvánky v hodinách |
+| `login_limit`, `login_window` | `5`, `900` | neúspěšná přihlášení na dvojici e-mail + adresa klienta za okno v sekundách |
+| `login_ip_limit`, `login_ip_window` | `20`, `900` | neúspěšná přihlášení z jedné adresy klienta přes všechny účty |
+| `reset_limit`, `reset_window` | `3`, `3600` | žádosti o odkaz na nové heslo pro jednu adresu (okno nejvýš `reset_minutes`) |
+| `register_limit`, `register_window` | `5`, `3600` | registrace z jedné adresy klienta |
+| `group` | `"user"` | skupina každého přihlášeného účtu (`""` = žádná) |
+| `page` | `"account"` | stránka, na kterou vedou odkazy v e-mailech |
+| `home` | `"default"` | stránka, na kterou stránka `account` přesměruje po přihlášení |
+| `email_from` | `""` | odesílatel e-mailů účtů; prázdná hodnota = `email.from`, `web.email_from`, `web.company_email`, `web.email_admin` |
+
+### Sekce `cache` — cache dat
+
+Čte ji služba `Cache` ([08 — Služby](08-sluzby.md#cache--sdílená-cache-dat)); bez služby
+v `pwe.core_services` nemá sekce žádný účinek.
+
+| Klíč | Engine | Generátor | Význam |
+| --- | --- | --- | --- |
+| `storage` | `file` | `file` | `file` = soubory v `dir` a paměť procesu (cache jednoho kontejneru), `memory` = jen paměť procesu |
+| `dir` | `ramdisk/cache/` | `ramdisk/cache/` | adresář souborů cache; relativní cesta je od kořene webu |
+| `ttl` | `300` | `300` | výchozí platnost položky v sekundách (nejvýš 30 dní) |
+| `max_bytes` | `1048576` | `1048576` | největší serializovaná hodnota |
+| `max_items` | `1000` | `1000` | nejvyšší počet položek v paměti jednoho procesu |
+| `max_files` | `10000` | `10000` | `file`: nejvyšší počet souborů |
+| `cleanup_every` | `200` | `200` | úklid vypršelých položek při každém N-tém uložení procesu (`0` = nikdy) |
+
+### Sekce `http_client` — klient HTTP
+
+Čte ji služba `Http` ([08 — Služby](08-sluzby.md#http--klient-http)); bez služby v `pwe.core_services`
+nemá sekce žádný účinek. Sloupce jako výše.
+
+| Klíč | Engine | Generátor | Význam |
+| --- | --- | --- | --- |
+| `timeout` | `10` | `10` | nejdelší doba celého volání v sekundách včetně přesměrování (0.001 až 3600) |
+| `max_size` | `5242880` | `5242880` | největší tělo odpovědi v bajtech; větší odpověď končí chybou `too_large` |
+| `max_redirect` | `5` | `5` | nejvyšší počet přesměrování jednoho volání (`0` = nesledovat, nejvýš 20) |
+| `agent` | `"PWE"` | `"PWE"` | hlavička `User-Agent` |
+| `public_only` | `0` | `0` | `1` = všechna volání jen na veřejné adresy (ochrana proti SSRF); jedno volání to mění volbou `public_only` |
+| `verify_ssl` | `1` | `1` | `1` = ověřovat certifikát serveru; vypíná jen `0`, `false`, `off`, `no` (jen pro testovací server) |
+| `ssl_ca_file` | `""` | `""` | soubor s vlastní certifikační autoritou serveru (`""` = systémové autority); relativní cesta je od kořene webu |
+
+### Sekce `images` — miniatury obrázků
+
+Čte ji služba `Images` ([08 — Služby](08-sluzby.md#images--miniatury-obrázků)); bez služby
+v `pwe.core_services` nemá sekce žádný účinek. Sloupce jako výše.
+
+| Klíč | Engine | Generátor | Význam |
+| --- | --- | --- | --- |
+| `dir` | `uploadfile/thumbs/` | `uploadfile/thumbs/` | adresář miniatur od kořene webu (znaky `A-Z a-z 0-9 . _ - /`, bez `..`); musí ho vydávat webserver — cestu začínající tečkou dodané konfigurace nginx a `.htaccess` odmítají |
+| `roots` | `[]` | `[]` | další adresáře, ze kterých smí být zdroj obrázku (mimo adresář webu): pole, nebo řetězec oddělený čárkami |
+| `max_bytes` | `20971520` | `20971520` | největší zdrojový soubor v bajtech |
+| `max_pixels` | `40000000` | `40000000` | největší zdroj v pixelech (šířka × výška), ověřuje se z hlavičky souboru před dekódováním |
+| `max_size` | `4000` | `4000` | největší šířka a výška miniatury v pixelech |
+| `quality` | `85` | `85` | výchozí kvalita `jpeg` a `webp` (1 až 100) |
+| `cleanup_days` | `30` | `30` | `cleanup()` maže miniatury nepoužité déle než tolik dní |
+
+### Sekce `consent` — souhlas s cookies
+
+Čte ji engine (`$WEB->consent`, šablona `templates/cookie_consent.html`, `pweConsent` v `pwe.js` —
+[06](06-sablony-a-i18n.md#souhlas-s-cookies-templatescookie_consenthtml)). Bez sekce, nebo s prázdným
+seznamem kategorií, se web na souhlas neptá a `$WEB->hasConsent(…)` vrací 0.
+
+| Klíč | Engine | Generátor | Význam |
+| --- | --- | --- | --- |
+| `categories` | `[]` | `[]` | kategorie cookies, ke kterým web potřebuje souhlas (`["analytics", "marketing"]`). Název: malé písmeno a nejvýš 31 dalších znaků `a-z 0-9 _`; nezbytné cookies (session) souhlas nepotřebují a kategorií nejsou |
+| `cookie` | `pwe_consent` | `pwe_consent` | název cookie s volbou návštěvníka |
+| `days` | `180` | `180` | platnost volby ve dnech (1 až 9999) |
+| `version` | `1` | `1` | verze souhlasu; po zvýšení se web zeptá každého návštěvníka znovu (nová kategorie, změna zpracovatele) |
+
+### Sekce `sitemap` — `sitemap.xml` a `robots.txt`
+
+Čte ji služba enginu `Sitemap` a stránka `sitemap` ([08](08-sluzby.md#sitemap--sitemapxml-a-robotstxt)).
+
+| Klíč | Engine | Význam |
+| --- | --- | --- |
+| `pages` | `[]` | stránky bez parametrů, které patří do `sitemap.xml`: název stránky, nebo hash `{ page => "cenik", func => "default", priority => 0.8, changefreq => "monthly" }`. Adresy z dat (články, produkty) dodávají služby webu jako zdroje |
+| `max_urls` | `50000` | nejvyšší počet adres v souboru (1 až 50000 — limit protokolu); co je navíc, se vynechá se záznamem `[W]` |
+| `cache` | `3600` | kolik sekund smí prohlížeč a proxy držet `sitemap.xml` a `robots.txt`; `0` = neukládat |
+| `disallow` | `[]` | cesty od kořene serveru, které `robots.txt` zakazuje všem robotům (`["/pwe.fcgi?page=kosik", "/admin"]`); bez nich je povoleno vše |
+| `disallow_all` | `0` | `1` = `robots.txt` zakáže celý web a adresu sitemap neuvede (zkušební prostředí: `PWE_CONF_sitemap_disallow_all=1`) |
 
 ### Sekce `http` — HTTP a texty webu
 
 | Klíč | Engine | Generátor | Význam |
 | --- | --- | --- | --- |
 | `languages` | `["CZE"]` | podle `--lang` | pole jazyků, první je výchozí (`rb.tmpl`), další mají `rb_<LANG>.tmpl`; validátor `is_language` |
-| `lang_codes` | vestavěná tabulka | — | převod jazyka na kód pro `<html lang>` (proměnná `lang_code`), např. `{ CZE => 'cs', EN => 'en-GB' }`; doplňuje a přepisuje vestavěnou tabulku |
+| `lang_codes` | vestavěná tabulka | — | převod jazyka na kód pro `<html lang>` (proměnná `lang_code`), např. `{ CZE => 'cs', EN => 'en-GB' }`; doplňuje a přepisuje vestavěnou tabulku. Kód určuje i zvyklosti formátování a pravidlo množného čísla |
+| `detect_language` | `0` | `1` | `1` = návštěvník bez zvoleného jazyka dostane jazyk podle hlavičky `Accept-Language` ([06](06-sablony-a-i18n.md#jazyk-podle-prohlížeče)) |
+| `currency` | — | — | výchozí měna filtru `money` a `$WEB->formatMoney` (`"CZK"`) |
+| `locale` | vestavěné `cs`, `sk`, `en`, `de` | — | zvyklosti formátování podle jazyka: `{ CZE => { decimal, thousands, date, datetime, time, months, months_short, currency => { KÓD => "%s Kč" } } }` ([06](06-sablony-a-i18n.md#čísla-měna-a-datum-podle-jazyka)) |
 | `cookie_name` | — | podle názvu webu | název session cookie — **unikátní pro každý web** |
-| `http_host_path` | — | `/` | `path` cookie a kořen webu pro `$WEB->absUrl` a pro náhradní cíl `$WEB->redirect` |
+| `http_host_path` | — | `/` | `path` cookie a kořen webu pro `$WEB->absUrl`, pro náhradní cíl `$WEB->redirect`, pro hezké adresy (`routes`) a proměnnou šablon `web_root` |
 | `cookie_expire_guest`, `cookie_expire_day` | 100 dní | `3`, — | expirace cookie ve dnech (`cookie_expire_day` má přednost); `cookie_expire_guest` používá i DB session (`Services::Session`) |
 | `cookie_expire_user` | — | `30` | rezervováno pro vlastní kód |
 | `cookie_httponly` | `1` | `1` | atribut `HttpOnly` session cookie (JavaScript ji nepřečte) |
@@ -141,10 +304,17 @@ v `conf/web.conf` chybí (tedy pro web založený starším generátorem — cho
 | `cookie_legacy_cleanup` | `1` | — | při přechodu z 2.x jednou smaže starou cookie s doménou (když klient posílá dvě cookie stejného jména nebo dostává nové sid); `0` = vypnuto |
 | `csrf_check` | `0` | `1` | `1` = request jinou metodou než GET/HEAD/OPTIONS musí nést token session (pole `csrf_token` nebo hlavička `X-CSRF-Token`), jinak 403 ([04](04-stranky.md#csrf--kontrola-tokenu-proti-csrf)) |
 | `allowed_methods` | `GET HEAD POST PUT PATCH DELETE OPTIONS` | `["GET","HEAD","POST","OPTIONS"]` | metody HTTP, které web přijímá (pole, nebo řetězec oddělený čárkou či mezerou); jiná = 405. Pro REST API přidej `PUT`, `PATCH`, `DELETE` |
+| `cors` | žádné | — | výchozí nastavení atributu stránky `cors`: `{ origins => ["https://app.example.cz"], credentials => 0, headers => "Content-Type, X-CSRF-Token", max_age => 600 }`. Bez klíče `origins` nepovolí akce s `cors => 1` žádný cizí původ ([04](04-stranky.md#cors--odpověď-pro-skript-z-jiné-adresy)) |
+| `routes` | `[]` | `[]` | hezké adresy: pole záznamů `{ path => "/clanek/:slug", page => "clanek", func => "detail" }` — cesta určí stránku, akci a parametry a `$WEB->url` takové adresy sestavuje ([04](04-stranky.md#hezké-adresy-httproutes)). Je to pole hashů, z prostředí se nepřepisuje |
+| `routes_redirect` | `0` | `0` | `1` = request `GET`/`HEAD` na adresu `?page=…&func=…`, kterou pokrývá některá cesta z `routes`, dostane trvalé přesměrování (301) na hezkou adresu |
+| `request_id_header` | `0` | `1` | `1` = každá odpověď nese hlavičku `X-Request-Id` s id requestu z logu — návštěvník ho může nahlásit a záznamy se podle něj dohledají ([16](16-nastroje.md#log)) |
 | `security_headers` | tři hlavičky (viz generátor) | `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy: strict-origin-when-cross-origin` | hlavičky každé odpovědi z `printHttpHeader` (hash název → hodnota). Vlastní hash výchozí sadu **nahrazuje celou**, `{}` = žádné. Je to hash, z prostředí přepsat nejde |
+| `hsts` | `""` | `"max-age=31536000"` | hodnota hlavičky `Strict-Transport-Security`; posílá se **jen v odpovědi přes HTTPS** (webserver předal `HTTPS=on`). `""` = neposílat ([11](11-uzivatele-a-prava.md#content-security-policy-a-hsts)) |
+| `csp` | `""` | `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'` | hodnota hlavičky `Content-Security-Policy` každé odpovědi z `printHttpHeader`; `""` = neposílat. Politika generátoru povoluje jen zdroje z vlastního webu — skript, styl, písmo, obrázek nebo rámec z jiné adresy (CDN, mapy, platební brána) do ní doplň — a **nedovoluje skript ani styl napsaný přímo ve stránce** (`<script>` bez `src`, `onclick`, `style="…"`): chování se zapíná atributy `data-pwe-*` ([11](11-uzivatele-a-prava.md#stránka-bez-vloženého-skriptu-a-stylu)) |
+| `csp_report_only` | `0` | `0` | `1` = politika z `csp` se posílá jako `Content-Security-Policy-Report-Only`: prohlížeč porušení jen hlásí do konzole a nic neblokuje (zavádění politiky na existujícím webu) |
 | `ajax_content_type` | `text/xml; charset=UTF-8` | — | `Content-Type` odpovědi `printHttpHeader('type' => 'ajax')`; `application/json; charset=UTF-8` jen s aktuálním `pwe.js` |
 | `name`, `title`, `keywords`, `description` | — | z `--title` | v šablonách `name_page`, `conf_title`, `conf_keywords`, `conf_description` |
-| `base_url` | — | název webu | host webu pro odkazy mimo HTTP request (cron, e-maily) a povolený cíl `$WEB->redirect`; hodnota se schématem (`https://www.example.cz`) je pro absolutní odkazy (`$WEB->absUrl`) závazná i během requestu |
+| `base_url` | — | název webu | adresa webu pro odkazy mimo HTTP request (cron, e-maily) a povolený cíl `$WEB->redirect`. **V provozu ji piš se schématem** (`https://www.example.cz`): jen taková je pro absolutní odkazy (`$WEB->absUrl`, kanonická adresa, `sitemap.xml`) závazná i během requestu; s holým hostem se schéma a host berou z hlavičky `Host`. Název webu z generátoru je zástupná hodnota; ve vývoji ji přepiš v `conf/local.env` (`PWE_CONF_http_base_url=http://127.0.0.1:7778`) |
 | `base_scheme` | `https` | `https` | schéma absolutních odkazů mimo request, když ho `base_url` nemá |
 | `layout_error_header`, `layout_error_body` | — | `templates/LayoutError*.html` | layouty chybových stránek (`errorPage`) |
 | `layout_error_msg` | `Pages/errorPage/msg.html` | — | šablona zprávy chybové stránky |
@@ -158,7 +328,7 @@ v `conf/web.conf` chybí (tedy pro web založený starším generátorem — cho
 | `email_admin` | příjemce e-mailových reportů o pádech a o nedoručených e-mailech |
 | `email_subtitle` | předmět reportů |
 | `access_vat` | povolené sazby DPH pro `validate_decimal_vat` (např. `[21, 10]`) |
-| *cokoli dalšího* | sekce je určena pro klíče aplikace (tutoriál zde má `admin_login`, `admin_password`); čtou se `$CONF->getValue("web", "klic", $default)` a přepisují `PWE_CONF_web_<klic>` |
+| *cokoli dalšího* | sekce je určena pro klíče aplikace (tutoriál zde má `admin_login`, `admin_password_hash`); čtou se `$CONF->getValue("web", "klic", $default)` a přepisují `PWE_CONF_web_<klic>` |
 
 ### Sekce `css`
 
@@ -166,7 +336,7 @@ v `conf/web.conf` chybí (tedy pro web založený starším generátorem — cho
 | --- | --- |
 | `src_css` | `static` = stránka `css` vrací soubor `static_css`; `scss` = přeloží `scss_src` příkazem `scss_bin` (výsledek uloží do `scss_out`) |
 | `static_css` | `/static/css/site.css` |
-| `scss_src`, `scss_out`, `scss_bin` | zdroj SCSS, výstup, příkaz (`/usr/bin/sass -C --scss --style=compressed`) |
+| `scss_src`, `scss_out`, `scss_bin` | zdroj SCSS, výstup, příkaz (`/usr/bin/sass -C --scss --style=compressed`). Překládá se jen tehdy, když výstup chybí nebo je některý soubor `*.scss` v adresáři zdroje novější; zdroj se čte jako UTF-8 (překladač dostává `LC_ALL=C.UTF-8`, když proces enginu locale nemá nebo má `C`/`POSIX`) |
 
 Vzhled vkládá CSS buď přímo (`static/css/site.css`), nebo přes stránku enginu
 `?page=css&func=default` — viz [07 — Vzhled](07-vzhled-site.md).
@@ -197,9 +367,11 @@ Vzhled vkládá CSS buď přímo (`static/css/site.css`), nebo přes stránku en
 | `max_line_length` | nejdelší záznam logu ve znacích (výchozí 16384, `0` = bez omezení) |
 | `sql_values` | `1` = záznamy o SQL úrovně error a info obsahují i vázané hodnoty (jen ladění); výchozí `0` = jen jejich počet, hodnoty jsou až v úrovni debug |
 | `validation_level` | úroveň záznamů o chybě vstupu návštěvníka (`Not-defined input parameter`, `Invalid rule`, `Invalid input parameter`): výchozí `warning` (`[W]`), dále `error` (chování do verze 2.x), `info`, `debug` |
+| `format` | tvar záznamu: `text` (výchozí) = řádek `[čas] ip [pid:id] [E] …`, `json` = objekt JSON na řádek pro sběr logů ([16](16-nastroje.md#log-ve-formátu-json)) |
+| `audit` | `1` (výchozí) = `$LOG->audit(…)` zapisuje auditní záznamy `[A]` při každé úrovni logu kromě 0; `0` je vypíná |
 
 Klíče `error_report_env_allow`, `mask_params`, `max_line_length`, `sql_values` a `validation_level` jsou nové ve verzi
-3.0.0; generátor je zapisuje s výchozími hodnotami enginu. Tvar řádku logu a id requestu:
+3.0.0; generátor je zapisuje s výchozími hodnotami enginu. Klíče `format` a `audit` jsou nové ve verzi 3.2.0. Tvar řádku logu a id requestu:
 [16 — Nástroje a ladění](16-nastroje.md#log).
 
 ### Sekce `smtp_<nazev>`
@@ -292,8 +464,9 @@ Když není co migrovat (uložená verze ≥ nejvyšší číslo v souboru), do 
 
 ```perl
 {
-    1 => "CREATE TABLE `session` ( ... )",      # DB session (Services::Session) - jediny krok generatoru
-    2 => "
+    1 => "CREATE TABLE `session` ( ... )",      # DB session (Services::Session)
+    2 => "CREATE TABLE `throttle` ( ... )",     # pocitadlo pokusu (Services::Throttle); kroky 1 a 2 zaklada generator
+    3 => "
         CREATE TABLE `tasks` (
           `id` int(8) unsigned NOT NULL AUTO_INCREMENT,
           `title` varchar(128) NOT NULL,
@@ -304,7 +477,7 @@ Když není co migrovat (uložená verze ≥ nejvyšší číslo v souboru), do 
           PRIMARY KEY (`id`)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb3 COLLATE=utf8mb3_czech_ci;
     ",
-    3 => "ALTER TABLE `tasks` ADD COLUMN `priority` tinyint NOT NULL DEFAULT 0",
+    4 => "ALTER TABLE `tasks` ADD COLUMN `priority` tinyint NOT NULL DEFAULT 0",
 };
 ```
 
@@ -315,12 +488,15 @@ Pravidla:
 - Udržuj soubor pro každý driver, který web podporuje (syntaxe SQL se liší).
 - Sloupce `created TIMESTAMP DEFAULT CURRENT_TIMESTAMP` a `updated TIMESTAMP NULL` entity
   vyplňují automaticky ([09 — Databáze](09-databaze-a-entity.md)).
-- Generátor zakládá jediný krok (1 = tabulka `session`), vlastní kroky webu proto začínají číslem 2.
-  Web založený s `--examples` má za ním ještě kroky stránek dokumentace (tabulky `doc_peaks`
-  a `doc_notes`: MariaDB a MySQL 2–4, PostgreSQL 2–5); vlastní kroky přidávej až za ně
-  ([16 — Nástroje](16-nastroje.md#stránky-dokumentace---examples)).
-- Tabulku `session` potřebuje služba `Session`; `mailqueue` služba `Email` (SQL je v POD
-  `PWE/Entities/MailQueue/MailQueue.pm`). Služba `DBTable` vlastní tabulku nemá: od verze 3.0.0 si
+- Generátor zakládá krok 1 (tabulka `session`) a tabulku počítadla pokusů `throttle` (MariaDB a MySQL
+  krok 2, PostgreSQL kroky 2 a 3), vlastní kroky webu proto začínají číslem 3, u PostgreSQL číslem 4.
+  Web založený s `--accounts` má za nimi kroky účtů (tabulky `mailqueue` a `account`, sloupec
+  `session.uid`: MariaDB a MySQL 3–5, PostgreSQL 4–8) a vlastní kroky začínají číslem 6, u PostgreSQL
+  číslem 9 ([16 — Nástroje](16-nastroje.md#účty-uživatelů---accounts)).
+  První volné číslo uvádí komentář na začátku vygenerovaného souboru. Přidání vlastních kroků ukazuje
+  [Ukázky 11 — Web s databází](ukazky/11-web-s-databazi.md#migrace-schématu).
+- Tabulku `session` potřebuje služba `Session`; `mailqueue` služba `Email` s frontou v databázi
+  (`email.storage => "db"`; SQL je v POD `PWE/Entities/MailQueue/MailQueue.pm`). Služba `DBTable` vlastní tabulku nemá: od verze 3.0.0 si
   nic neukládá a tabulka `dbtable` se nezakládá. Web založený starší verzí ji smaže novým krokem
   `DROP TABLE IF EXISTS dbtable;` — až ve chvíli, kdy nad databází neběží žádný proces se starší
   verzí enginu ([17 — Přechod na verzi 3.0.0](17-nasazeni.md#přechod-na-verzi-300)).
@@ -368,8 +544,7 @@ Hlášky v logu, postupná výměna starší verze enginu a kontrola zámku v da
 
 `Dockerfile` (generátor ho vytvoří; všechny weby mají stejnou šablonu, liší se názvem webu a základním
 image podle toho, jestli web má databázi). Začíná komentářem s popisem image a příkazy sestavení; za
-ním následuje (zde pro web s MariaDB, `<nazev>` = název webu, přesně jako
-`webapps/example-db.web/Dockerfile`):
+ním následuje (zde pro web s MariaDB, `<nazev>` = název webu):
 
 ```dockerfile
 ARG PWE_IMAGE_REGISTRY=ghcr.io/kukam
@@ -446,7 +621,7 @@ Image webu má tři části: **závislostní image** (jediný `FROM`), **engine*
   a knihovny, DB ovladač a vstupní skript; **kód enginu ani žádný web v něm není**.
 - Engine se kopíruje z kontextu sestavení — adresář `PWE/` repozitáře enginu bez `PWE/t`, `PWE/docker`
   a `PWE/tools` — do `/PWE/PWE`. Verzi enginu v image tedy určuje pracovní kopie v okamžiku sestavení (soubor
-  `/PWE/PWE/VERSION`); `PWE_IMAGE_TAG` (výchozí `latest`, nebo verze jako `2.2.1`) vybírá jen závislostní
+  `/PWE/PWE/VERSION`); `PWE_IMAGE_TAG` (výchozí `latest`, nebo verze jako `3.2.0`) vybírá jen závislostní
   image. Samostatný image s enginem, `COPY --from` ani argument `PWE_ENGINE_TAG` se nepoužívají.
 - Web se kopíruje z `webapps/<nazev>` do `/PWE/webapps/<nazev>`.
 
@@ -505,8 +680,7 @@ Chyby zápisu ignoruje (web namountovaný jen pro čtení start neshodí); mimo 
 neodpovídá webu nebo image (neznámá hodnota, databázový profil u webu bez `conf/<profil>.conf`,
 symlink nejde nastavit, profil `static` se zbylým symlinkem, image nemá ovladač databáze profilu),
 vypíše jednořádkové varování `[entrypoint] VAROVANI: …`
-([17 — Nasazení](17-nasazeni.md#co-je-v-pwe-base)); stejně tak upozorní, když jako server běží vzorový
-web z image `pwe-example-*` (ukázka, ne veřejný provoz). Web vytvořený starší šablonou (vlastní kopie
+([17 — Nasazení](17-nasazeni.md#co-je-v-pwe-base)). Web vytvořený starší šablonou (vlastní kopie
 `entrypoint.sh`, nebo `Dockerfile` se dvěma `FROM` a `PWE_ENGINE_TAG`): případný `entrypoint.sh` smaž
 a `Dockerfile` nahraď výstupem generátoru (viz výše).
 
@@ -530,9 +704,8 @@ parametry od webserveru) — viz [17 — Časové pásmo](17-nasazeni.md#časov�
 
 ## Co je v gitu
 
-Kořenový `.gitignore` ignoruje `webapps/*` (kromě `README.md`, `.htaccess` a vzorových webů
-`example.web` a `example-db.web`) — **vlastní web má svůj git repozitář**, naklonovaný do
-`webapps/<nazev>/`. Uvnitř webu patří do gitu vše kromě dočasných
+Kořenový `.gitignore` ignoruje `webapps/*` (kromě `README.md` a `.htaccess`) — **každý web má svůj git
+repozitář**, naklonovaný do `webapps/<nazev>/`. Uvnitř webu patří do gitu vše kromě dočasných
 dat (`ramdisk/`, `sessions/`, `uploadfile/`, `log/`, `conf/database.conf`, `conf/*_daomap.dump`)
 a lokálních tajných údajů (`conf/local.env`, soukromé klíče). Kořenový `.gitignore` enginu v repozitáři
 webu neplatí — generátor proto vytváří **`.gitignore` přímo ve webu**; u webu založeného starší verzí

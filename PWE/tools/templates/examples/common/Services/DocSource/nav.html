@@ -1,7 +1,0 @@
-[% # Menu dokumentace: doc.topics = stranky temat, ktere web ma (Services::DocSource::getTopics); nazvy jsou v Services/DocSource/rb*.tmpl. %]
-<ul class="nav nav-pills small mb-4" aria-label="[% rb.doc_nav %]">
-  <li class="nav-item"><a class="nav-link py-1[% IF idp == "docs" %] active[% END %]" href="[% pwe.url(page="docs") | html %]">[% rb.doc_index %]</a></li>
-  [% FOREACH topic IN doc.topics %]
-  <li class="nav-item"><a class="nav-link py-1[% IF idp == topic %] active[% END %]" href="[% pwe.url(page=topic) | html %]">[% rb.doc_topic.$topic %]</a></li>
-  [% END %]
-</ul>

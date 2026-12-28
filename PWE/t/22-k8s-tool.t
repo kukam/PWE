@@ -7,11 +7,11 @@
 #     odmitnou a promenne HELM_KUBE*, HELM_NAMESPACE a KUBERNETES_MASTER se helmu ani kubectl nepredaji
 #   - deploy podle digestu (jen stdout dockeru, presny tvar sha256:<64 hex>), chybejici image = chyba
 #     (vyjimka K8S_ALLOW_TAG=1); oznameni, kdyz cluster taha z jineho registru, nez kde se zjistil digest
-#   - dva druhy nasazeni podle generic.pweImage: vzorove (pwe-example-static | -mariadb | -mysql | -postgres
-#     = hotovy image vzoroveho webu: registr image PWE, tag verze z PWE/VERSION, prikaz image nic nestavi;
-#     web a profil ve values musi nazvu image odpovidat) a vlastni web (image stavi prikaz image Dockerfilem
-#     webu nad zavislostnim image pwe-<profil>, u webu bez databaze pwe-base; registr K8S_REGISTRY, vychozi
-#     tag latest); nazvy zavislostnich image, pwe-example-* a zrusenych image pwe a pwe-static jsou vyhrazene
+#   - nasazuje se image webu: stavi ho prikaz image Dockerfilem webu nad zavislostnim image pwe-<profil>
+#     (u webu bez databaze pwe-base), registr K8S_REGISTRY (bez vychozi hodnoty), vychozi tag latest; nazvy
+#     zavislostnich image a zrusenych image pwe, pwe-static a pwe-example-* jsou vyhrazene
+#   - vzory hodnot (nazvy template-*): jde s nimi jen prikaz template (bez dotazu do registru), ostatni
+#     prikazy konci chybou s radou, jak vzor zkopirovat
 #   - hesla: zalozeni secrets-<nazev>.yml ze vzoru, ochrana existujiciho releasu (stav clusteru, ktery
 #     nejde zjistit, neni "release neexistuje"), nevyplnene CHANGE_ME, zkouska nasucho (--dry-run
 #     v argumentech i v K8S_HELM_ARGS), delete bez mistniho souboru s hesly
@@ -19,12 +19,12 @@
 #   - image vlastniho webu: Dockerfile z drivejsi sablony se odmitne, kontrola platformy mistniho
 #     zavislostniho image, argumenty docker buildx build
 #   - status/delete hledaji svazky podle stitku releasu, test pouziva adresu z generic.pweHost
-#   - values soubory: image vzoroveho webu z ghcr.io/kukam, tag latest, cesty /PWE/PWE a /PWE/webapps/<web>,
-#     engine posloucha jen na 127.0.0.1:7779
+#   - vzory hodnot: zastupny web a image, tag latest, cesty /PWE/PWE a /PWE/webapps/<web>, engine
+#     posloucha jen na 127.0.0.1:7779
 #   - .gitignore a .dockerignore nepousti kubernetes/local.env a secrets-*.yml do gitu ani do image
 #
-# Skript se spousti z KOPIE v docasnem stromu (<tmp>/repo/PWE/tools, values a vzory z kubernetes/
-# repozitare, vlastni PWE/VERSION) s falesnymi programy helm, kubectl, docker, curl a openssl na zacatku
+# Skript se spousti z KOPIE v docasnem stromu (<tmp>/repo/PWE/tools, vzory z kubernetes/ repozitare
+# a nasazeni zalozena jejich kopii, vlastni PWE/VERSION) s falesnymi programy helm, kubectl, docker, curl a openssl na zacatku
 # PATH. Falesne programy jen zapisuji sva volani do $FAKE_LOG (a promennou KUBECONFIG, se kterou byly
 # spusteny; helm a kubectl navic do $FAKE_LOG.env promenne prostredi, ktere by menily cluster);
 # k zadnemu clusteru ani registru se test nepripojuje.
@@ -47,8 +47,8 @@ plan skip_all => 'chybi bash' unless ($BASH);
 
 my $ROOT     = PWE::TestEnv::root();    # adresar enginu PWE/ (v kontejneru /PWE/PWE)
 my $REPOROOT = abs_path("$ROOT/..");     # koren repozitare
-plan skip_all => 'chybi kubernetes/values-static.yml (repozitar bez adresare kubernetes/)'
-    unless (-f "$REPOROOT/kubernetes/values-example-static.yml");
+plan skip_all => 'chybi kubernetes/values-template-static.yml (repozitar bez adresare kubernetes/)'
+    unless (-f "$REPOROOT/kubernetes/values-template-static.yml");
 
 sub slurp { my ($f) = @_; open(my $fh, '<', $f) or return ''; local $/; my $s = <$fh>; close($fh); return defined($s) ? $s : ''; }
 
@@ -74,25 +74,29 @@ foreach my $f (qw(k8s.sh lib/images.sh)) {
     copy("$ROOT/tools/$f", "$REPO/PWE/tools/$f") or die "Nelze zkopirovat tools/$f: $!";
     chmod(0755, "$REPO/PWE/tools/$f");
 }
-# Vzorova nasazeni se v repozitari jmenuji podle image (example-static, example-mariadb, ...). Test je do
-# docasneho stromu kopiruje pod kratkymi nazvy static a generic - nazev nasazeni je jen nazev souboru s hodnotami.
-my %K8S_FILES = ('values-example-static.yml' => 'values-static.yml', 'values-example-mariadb.yml' => 'values-generic.yml',
-    'secrets-example-mariadb.example.yml' => 'secrets-generic.example.yml');
+# Vzory z repozitare (nazvy template-<profil>) a dve nasazeni zalozena jejich kopii podle navodu
+# v kubernetes/README.md: static (web bez databaze, vzor beze zmeny: web mujweb.web, image mujweb)
+# a generic (web s MariaDB; web a image nastavuje values_variant niz).
+my @TEMPLATES = qw(static mariadb mysql postgres);
+my %K8S_FILES = (
+    (map { ("values-template-$_.yml" => ["values-template-$_.yml"]) } @TEMPLATES),
+    (map { ("secrets-template-$_.example.yml" => ["secrets-template-$_.example.yml"]) } grep { $_ ne 'static' } @TEMPLATES),
+);
+push(@{$K8S_FILES{'values-template-static.yml'}},            'values-static.yml');
+push(@{$K8S_FILES{'values-template-mariadb.yml'}},           'values-generic.yml');
+push(@{$K8S_FILES{'secrets-template-mariadb.example.yml'}},  'secrets-generic.example.yml');
 foreach my $f (sort keys %K8S_FILES) {
-    copy("$REPOROOT/kubernetes/$f", "$REPO/kubernetes/$K8S_FILES{$f}") or die "Nelze zkopirovat kubernetes/$f: $!";
+    foreach my $dst (@{$K8S_FILES{$f}}) {
+        copy("$REPOROOT/kubernetes/$f", "$REPO/kubernetes/$dst") or die "Nelze zkopirovat kubernetes/$f: $!";
+    }
 }
-# Verze enginu docasneho stromu: vychozi tag image PWE (pwe_image_tag cte PWE/VERSION vedle images.sh).
-# Zamerne jina nez v repozitari - tag se nesmi brat odjinud.
+# Verze enginu docasneho stromu: vychozi tag zavislostniho image (pwe_image_tag cte PWE/VERSION vedle
+# images.sh). Zamerne jina nez v repozitari - tag se nesmi brat odjinud.
 my $VERSION = '9.8.7';
 spit("$REPO/PWE/VERSION", "$VERSION\n");
 
-# Vzorove weby v docasnem strome NEMAJI Dockerfile: vzorova nasazeni berou hotovy image vzoroveho webu
-# (pwe-example-<profil>) a nic nestavi.
-spit("$REPO/webapps/example.web/static/css/site.css", "body{}\n");
-
-# Ctyri image vzorovych webu: [nazev image, profil, web]. Vzorove nasazeni se pozna jen podle nazvu image.
-my @SAMPLES = (['pwe-example-static', 'static', 'example.web'], ['pwe-example-mariadb', 'mariadb', 'example-db.web'],
-    ['pwe-example-mysql', 'mysql', 'example-db.web'], ['pwe-example-postgres', 'postgres', 'example-db.web']);
+# web nasazeni static ma vlastni statiku (prikaz test ji overuje), web nasazeni generic ne
+spit("$REPO/webapps/mujweb.web/static/css/site.css", "body{}\n");
 
 # values_variant(zdroj, web, profil, image) -> text kubernetes/values-<zdroj>.yml (static | generic) s jinym
 # webem, profilem a nazvem image v bloku generic; undef = hodnotu ponechat. Vse ostatni je beze zmeny.
@@ -119,10 +123,12 @@ sub web_dockerfile {
         . "ENV PWE_CONF_pwe_home=/PWE/webapps/$web PWE_PROFILE=\${PWE_PROFILE}\nCMD [\"perl\", \"/PWE/PWE/pwe.fcgi\"]\n";
 }
 
-# Vlastni web bez databaze: kopie values-static.yml s jinym webem a nazvem image (postup z kubernetes/README.md)
+# Nasazeni generic: web mujdb.web (bez vlastni statiky) a image mujdb
+spit("$REPO/kubernetes/values-generic.yml", values_variant('generic', 'mujdb.web', undef, 'mujdb'));
+# Dalsi nasazeni webu bez databaze: jiny nazev image (postup z kubernetes/README.md)
 spit("$REPO/webapps/mujweb.web/Dockerfile", web_dockerfile('pwe-base', 'mujweb.web'));
 spit("$REPO/kubernetes/values-mujweb.yml", values_variant('static', 'mujweb.web', undef, 'mujweb-image'));
-# Vlastni web s databazi: kopie values-generic.yml (bez vzoru hesel - prikazy image a template ho nepotrebuji)
+# Dalsi nasazeni webu s databazi (bez vzoru hesel - prikazy image a template ho nepotrebuji)
 spit("$REPO/webapps/mujdb.web/Dockerfile", web_dockerfile('pwe-${PWE_PROFILE}', 'mujdb.web'));
 spit("$REPO/kubernetes/values-mujdb.yml", values_variant('generic', 'mujdb.web', undef, 'mujdb-image'));
 
@@ -310,7 +316,7 @@ sub cluster_calls { my @c = (calls('helm'), calls('kubectl')); return @c; }
 sub digest_refs { return map { $_->[4] } grep { ($_->[1] || '') eq 'buildx' and ($_->[2] || '') eq 'imagetools' } calls('docker'); }
 sub builds      { return grep { ($_->[1] || '') eq 'buildx' and ($_->[2] || '') eq 'build' } calls('docker'); }
 
-# %BASE = bez registru a tagu (vychozi hodnoty skriptu), %CFG = registr a tag zadane vyslovne
+# %BASE = bez registru a tagu (registr vychozi hodnotu nema, tag latest), %CFG = registr a tag zadane vyslovne
 my %BASE = ('K8S_DOMAIN' => 'example.test', 'K8S_ISSUER' => 'issuer-test');
 my %CFG  = (%BASE, 'K8S_REGISTRY' => 'reg.test/ns', 'K8S_IMAGE_TAG' => 'v-test');
 my %CTX  = (%CFG,  'KUBE_CONTEXT' => 'ctx-test', 'FAKE_DIGEST' => $DIGEST);
@@ -507,19 +513,19 @@ ok(scalar(cluster_calls()) >= 1, 'cluster_calls: deploy vola helm, pocet neni nu
 ok(has_pair($up, '--set-string', 'generic.pweRegistry=proxy.test/hub/ns'), 'deploy: K8S_PULL_REGISTRY bez koncoveho lomitka');
 ok(has_pair($up, '--namespace', 'jiny-ns'), 'deploy: K8S_NAMESPACE');
 # cluster taha odjinud, nez kde se zjistil digest: skript to pred nasazenim zretelne rekne (overit to neumi)
-like($err, qr{image se overuje v registru reg\.test/ns \(tam se zjistuje digest\), cluster ho ale taha z proxy\.test/hub/ns/pwe-example-static \(K8S_PULL_REGISTRY\) - musi to byt zrcadlo \(proxy cache\) registru reg\.test/ns},
+like($err, qr{image se overuje v registru reg\.test/ns \(tam se zjistuje digest\), cluster ho ale taha z proxy\.test/hub/ns/mujweb \(K8S_PULL_REGISTRY\) - musi to byt zrcadlo \(proxy cache\) registru reg\.test/ns},
     'deploy s K8S_PULL_REGISTRY: oznameni, odkud je digest a odkud taha cluster');
 ($rc, $out, $err) = k8s({%CTX, 'K8S_PULL_REGISTRY' => 'reg.test/ns/'}, 'deploy', 'static');
 unlike($err, qr/zrcadlo/, 'K8S_PULL_REGISTRY shodny s K8S_REGISTRY (az na koncove lomitko): bez oznameni');
 ($rc, $out, $err) = k8s({%CTX, 'K8S_PULL_REGISTRY' => 'proxy.test/hub/ns', 'K8S_IMAGE_TAG' => "v2\@$DIGEST", 'FAKE_DIGEST' => undef}, 'deploy', 'static');
-like($err, qr{cluster ho ale taha z proxy\.test/hub/ns/pwe-example-static \(K8S_PULL_REGISTRY\)}, 'K8S_PULL_REGISTRY s tagem vcetne digestu: oznameni take');
+like($err, qr{cluster ho ale taha z proxy\.test/hub/ns/mujweb \(K8S_PULL_REGISTRY\)}, 'K8S_PULL_REGISTRY s tagem vcetne digestu: oznameni take');
 ($rc, $out, $err) = k8s({%CFG, 'K8S_PULL_REGISTRY' => 'proxy.test/hub/ns'}, 'template', 'static');
-like($err, qr{cluster ho ale taha z proxy\.test/hub/ns/pwe-example-static \(K8S_PULL_REGISTRY\)}, 'template s K8S_PULL_REGISTRY: oznameni take');
+like($err, qr{cluster ho ale taha z proxy\.test/hub/ns/mujweb \(K8S_PULL_REGISTRY\)}, 'template s K8S_PULL_REGISTRY: oznameni take');
 unlike($out, qr/zrcadlo/, 'template s K8S_PULL_REGISTRY: oznameni jde na stderr, ne mezi manifesty');
 
 ($rc, $out, $err) = k8s({%CTX, 'FAKE_DIGEST' => undef}, 'deploy', 'static');
 is($rc, 2, 'deploy bez image v registru: kod 2');
-like($err, qr{digest image reg\.test/ns/pwe-example-static:v-test nelze zjistit.*K8S_ALLOW_TAG=1}s, 'deploy bez image: hlaska s odkazem na image a vyjimkou');
+like($err, qr{digest image reg\.test/ns/mujweb:v-test nelze zjistit.*K8S_ALLOW_TAG=1}s, 'deploy bez image: hlaska s odkazem na image a vyjimkou');
 ok(!grep({ $_->[1] eq 'upgrade' } calls('helm')), 'deploy bez image: helm upgrade se nevola');
 ($rc, $out, $err) = k8s({%CTX, 'FAKE_DIGEST' => undef, 'K8S_ALLOW_TAG' => '1'}, 'deploy', 'static');
 is($rc, 0, 'deploy bez image s K8S_ALLOW_TAG=1: kod 0');
@@ -560,164 +566,88 @@ ok(has_pair($up, '--set-string', 'generic.pweNginxImage=proxy/nginx'), 'K8S_HELM
 ok(has_pair($up, '--set', 'x=*'), 'K8S_HELM_ARGS: hvezdicka se nerozvine na soubory');
 
 # ---------------------------------------------------------------------------------------------
-# vzorove nasazeni: hotovy image vzoroveho webu pwe-example-<profil> z registru image PWE, tag = verze enginu
+# vzory hodnot (nazvy template-*): jen prikaz template, bez dotazu do registru; nic jineho s nimi nejde
 # ---------------------------------------------------------------------------------------------
-($rc, $out, $err) = k8s({%BCTX}, 'deploy', 'static');
-is($rc, 0, 'vzorove nasazeni bez K8S_REGISTRY a K8S_IMAGE_TAG: kod 0') or diag($err);
-is_deeply([digest_refs()], ["ghcr.io/kukam/pwe-example-static:$VERSION"], 'vzorove nasazeni: digest image vzoroveho webu z ghcr.io/kukam s tagem verze z PWE/VERSION');
-($up) = grep { $_->[1] eq 'upgrade' } calls('helm');
-ok($up && has_pair($up, '--set-string', 'generic.pweRegistry=ghcr.io/kukam'),          'vzorove nasazeni: vychozi registr ghcr.io/kukam');
-ok($up && has_pair($up, '--set-string', "generic.pweImageTag=$VERSION\@$DIGEST"),      'vzorove nasazeni: tag verze enginu s digestem');
-ok(!builds(), 'vzorove nasazeni: deploy nic nestavi');
+foreach my $profile (@TEMPLATES) {
+    my $name    = "template-$profile";
+    my $secrets = ($profile eq 'static') ? undef : "$REPO/kubernetes/secrets-$name.example.yml";
+    # i s registrem, tagem a digestem v prostredi: image vzoru je zastupny, registr se nezkousi
+    ($rc, $out, $err) = k8s({%CFG, 'FAKE_DIGEST' => $DIGEST}, 'template', $name);
+    is($rc, 0, "vzor $name: prikaz template projde") or diag($err);
+    ($tpl) = calls('helm');
+    ok($tpl && $tpl->[1] eq 'template' && $tpl->[2] eq "pwe-$name" && has_pair($tpl, '-f', "$REPO/kubernetes/values-$name.yml"), "vzor $name: helm template nad hodnotami vzoru");
+    ok($tpl && has_pair($tpl, '--set-string', 'generic.pweImageTag=v-test'), "vzor $name: tag bez digestu");
+    is($tpl && $tpl->[0], '/dev/null', "vzor $name: bez KUBE_CONTEXT prazdny kubeconfig");
+    is(scalar(calls('docker')), 0, "vzor $name: digest zastupneho image se v registru nezjistuje (docker se nevola)");
+    like($err, qr{\Q$name\E je vzor hodnot: image reg\.test/ns/mujweb:v-test je zastupny, digest se v registru nezjistuje}, "vzor $name: skript rekne, ze image je zastupny");
+    unlike($err, qr/VAROVANI/, "vzor $name: zadne varovani o nezjistenem digestu");
+    if ($secrets) {
+        ok($tpl && has_pair($tpl, '-f', $secrets), "vzor $name: hesla ze vzoru hesel teze databaze");
+    }
+    else {
+        is(scalar(grep { /secrets-/ } @{$tpl || []}), 0, "vzor $name: zadny soubor s hesly (web bez databaze)");
+    }
+    ($rc, $out, $err) = k8s({%BASE}, 'template', $name);
+    is($rc, 0, "vzor $name bez K8S_REGISTRY a K8S_IMAGE_TAG: prikaz template projde") or diag($err);
+    ($tpl) = calls('helm');
+    ok($tpl && has_pair($tpl, '--set-string', 'generic.pweImageTag=latest') && !grep({ /^generic\.pweRegistry=/ } @{$tpl}),
+        "vzor $name bez nastaveni: tag latest, registr z hodnot vzoru");
+    foreach my $cmd (qw(image deploy status test logs delete)) {
+        ($rc, $out, $err) = k8s({%CTX}, $cmd, $name);
+        is($rc, 2, "vzor $name: prikaz $cmd konci kodem 2");
+        like($err, qr{kubernetes/values-\Q$name\E\.yml je vzor hodnot, ne nasazeni \(jde s nim jen make k8s-template K8S=\Q$name\E\)}, "vzor $name ($cmd): hlaska");
+        like($err, qr{cp kubernetes/values-\Q$name\E\.yml kubernetes/values-<nazev>\.yml.* nastav v kopii generic\.pweWeb a generic\.pweImage a pokracuj make k8s-\Q$cmd\E K8S=<nazev>}, "vzor $name ($cmd): rada zkopirovat vzor a pokracovat stejnym prikazem");
+        if ($secrets) {
+            like($err, qr{&& cp kubernetes/secrets-\Q$name\E\.example\.yml kubernetes/secrets-<nazev>\.example\.yml}, "vzor $name ($cmd): rada kopiruje i vzor hesel");
+        }
+        else {
+            unlike($err, qr/secrets-/, "vzor $name ($cmd): rada vzor hesel nezminuje (web bez databaze)");
+        }
+        is(scalar(cluster_calls()) + scalar(calls('docker')) + scalar(calls('curl')), 0, "vzor $name ($cmd): nic se nevola");
+    }
+    ok(!-e "$REPO/kubernetes/secrets-$name.yml", "vzor $name: soubor se skutecnymi hesly nevznikne");
+}
+# vzor je jen nazev template-*: nasazeni, ktere tak jen zacina nebo konci, je bezne nasazeni
+foreach my $name ('templates', 'mujtemplate', 'web-template-static') {
+    spit("$REPO/kubernetes/values-$name.yml", values_variant('static', undef, undef, undef));
+    ($rc, $out, $err) = k8s({%CTX}, 'deploy', $name);
+    is($rc, 0, "nasazeni $name neni vzor: deploy projde") or diag($err);
+    unlink("$REPO/kubernetes/values-$name.yml");
+}
 
-($rc, $out, $err) = k8s({%BCTX}, 'deploy', 'generic', '--dry-run=server');
-is($rc, 0, 'vzorove nasazeni generic: kod 0') or diag($err);
-is_deeply([digest_refs()], ["ghcr.io/kukam/pwe-example-mariadb:$VERSION"], 'vzorove nasazeni generic: image vzoroveho webu pwe-example-mariadb');
-
-($rc, $out, $err) = k8s({%BCTX, 'PWE_IMAGE_TAG' => 'latest', 'PWE_IMAGE_REGISTRY' => 'fork.test/x/'}, 'deploy', 'static');
-is_deeply([digest_refs()], ['fork.test/x/pwe-example-static:latest'], 'vzorove nasazeni: registr a tag image PWE z PWE_IMAGE_REGISTRY a PWE_IMAGE_TAG');
-($up) = grep { $_->[1] eq 'upgrade' } calls('helm');
-ok($up && has_pair($up, '--set-string', 'generic.pweRegistry=fork.test/x') && has_pair($up, '--set-string', "generic.pweImageTag=latest\@$DIGEST"),
-    'vzorove nasazeni: PWE_IMAGE_REGISTRY a PWE_IMAGE_TAG se predaji helmu');
-
-($rc, $out, $err) = k8s({%BCTX, 'PWE_IMAGE_TAG' => 'latest', 'PWE_IMAGE_REGISTRY' => 'fork.test/x', 'K8S_REGISTRY' => 'reg.test/ns', 'K8S_IMAGE_TAG' => 'v-test'}, 'deploy', 'static');
-is_deeply([digest_refs()], ['reg.test/ns/pwe-example-static:v-test'], 'vzorove nasazeni: K8S_REGISTRY a K8S_IMAGE_TAG maji prednost pred PWE_IMAGE_*');
-
-($rc, $out, $err) = k8s({%BCTX, 'K8S_PULL_REGISTRY' => 'proxy.test/ghcr/kukam'}, 'deploy', 'static');
-is_deeply([digest_refs()], ["ghcr.io/kukam/pwe-example-static:$VERSION"], 'vzorove nasazeni s K8S_PULL_REGISTRY: digest se zjistuje v registru image PWE');
-($up) = grep { $_->[1] eq 'upgrade' } calls('helm');
-ok($up && has_pair($up, '--set-string', 'generic.pweRegistry=proxy.test/ghcr/kukam'), 'vzorove nasazeni s K8S_PULL_REGISTRY: cluster taha z proxy');
-like($err, qr{image se overuje v registru ghcr\.io/kukam \(tam se zjistuje digest\), cluster ho ale taha z proxy\.test/ghcr/kukam/pwe-example-static \(K8S_PULL_REGISTRY\) - musi to byt zrcadlo \(proxy cache\) registru ghcr\.io/kukam},
-    'vzorove nasazeni s K8S_PULL_REGISTRY: skript rekne, odkud je digest, odkud cluster taha a ceho to ma byt zrcadlo');
-
-($rc, $out, $err) = k8s({%BCTX, 'FAKE_DIGEST' => undef}, 'deploy', 'static');
-is($rc, 2, 'vzorove nasazeni bez image v registru: kod 2');
-like($err, qr{digest image ghcr\.io/kukam/pwe-example-static:\Q$VERSION\E nelze zjistit}, 'vzorove nasazeni bez image: hlaska jmenuje image vzoroveho webu');
-like($err, qr/Vzorove nasazeni static bere hotovy image vzoroveho webu z registru ghcr\.io\/kukam \(PWE_IMAGE_REGISTRY\)/, 'vzorove nasazeni bez image: rada jmenuje registr image PWE');
-like($err, qr/over, ze tam image s tagem \Q$VERSION\E je \(publikuje ho pipeline; make images ho stavi jen mistne\)/, 'vzorove nasazeni bez image: rada rika, kdo image do registru dava');
-unlike($err, qr/make k8s-image/, 'vzorove nasazeni bez image: rada neposila na make k8s-image');
-($rc, $out, $err) = k8s({%BCTX, 'FAKE_DIGEST' => undef, 'K8S_REGISTRY' => 'reg.test/ns'}, 'deploy', 'static');
-like($err, qr/K8S_REGISTRY z prostredi nebo z kubernetes\/local\.env plati i pro vzorova nasazeni; registr image PWE: K8S_REGISTRY=ghcr\.io\/kukam/,
-    'vzorove nasazeni bez image s vlastnim K8S_REGISTRY: rada upozorni na K8S_REGISTRY');
-unlike($err, qr/K8S_PULL_REGISTRY/, 'vzorove nasazeni bez image, K8S_PULL_REGISTRY nenastaven: rada ho nezminuje');
-# Rada "zvol jiny registr" musi zminit i K8S_PULL_REGISTRY: ten (typicky z local.env) plati dal, takze by
-# samotny jiny K8S_REGISTRY vedl k digestu z jednoho registru a tahani z proxy cache jineho.
-($rc, $out, $err) = k8s({%BCTX, 'FAKE_DIGEST' => undef, 'K8S_REGISTRY' => 'reg.test/ns', 'K8S_PULL_REGISTRY' => 'proxy.test/hub/ns'}, 'deploy', 'static');
-is($rc, 2, 'vzorove nasazeni bez image s K8S_PULL_REGISTRY: kod 2');
-like($err, qr{registr image PWE: K8S_REGISTRY=ghcr\.io/kukam\).*S jinym K8S_REGISTRY zmen i K8S_PULL_REGISTRY \(ted proxy\.test/hub/ns, plati dal\)}s,
-    'vzorove nasazeni bez image s K8S_PULL_REGISTRY: rada zmenit registr upozorni i na K8S_PULL_REGISTRY');
-($rc, $out, $err) = k8s({%BCTX, 'FAKE_DIGEST' => undef, 'K8S_PULL_REGISTRY' => 'proxy.test/ghcr/kukam'}, 'deploy', 'static');
-like($err, qr{S jinym K8S_REGISTRY zmen i K8S_PULL_REGISTRY \(ted proxy\.test/ghcr/kukam, plati dal\)},
-    'vzorove nasazeni bez image, vychozi registr a K8S_PULL_REGISTRY: rada ho zminuje take');
-
-($rc, $out, $err) = k8s({%BCTX, 'PWE_IMAGE_TAG' => 'feature/x'}, 'template', 'static');
-is($rc, 2, 'vzorove nasazeni: neplatny PWE_IMAGE_TAG se odmitne');
-is(scalar(cluster_calls()), 0, 'neplatny PWE_IMAGE_TAG: helm ani kubectl se nevolaji');
+# tag image webu nezavisi na PWE_IMAGE_TAG ani na PWE/VERSION (ty urcuji jen zavislostni image)
+($rc, $out, $err) = k8s({%CTX, 'K8S_IMAGE_TAG' => undef, 'PWE_IMAGE_TAG' => 'feature/x'}, 'template', 'static');
+is($rc, 0, 'neplatny PWE_IMAGE_TAG: prikaz template na nem nezavisi') or diag($err);
+is_deeply([digest_refs()], ['reg.test/ns/mujweb:latest'], 'template: digest image webu s vychozim tagem latest');
 ($rc, $out, $err) = k8s({%BCTX, 'PWE_IMAGE_TAG' => 'feature/x', 'K8S_IMAGE_TAG' => 'feature/y'}, 'logs', 'static');
 is($rc, 0, 'logs tag image nepotrebuje (neplatny PWE_IMAGE_TAG ani K8S_IMAGE_TAG nevadi)') or diag($err);
-
-# PWE/VERSION bez verze: vzorove nasazeni vychozi tag neurci; vyslovny tag a nasazeni vlastniho webu na ni nezavisi
 spit("$REPO/PWE/VERSION", "neni-verze\n");
-($rc, $out, $err) = k8s({%BCTX}, 'deploy', 'static');
-is($rc, 2, 'vzorove nasazeni s PWE/VERSION bez verze: kod 2');
-like($err, qr/VERSION/, 'PWE/VERSION bez verze: hlaska jmenuje soubor VERSION');
-ok(!grep({ $_->[1] eq 'upgrade' } calls('helm')), 'PWE/VERSION bez verze: helm upgrade se nevola');
-($rc, $out, $err) = k8s({%BCTX, 'PWE_IMAGE_TAG' => 'latest'}, 'deploy', 'static');
-is($rc, 0, 'PWE/VERSION bez verze: s PWE_IMAGE_TAG vzorove nasazeni projde') or diag($err);
 ($rc, $out, $err) = k8s({%BCTX, 'K8S_REGISTRY' => 'reg.test/ns'}, 'deploy', 'mujweb');
-is($rc, 0, 'PWE/VERSION bez verze: nasazeni vlastniho webu na verzi enginu nezavisi') or diag($err);
+is($rc, 0, 'PWE/VERSION bez verze: nasazeni na verzi enginu nezavisi') or diag($err);
 spit("$REPO/PWE/VERSION", "$VERSION\n");
 
-# prikaz image u vzoroveho nasazeni: nic nestavi, kod 0 (i bez K8S_REGISTRY a bez Dockerfile vzoroveho webu)
-foreach my $t (['static', 'pwe-example-static', 'example.web'], ['generic', 'pwe-example-mariadb', 'example-db.web']) {
-    my ($name, $image, $web) = @{$t};
-    ($rc, $out, $err) = k8s({%BASE}, 'image', $name);
-    is($rc, 0, "image $name (vzorove nasazeni): kod 0") or diag($err);
-    like($err, qr{nasazeni \Q$name\E je vzorove: pouziva hotovy image vzoroveho webu ghcr\.io/kukam/\Q$image:$VERSION\E \(knihovny, engine i web \Q$web\E\) - nic se nestavi},
-        "image $name: hlaska, ze se nic nestavi");
-    like($err, qr/make k8s-deploy K8S=\Q$name\E/, "image $name: hlaska odkazuje na make k8s-deploy");
-    like($err, qr/image vzorovych webu stavi make images a do registru je publikuje pipeline; make k8s-image stavi jen image vlastniho webu/, "image $name: hlaska rika, kdo image vzorovych webu stavi");
-    is(scalar(calls('docker')), 0, "image $name: docker se nevola");
-    is(scalar(cluster_calls()), 0, "image $name: helm ani kubectl se nevolaji");
-}
-($rc, $out, $err) = k8s({%CFG, 'FAKE_LOCAL_PLATFORMS' => 'linux/arm64'}, 'image', 'static', '--no-cache');
-is($rc, 0, 'image static s K8S_REGISTRY a mistnim image jine platformy: porad kod 0, nic se nekontroluje ani nestavi');
-is(scalar(calls('docker')), 0, 'image static s K8S_REGISTRY: docker se nevola');
-
-# Vzorove nasazeni se pozna jen podle nazvu image: vsechny ctyri image vzorovych webu, kazdy se svym webem a
-# profilem. Nic se pro ne nestavi - ani kdyz vzorovy web Dockerfile ma a mistni image je pro jinou platformu.
-spit("$REPO/webapps/example.web/Dockerfile", web_dockerfile('pwe-base', 'example.web'));
-spit("$REPO/webapps/example-db.web/Dockerfile", web_dockerfile('pwe-${PWE_PROFILE}', 'example-db.web'));
-foreach my $t (@SAMPLES) {
-    my ($image, $profile, $web) = @{$t};
-    spit("$REPO/kubernetes/values-vz.yml", values_variant('static', $web, $profile, $image));
-    ($rc, $out, $err) = k8s({%BCTX}, 'deploy', 'vz');
-    is($rc, 0, "$image (web $web, profil $profile) je vzorove nasazeni: deploy kod 0") or diag($err);
-    is_deeply([digest_refs()], ["ghcr.io/kukam/$image:$VERSION"], "$image: hotovy image z registru image PWE s tagem verze enginu");
-    ($up) = grep { $_->[1] eq 'upgrade' } calls('helm');
-    ok($up && has_pair($up, '--set-string', 'generic.pweRegistry=ghcr.io/kukam') && has_pair($up, '--set-string', "generic.pweImageTag=$VERSION\@$DIGEST"),
-        "$image: registr image PWE a tag verze s digestem pro helm");
-    ok(!builds(), "$image: deploy nic nestavi");
-    ($rc, $out, $err) = k8s({%BASE, 'FAKE_LOCAL_PLATFORMS' => 'linux/arm64'}, 'image', 'vz', '--no-cache');
-    is($rc, 0, "image u vzoroveho nasazeni $image: kod 0 (i bez K8S_REGISTRY)") or diag($err);
-    like($err, qr{nasazeni vz je vzorove: pouziva hotovy image vzoroveho webu ghcr\.io/kukam/\Q$image:$VERSION\E \(knihovny, engine i web \Q$web\E\) - nic se nestavi},
-        "image $image: hlaska, ze se nic nestavi");
-    is(scalar(calls('docker')), 0, "image $image: docker se nevola (nic se nestavi, nekontroluje ani nenahrava)");
-    is(scalar(cluster_calls()), 0, "image $image: helm ani kubectl se nevolaji");
-    ($rc, $out, $err) = k8s({%BASE, 'PWE_IMAGE_REGISTRY' => 'fork.test/x/', 'PWE_IMAGE_TAG' => 'latest'}, 'template', 'vz');
-    ($tpl) = calls('helm');
-    ok($tpl && has_pair($tpl, '--set-string', 'generic.pweRegistry=fork.test/x') && has_pair($tpl, '--set-string', 'generic.pweImageTag=latest'),
-        "$image: template bere registr a tag z PWE_IMAGE_REGISTRY a PWE_IMAGE_TAG");
-    is_deeply([digest_refs()], ["fork.test/x/$image:latest"], "$image: template zjistuje digest image vzoroveho webu");
-}
-
-# Image vzoroveho webu ma web i profil zapecene: values, ktere tvrdi neco jineho, jsou chyba (kopie values
-# pro vlastni web, ve ktere zustal nazev image; postup "jina databaze", pri kterem se zmenil jen pweProfile).
-foreach my $t (@SAMPLES) {
-    my ($image, $profile, $web) = @{$t};
-    foreach my $bad_web ('mujweb.web', ($web eq 'example.web') ? 'example-db.web' : 'example.web') {
-        spit("$REPO/kubernetes/values-spatny.yml", values_variant('static', $bad_web, $profile, $image));
-        foreach my $cmd (qw(image deploy template)) {
-            ($rc, $out, $err) = k8s({%CTX}, $cmd, 'spatny');
-            is($rc, 2, "pweImage $image s webem $bad_web: $cmd konci kodem 2");
-            like($err, qr/generic\.pweImage '\Q$image\E' je image vzoroveho webu \Q$web\E, ale generic\.pweWeb je '\Q$bad_web\E'\. Pro vlastni web nastav generic\.pweImage na nazev image webu/,
-                "pweImage $image s webem $bad_web ($cmd): hlaska radi zmenit generic.pweImage");
-            is(scalar(cluster_calls()) + scalar(calls('docker')), 0, "pweImage $image s webem $bad_web ($cmd): nic se nevola");
-        }
-    }
-    foreach my $bad_profile (grep { $_ ne $profile } qw(static mariadb mysql postgres)) {
-        spit("$REPO/kubernetes/values-spatny.yml", values_variant('static', $web, $bad_profile, $image));
-        foreach my $cmd (qw(image deploy)) {
-            ($rc, $out, $err) = k8s({%CTX}, $cmd, 'spatny');
-            is($rc, 2, "pweImage $image s profilem $bad_profile: $cmd konci kodem 2");
-            like($err, qr/generic\.pweImage '\Q$image\E' je image vzoroveho webu s profilem \Q$profile\E, ale generic\.pweProfile je '\Q$bad_profile\E'/,
-                "pweImage $image s profilem $bad_profile ($cmd): hlaska jmenuje profil image i profil z values");
-            is(scalar(cluster_calls()) + scalar(calls('docker')), 0, "pweImage $image s profilem $bad_profile ($cmd): nic se nevola");
-        }
-    }
-}
-
-# Vyhrazene nazvy: zavislostni image (jen knihovny - nasadit je nejde), vsechny pwe-example-* a zrusene image
-# pwe a pwe-static. Bez kontroly by se braly jako image vlastniho webu a prikaz image by web nahral pod
-# jmenem image PWE (v registru s image PWE nebo se starymi tagy zrusenych image by prepsal tag). Plati i pro
-# values, ktere byly v predchozim usporadani vzorovym nasazenim (pwe-static + example.web, pwe-mariadb +
-# example-db.web), a pro nazev s cestou (ns/pwe-base).
+# Vyhrazene nazvy: zavislostni image (jen knihovny - nasadit je nejde) a zrusene image pwe, pwe-static
+# a pwe-example-*. Bez kontroly by prikaz image web nahral pod jmenem image PWE (v registru s image PWE
+# nebo s tagy zrusenych image by prepsal tag). Plati i pro nazev s cestou (ns/pwe-base).
 foreach my $t (
     ['pwe-base',     'static',   'mujweb.web',     'zavislostni image: jen knihovny, bez enginu a webu - nasadit ho nejde'],
-    ['pwe-base',     'mariadb',  'example-db.web', 'zavislostni image'],
-    ['pwe-mariadb',  'mariadb',  'example-db.web', 'zavislostni image'],
+    ['pwe-base',     'mariadb',  'mujdb.web',      'zavislostni image'],
+    ['pwe-mariadb',  'mariadb',  'mujdb.web',      'zavislostni image'],
     ['pwe-mariadb',  'postgres', 'mujweb.web',     'zavislostni image'],
-    ['pwe-mysql',    'mysql',    'example-db.web', 'zavislostni image'],
+    ['pwe-mysql',    'mysql',    'mujdb.web',      'zavislostni image'],
     ['pwe-postgres', 'postgres', 'mujweb.web',     'zavislostni image'],
     ['pwe-debugger', 'static',   'mujweb.web',     'zavislostni image'],
     ['pwe',          'static',   'mujweb.web',     'zruseny image, uz se nestavi ani nepublikuje'],
-    ['pwe-static',   'static',   'example.web',    'zruseny image'],
+    ['pwe-static',   'static',   'mujweb.web',     'zruseny image'],
     ['pwe-static',   'postgres', 'mujweb.web',     'zruseny image'],
-    ['pwe-example-oracle',   'static',  'mujweb.web',     'nazvy pwe-example-* patri image vzorovych webu'],
-    ['pwe-example-generic',  'mariadb', 'example-db.web', 'nazvy pwe-example-* patri image vzorovych webu'],
-    ['pwe-example-',         'static',  'example.web',    'nazvy pwe-example-* patri image vzorovych webu'],
-    ['pwe-example-static-2', 'static',  'example.web',    'nazvy pwe-example-* patri image vzorovych webu'],
-    ['ns/pwe-example-static', 'static', 'example.web',    've values se pisou bez cesty'],
+    ['pwe-example-static',   'static',  'mujweb.web',     'zruseny image, uz se nestavi ani nepublikuje'],
+    ['pwe-example-mariadb',  'mariadb', 'mujdb.web',      'zruseny image'],
+    ['pwe-example-mysql',    'mysql',   'mujdb.web',      'zruseny image'],
+    ['pwe-example-postgres', 'postgres', 'mujdb.web',     'zruseny image'],
+    ['pwe-example-oracle',   'static',  'mujweb.web',     'zruseny image'],
+    ['pwe-example-',         'static',  'mujweb.web',     'zruseny image'],
+    ['pwe-example-static-2', 'static',  'mujweb.web',     'zruseny image'],
+    ['ns/pwe-example-static', 'static', 'mujweb.web',     'zruseny image'],
     ['ns/pwe-base',          'static',  'mujweb.web',     'zavislostni image'],
     ['a/b/pwe-static',       'static',  'mujweb.web',     'zruseny image'],
     ['kukam/pwe',            'static',  'mujweb.web',     'zruseny image'],
@@ -728,17 +658,17 @@ foreach my $t (
     ($rc, $out, $err) = k8s({%CFG, 'FAKE_DIGEST' => $DIGEST}, 'image', 'spatny');
     is($rc, 2, "pweImage $image (profil $profile, web $web): prikaz image konci kodem 2 (vyhrazeny nazev)");
     like($err, qr/generic\.pweImage '\Q$image\E' je vyhrazeny nazev image PWE \([^)]*\Q$why\E/, "pweImage $image (profil $profile): hlaska rika, proc je nazev vyhrazeny");
-    like($err, qr/Vzorove nasazeni ma generic\.pweImage pwe-example-static, pwe-example-mariadb, pwe-example-mysql, pwe-example-postgres/, "pweImage $image: hlaska jmenuje image vzorovych webu");
+    like($err, qr/Image webu pojmenuj jinak, napr\. podle webu \(stavi a nahrava ho make k8s-image K8S=spatny\)/, "pweImage $image: hlaska radi nazev zmenit");
     is(scalar(calls('docker')), 0, "pweImage $image (profil $profile): nic se nestavi ani nenahrava");
     ($rc, $out, $err) = k8s({%CTX}, 'deploy', 'spatny');
     is($rc, 2, "pweImage $image (profil $profile): deploy konci kodem 2");
     is(scalar(cluster_calls()) + scalar(calls('docker')), 0, "pweImage $image (profil $profile): deploy nic nevola");
 }
-# nazvy, ktere vyhrazene nejsou (vyhrazenemu se jen podobaji): image vlastniho webu se tak jmenovat smi
+# nazvy, ktere vyhrazene nejsou (vyhrazenemu se jen podobaji): image webu se tak jmenovat smi
 foreach my $image ('pwe-mujweb', 'pwe-basex', 'xpwe-base', 'pwe-example', 'mujweb/pwe-web', 'pwe-static.cz', 'pwe_static', 'pwe-base/mujweb') {
     spit("$REPO/kubernetes/values-spatny.yml", values_variant('static', 'mujweb.web', undef, $image));
     ($rc, $out, $err) = k8s({%CFG, 'FAKE_DIGEST' => $DIGEST}, 'image', 'spatny');
-    is($rc, 0, "pweImage $image neni vyhrazeny nazev: image vlastniho webu se stavi") or diag($err);
+    is($rc, 0, "pweImage $image neni vyhrazeny nazev: image webu se stavi") or diag($err);
     my ($b) = builds();
     ok($b && has_pair($b, '-t', "reg.test/ns/$image:v-test"), "pweImage $image: image webu se nahraje pod timto nazvem");
 }
@@ -753,9 +683,9 @@ foreach my $image ('pwe-base:latest', 'mujweb:1.0', 'Pwe-Base', 'mujWeb', '/mujw
         is(scalar(cluster_calls()) + scalar(calls('docker')), 0, "pweImage $image ($cmd): nic se nevola");
     }
 }
-# generic.pweProfile: static (web bez databaze) nebo ovladac databaze - u vzoroveho nasazeni i u vlastniho webu
+# generic.pweProfile: static (web bez databaze) nebo ovladac databaze
 foreach my $t (['mujweb-image', 'oracle', 'mujweb.web'], ['mujweb-image', 'Static', 'mujweb.web'], ['mujweb-image', 'base', 'mujweb.web'],
-    ['pwe-example-static', 'none', 'example.web'], ['pwe-example-mariadb', 'mariadb11', 'example-db.web'])
+    ['mujweb-image', 'none', 'mujweb.web'], ['mujdb-image', 'mariadb11', 'mujdb.web'])
 {
     my ($image, $profile, $web) = @{$t};
     spit("$REPO/kubernetes/values-spatny.yml", values_variant('static', $web, $profile, $image));
@@ -766,44 +696,47 @@ foreach my $t (['mujweb-image', 'oracle', 'mujweb.web'], ['mujweb-image', 'Stati
         is(scalar(cluster_calls()) + scalar(calls('docker')), 0, "pweProfile $profile ($cmd): nic se nevola");
     }
 }
-# Kazdy image PWE, ktery zna PWE/tools/lib/images.sh (pwe_image_names), je pro k8s.sh bud image vzoroveho
-# webu, nebo vyhrazeny nazev: novy image PWE se nesmi dat pouzit jako nazev image vlastniho webu.
+# Kazdy image PWE, ktery zna PWE/tools/lib/images.sh (pwe_image_names), je pro k8s.sh vyhrazeny nazev:
+# novy image PWE se nesmi dat pouzit jako nazev image webu.
 SKIP: {
     my $names = qx{"$BASH" "$REPO/PWE/tools/lib/images.sh" pwe_image_names all 2>/dev/null};
     my @names = grep { length } split(/\n/, defined($names) ? $names : '');
     skip('PWE/tools/lib/images.sh nema funkci pwe_image_names', 2) unless ($? == 0 and scalar(@names));
-    my (@as_own, @samples);
+    my @as_own;
     foreach my $image (@names) {
         spit("$REPO/kubernetes/values-spatny.yml", values_variant('static', 'mujweb.web', undef, $image));
         ($rc, $out, $err) = k8s({%CFG, 'FAKE_DIGEST' => $DIGEST}, 'image', 'spatny');
-        push(@as_own, $image) if ($rc != 2 or scalar(calls('docker')));
-        push(@samples, $image) if ($err =~ /je image vzoroveho webu/);
+        push(@as_own, $image) if ($rc != 2 or scalar(calls('docker')) or $err !~ /je vyhrazeny nazev image PWE/);
     }
-    is_deeply(\@as_own, [], 'zadny image PWE z images.sh (pwe_image_names) nejde pouzit jako nazev image vlastniho webu');
-    is_deeply([sort @samples], [sort map { $_->[0] } @SAMPLES], 'image vzorovych webu podle images.sh jsou prave ty, ktere k8s.sh nasazuje jako vzorova nasazeni');
+    ok(scalar(@names) >= 5, 'images.sh (pwe_image_names) zna zavislostni image');
+    is_deeply(\@as_own, [], 'zadny image PWE z images.sh (pwe_image_names) nejde pouzit jako nazev image webu');
 }
-unlink("$REPO/webapps/example.web/Dockerfile", "$REPO/webapps/example-db.web/Dockerfile", "$REPO/kubernetes/values-spatny.yml", "$REPO/kubernetes/values-vz.yml");
+unlink("$REPO/kubernetes/values-spatny.yml");
 
 # ---------------------------------------------------------------------------------------------
-# vlastni web: image stavi prikaz image, registr K8S_REGISTRY, vychozi tag latest
+# image webu: stavi ho prikaz image, registr K8S_REGISTRY (bez vychozi hodnoty), vychozi tag latest
 # ---------------------------------------------------------------------------------------------
-($rc, $out, $err) = k8s({%BCTX}, 'deploy', 'mujweb');
-is($rc, 2, 'vlastni web bez K8S_REGISTRY: deploy konci kodem 2');
-like($err, qr/digest image <K8S_REGISTRY>\/mujweb-image:latest nelze zjistit \(neni nastaven K8S_REGISTRY\)/, 'vlastni web bez K8S_REGISTRY: hlaska (zadny vychozi registr)');
-like($err, qr/make k8s-image K8S=mujweb.*K8S_ALLOW_TAG=1/s, 'vlastni web bez image: rada sestavit image (make k8s-image)');
-is(scalar(digest_refs()), 0, 'vlastni web bez K8S_REGISTRY: registr image PWE se nezkousi');
-ok(!grep({ $_->[1] eq 'upgrade' } calls('helm')), 'vlastni web bez K8S_REGISTRY: helm upgrade se nevola');
+foreach my $t (['mujweb', 'mujweb-image'], ['static', 'mujweb'], ['generic', 'mujdb']) {
+    my ($name, $image) = @{$t};
+    ($rc, $out, $err) = k8s({%BCTX, 'PWE_IMAGE_REGISTRY' => 'fork.test/x'}, 'deploy', $name, '--dry-run=server');
+    is($rc, 2, "$name bez K8S_REGISTRY: deploy konci kodem 2");
+    like($err, qr/digest image <K8S_REGISTRY>\/\Q$image\E:latest nelze zjistit \(neni nastaven K8S_REGISTRY\)/, "$name bez K8S_REGISTRY: hlaska (zadny vychozi registr)");
+    like($err, qr/Image nejdriv sestav a nahraj: make k8s-image K8S=\Q$name\E\..*K8S_ALLOW_TAG=1/s, "$name bez image: rada sestavit image (make k8s-image)");
+    is(scalar(digest_refs()), 0, "$name bez K8S_REGISTRY: registr zavislostnich image (PWE_IMAGE_REGISTRY) se nezkousi");
+    ok(!grep({ $_->[1] eq 'upgrade' } calls('helm')), "$name bez K8S_REGISTRY: helm upgrade se nevola");
+}
 
 ($rc, $out, $err) = k8s({%BCTX, 'K8S_REGISTRY' => 'reg.test/ns', 'PWE_IMAGE_TAG' => 'engine-tag', 'PWE_IMAGE_REGISTRY' => 'fork.test/x'}, 'deploy', 'mujweb');
-is($rc, 0, 'vlastni web: deploy kod 0') or diag($err);
-is_deeply([digest_refs()], ['reg.test/ns/mujweb-image:latest'], 'vlastni web: vychozi tag latest, nezavisle na PWE_IMAGE_TAG a PWE_IMAGE_REGISTRY');
+is($rc, 0, 'deploy s K8S_REGISTRY: kod 0') or diag($err);
+is_deeply([digest_refs()], ['reg.test/ns/mujweb-image:latest'], 'image webu: vychozi tag latest, nezavisle na PWE_IMAGE_TAG a PWE_IMAGE_REGISTRY');
 ($up) = grep { $_->[1] eq 'upgrade' } calls('helm');
 ok($up && has_pair($up, '--set-string', 'generic.pweRegistry=reg.test/ns') && has_pair($up, '--set-string', "generic.pweImageTag=latest\@$DIGEST"),
-    'vlastni web: registr a tag s digestem pro helm');
-ok($up && has_pair($up, '-f', "$REPO/kubernetes/values-mujweb.yml"), 'vlastni web: -f values-mujweb.yml');
+    'image webu: registr a tag s digestem pro helm');
+ok($up && has_pair($up, '-f', "$REPO/kubernetes/values-mujweb.yml"), 'deploy: -f values-mujweb.yml');
+ok(!builds(), 'deploy nic nestavi (image stavi jen prikaz image)');
 
 ($rc, $out, $err) = k8s({%BCTX, 'K8S_REGISTRY' => 'reg.test/ns', 'K8S_IMAGE_TAG' => '1.4.0'}, 'deploy', 'mujweb');
-is_deeply([digest_refs()], ['reg.test/ns/mujweb-image:1.4.0'], 'vlastni web: K8S_IMAGE_TAG');
+is_deeply([digest_refs()], ['reg.test/ns/mujweb-image:1.4.0'], 'image webu: K8S_IMAGE_TAG');
 
 # ---------------------------------------------------------------------------------------------
 # hesla (generic)
@@ -968,44 +901,46 @@ is($rc, 0, 'local.env: deploy jen z nastaveni v souboru');
 ok(has_pair($up, '--kube-context', 'ctx-ze-souboru'), 'local.env: uvozovky a CR se odstrani (kontext)');
 ok(has_pair($up, '--set-string', 'generic.pweDomain=example.env'), 'local.env: mezery kolem klice a hodnoty se odstrani');
 ok(has_pair($up, '--set-string', 'generic.pweIssuer=issuer-env'), 'local.env: jednoduche uvozovky se odstrani');
-is_deeply([digest_refs()], ['reg.env/ns/pwe-example-static:t1'], 'local.env: K8S_REGISTRY a K8S_IMAGE_TAG ze souboru plati i pro vzorove nasazeni');
+is_deeply([digest_refs()], ['reg.env/ns/mujweb:t1'], 'local.env: K8S_REGISTRY a K8S_IMAGE_TAG ze souboru');
 ($rc, $out, $err) = k8s({'FAKE_DIGEST' => $DIGEST, 'KUBE_CONTEXT' => 'ctx-z-prostredi'}, 'deploy', 'static');
 ($up) = grep { $_->[1] eq 'upgrade' } calls('helm');
 ok(has_pair($up, '--kube-context', 'ctx-z-prostredi'), 'local.env: promenna prostredi ma prednost');
-($rc, $out, $err) = k8s({'FAKE_DIGEST' => $DIGEST, 'K8S_REGISTRY' => 'ghcr.io/kukam', 'K8S_IMAGE_TAG' => 'latest'}, 'deploy', 'static');
-is_deeply([digest_refs()], ['ghcr.io/kukam/pwe-example-static:latest'], 'local.env: registr a tag ze souboru lze pro jedno nasazeni prepsat z prostredi');
-# local.env psany pro vlastni web (registr + jeho proxy cache): K8S_PULL_REGISTRY ze souboru plati dal,
-# i kdyz se K8S_REGISTRY pro vzorove nasazeni prepise z prostredi - rada i nasazeni na to musi upozornit
+($rc, $out, $err) = k8s({'FAKE_DIGEST' => $DIGEST, 'K8S_REGISTRY' => 'jiny.test/ucet', 'K8S_IMAGE_TAG' => 'latest'}, 'deploy', 'static');
+is_deeply([digest_refs()], ['jiny.test/ucet/mujweb:latest'], 'local.env: registr a tag ze souboru lze pro jedno nasazeni prepsat z prostredi');
+# local.env s registrem a jeho proxy cache: K8S_PULL_REGISTRY ze souboru plati dal, i kdyz se K8S_REGISTRY
+# pro jedno nasazeni prepise z prostredi - nasazeni na to musi upozornit
 spit("$REPO/kubernetes/local.env", "KUBE_CONTEXT=ctx-ze-souboru\nK8S_DOMAIN=example.env\nK8S_ISSUER=issuer-env\nK8S_REGISTRY=reg.env/ns\nK8S_PULL_REGISTRY=proxy.env/hub/ns\n");
-($rc, $out, $err) = k8s({}, 'deploy', 'static');
-is($rc, 2, 'local.env s K8S_PULL_REGISTRY, image vzoroveho webu v K8S_REGISTRY neni: kod 2');
-like($err, qr{registr image PWE: K8S_REGISTRY=ghcr\.io/kukam\).*S jinym K8S_REGISTRY zmen i K8S_PULL_REGISTRY \(ted proxy\.env/hub/ns, plati dal\)}s,
-    'local.env s K8S_PULL_REGISTRY: rada zmenit registr upozorni i na K8S_PULL_REGISTRY');
-($rc, $out, $err) = k8s({'FAKE_DIGEST' => $DIGEST, 'K8S_REGISTRY' => 'ghcr.io/kukam'}, 'deploy', 'static');
+($rc, $out, $err) = k8s({'FAKE_DIGEST' => $DIGEST}, 'deploy', 'static');
+is($rc, 0, 'local.env s K8S_REGISTRY a K8S_PULL_REGISTRY: kod 0') or diag($err);
+($up) = grep { $_->[1] eq 'upgrade' } calls('helm');
+ok($up && has_pair($up, '--set-string', 'generic.pweRegistry=proxy.env/hub/ns'), 'local.env: cluster taha z K8S_PULL_REGISTRY');
+is_deeply([digest_refs()], ['reg.env/ns/mujweb:latest'], 'local.env: digest se zjistuje v K8S_REGISTRY');
+($rc, $out, $err) = k8s({'FAKE_DIGEST' => $DIGEST, 'K8S_REGISTRY' => 'jiny.test/ucet'}, 'deploy', 'static');
 is($rc, 0, 'local.env s K8S_PULL_REGISTRY, K8S_REGISTRY prepsany z prostredi: kod 0') or diag($err);
 ($up) = grep { $_->[1] eq 'upgrade' } calls('helm');
 ok($up && has_pair($up, '--set-string', 'generic.pweRegistry=proxy.env/hub/ns'), 'K8S_PULL_REGISTRY z local.env plati i s K8S_REGISTRY z prostredi');
-like($err, qr{image se overuje v registru ghcr\.io/kukam \(tam se zjistuje digest\), cluster ho ale taha z proxy\.env/hub/ns/pwe-example-static \(K8S_PULL_REGISTRY\) - musi to byt zrcadlo \(proxy cache\) registru ghcr\.io/kukam},
+like($err, qr{image se overuje v registru jiny\.test/ucet \(tam se zjistuje digest\), cluster ho ale taha z proxy\.env/hub/ns/mujweb \(K8S_PULL_REGISTRY\) - musi to byt zrcadlo \(proxy cache\) registru jiny\.test/ucet},
     'K8S_PULL_REGISTRY z local.env s jinym K8S_REGISTRY: nasazeni rekne, ze cluster taha z proxy jineho registru');
-($rc, $out, $err) = k8s({'FAKE_DIGEST' => $DIGEST, 'K8S_REGISTRY' => 'ghcr.io/kukam', 'K8S_PULL_REGISTRY' => 'ghcr.io/kukam/'}, 'deploy', 'static');
+($rc, $out, $err) = k8s({'FAKE_DIGEST' => $DIGEST, 'K8S_REGISTRY' => 'jiny.test/ucet', 'K8S_PULL_REGISTRY' => 'jiny.test/ucet/'}, 'deploy', 'static');
 unlike($err, qr/zrcadlo/, 'K8S_REGISTRY i K8S_PULL_REGISTRY prepsane z prostredi na tentyz registr: bez oznameni');
-# vzor local.env.example: bez K8S_REGISTRY a K8S_IMAGE_TAG - vzorove nasazeni ma vychozi registr a tag image PWE
+# local.env bez registru: registr vychozi hodnotu nema, nic se nenasadi
 spit("$REPO/kubernetes/local.env", "KUBE_CONTEXT=ctx-ze-souboru\nK8S_DOMAIN=example.env\nK8S_ISSUER=issuer-env\n");
 ($rc, $out, $err) = k8s({'FAKE_DIGEST' => $DIGEST}, 'deploy', 'static');
-is($rc, 0, 'local.env jen s kontextem, domenou a issuerem: vzorove nasazeni projde') or diag($err);
-is_deeply([digest_refs()], ["ghcr.io/kukam/pwe-example-static:$VERSION"], 'local.env bez registru a tagu: image vzoroveho webu z vychoziho registru s tagem verze');
-# vzor kubernetes/local.env.example z repozitare je platny local.env: skript ho nacte tak, jak je, a vzorove
-# nasazeni s nim projde (registr, tag ani vyjimky v nem nastavene nejsou)
+is($rc, 2, 'local.env jen s kontextem, domenou a issuerem: bez K8S_REGISTRY se nenasadi');
+like($err, qr/neni nastaven K8S_REGISTRY/, 'local.env bez registru: hlaska');
+is(scalar(digest_refs()), 0, 'local.env bez registru: zadny registr se nezkousi');
+# vzor kubernetes/local.env.example z repozitare je platny local.env: skript ho nacte tak, jak je, a nasazeni
+# s nim projde (zastupny registr; tag ani vyjimky v nem nastavene nejsou)
 copy("$REPOROOT/kubernetes/local.env.example", "$REPO/kubernetes/local.env") or die "Nelze zkopirovat kubernetes/local.env.example: $!";
 $FILE_CTX = 'muj-cluster';
 ($rc, $out, $err) = k8s({'FAKE_DIGEST' => $DIGEST}, 'deploy', 'static');
-is($rc, 0, 'local.env.example jako local.env: vzorove nasazeni projde') or diag($err);
+is($rc, 0, 'local.env.example jako local.env: nasazeni projde') or diag($err);
 ($up) = grep { $_->[1] eq 'upgrade' } calls('helm');
 ok($up && has_pair($up, '--kube-context', 'muj-cluster') && has_pair($up, '--namespace', 'pwe-static')
         && has_pair($up, '--set-string', 'generic.pweDomain=example.com') && has_pair($up, '--set-string', 'generic.pweIssuer=letsencrypt'),
     'local.env.example: kontext, namespace, domena a issuer ze vzoru');
-is_deeply([digest_refs()], ["ghcr.io/kukam/pwe-example-static:$VERSION"], 'local.env.example: registr ani tag nenastavuje (vychozi image vzoroveho webu)');
-ok($up && has_pair($up, '--set-string', 'generic.pweRegistry=ghcr.io/kukam') && !grep({ /^--dry-run/ } @{$up}), 'local.env.example: bez K8S_PULL_REGISTRY a bez dalsich argumentu helmu');
+is_deeply([digest_refs()], ['docker.io/muj-ucet/mujweb:latest'], 'local.env.example: zastupny registr, tag nenastavuje (vychozi latest)');
+ok($up && has_pair($up, '--set-string', 'generic.pweRegistry=docker.io/muj-ucet') && !grep({ /^--dry-run/ } @{$up}), 'local.env.example: bez K8S_PULL_REGISTRY a bez dalsich argumentu helmu');
 unlike($err, qr/zrcadlo|se nepouziji|VAROVANI/, 'local.env.example: skript nic neoznamuje ani nevaruje');
 $FILE_CTX = undef;
 spit("$REPO/kubernetes/local.env", "1SPATNE=x\n");
@@ -1017,10 +952,10 @@ ok(!-e "$T/pwned", 'local.env: hodnota se nespousti jako prikaz');
 unlink("$REPO/kubernetes/local.env");
 
 # ---------------------------------------------------------------------------------------------
-# image vlastniho webu (prikaz image u vzoroveho nasazeni je vyse): zavislostni image + engine + web
+# prikaz image: zavislostni image + engine + web
 # ---------------------------------------------------------------------------------------------
 ($rc, $out, $err) = k8s({%BASE}, 'image', 'mujweb');
-is($rc, 2, 'image vlastniho webu bez K8S_REGISTRY: kod 2');
+is($rc, 2, 'image bez K8S_REGISTRY: kod 2');
 like($err, qr/neni nastaven K8S_REGISTRY/, 'image bez K8S_REGISTRY: hlaska');
 is(scalar(calls('docker')), 0, 'image bez K8S_REGISTRY: docker se nevola');
 
@@ -1095,7 +1030,7 @@ like($err, qr{zavislostni image fork\.test/x/pwe-base:deps-tag \+ engine}, 'imag
 # tag zavislostniho image je verze z PWE/VERSION: bez ni (a bez PWE_IMAGE_TAG) se image webu nestavi
 spit("$REPO/PWE/VERSION", "neni-verze\n");
 ($rc, $out, $err) = k8s({%CFG, 'FAKE_DIGEST' => $DIGEST}, 'image', 'mujweb');
-is($rc, 2, 'image vlastniho webu s PWE/VERSION bez verze: kod 2 (tag zavislostniho image nejde urcit)');
+is($rc, 2, 'image s PWE/VERSION bez verze: kod 2 (tag zavislostniho image nejde urcit)');
 like($err, qr/VERSION/, 'image s PWE/VERSION bez verze: hlaska jmenuje soubor VERSION');
 ok(!builds(), 'image s PWE/VERSION bez verze: nestavi se');
 ($rc, $out, $err) = k8s({%CFG, 'FAKE_DIGEST' => $DIGEST, 'PWE_IMAGE_TAG' => 'latest'}, 'image', 'mujweb');
@@ -1105,7 +1040,7 @@ ok($bld && has_pair($bld, '--build-arg', 'PWE_IMAGE_TAG=latest'), 'image s PWE_I
 spit("$REPO/PWE/VERSION", "$VERSION\n");
 
 # Dockerfile z drivejsi sablony pocita se zakladnim image, ktery obsahuje engine (zruseny nosic pwe, zruseny
-# pwe-static, mazani vzoroveho webu ze zakladu). Zavislostni image engine nemaji: sestaveni by skoncilo
+# pwe-static, mazani webu zapeceneho ve zrusenem zakladu). Zavislostni image engine nemaji: sestaveni by skoncilo
 # zavadejici chybou, nebo by nad starym mistnim tagem proslo a image webu by dostal stary engine.
 {
     my $args = "ARG PWE_IMAGE_REGISTRY=ghcr.io/kukam\nARG PWE_IMAGE_TAG=latest\nARG PWE_PROFILE=static\n";
@@ -1114,21 +1049,21 @@ spit("$REPO/PWE/VERSION", "$VERSION\n");
         ['sablona se dvema FROM (nosic enginu pwe)', 'mujweb', 'pwe-base',
             "${args}ARG PWE_ENGINE_TAG=\${PWE_IMAGE_TAG}\nFROM \${PWE_IMAGE_REGISTRY}/pwe:\${PWE_ENGINE_TAG} AS engine\n${from}COPY --from=engine /PWE/PWE /PWE/PWE\nCOPY webapps/mujweb.web mujweb.web\n",
             'stavi nad zrusenym image pwe'],
-        ['sablona s enginem v zakladu, profil static (maze vzorovy web)', 'mujweb', 'pwe-base',
+        ['sablona s enginem v zakladu, profil static (maze web ze zakladu)', 'mujweb', 'pwe-base',
             "${args}${from}RUN test -f /PWE/PWE/pwe.fcgi\nRUN rm -rf /PWE/webapps/example.web /PWE/webapps/example-db.web\nCOPY webapps/mujweb.web mujweb.web\n",
-            'ze zakladniho image maze vzorovy web'],
+            'maze web zapeceny ve zrusenem zakladnim image'],
         ['FROM pwe-static natvrdo', 'mujweb', 'pwe-base', "FROM ghcr.io/kukam/pwe-static:2.2.1\nCOPY webapps/mujweb.web mujweb.web\n", 'stavi nad zrusenym image pwe-static'],
         ['FROM s prepinacem --platform a digestem', 'mujweb', 'pwe-base', "FROM --platform=\$BUILDPLATFORM ghcr.io/kukam/pwe-static\@sha256:abc AS zaklad\n",
             'stavi nad zrusenym image pwe-static'],
         ['male from, odsazeni, registr s portem a konce radku CRLF', 'mujweb', 'pwe-base', "# komentar\r\n   from localhost:5000/kukam/pwe:latest as engine\r\nFROM scratch\r\n",
             'stavi nad zrusenym image pwe'],
         ['FROM pwe bez registru a tagu', 'mujweb', 'pwe-base', "FROM pwe\n", 'stavi nad zrusenym image pwe'],
-        ['sablona s enginem v zakladu, profil s databazi (maze vzorovy web)', 'mujdb', 'pwe-mariadb',
+        ['sablona s enginem v zakladu, profil s databazi (maze web ze zakladu)', 'mujdb', 'pwe-mariadb',
             "${args}${from}RUN test -f /PWE/PWE/pwe.fcgi\nRUN rm -rf /PWE/webapps/example.web /PWE/webapps/example-db.web\nCOPY webapps/mujdb.web mujdb.web\n",
-            'ze zakladniho image maze vzorovy web'],
-        ['mazani jen vzoroveho webu s databazi uprostred prikazu', 'mujdb', 'pwe-mariadb', "FROM registry.example/muj/zaklad:1\nRUN set -eu; rm -r /PWE/webapps/example-db.web; mkdir -p /x\n",
-            'ze zakladniho image maze vzorovy web'],
-        ['mazani jen vzoroveho webu bez databaze', 'mujweb', 'pwe-base', "FROM registry.example/muj/zaklad:1\nRUN rm -rf /PWE/webapps/example.web\n", 'ze zakladniho image maze vzorovy web'],
+            'maze web zapeceny ve zrusenem zakladnim image'],
+        ['mazani jen webu s databazi uprostred prikazu', 'mujdb', 'pwe-mariadb', "FROM registry.example/muj/zaklad:1\nRUN set -eu; rm -r /PWE/webapps/example-db.web; mkdir -p /x\n",
+            'maze web zapeceny ve zrusenem zakladnim image'],
+        ['mazani jen webu bez databaze', 'mujweb', 'pwe-base', "FROM registry.example/muj/zaklad:1\nRUN rm -rf /PWE/webapps/example.web\n", 'maze web zapeceny ve zrusenem zakladnim image'],
         ['FROM bez tagu na konci radku s CRLF', 'mujweb', 'pwe-base', "FROM ghcr.io/kukam/pwe-static\r\nCOPY webapps/mujweb.web mujweb.web\r\n", 'stavi nad zrusenym image pwe-static'],
     ) {
         my ($name, $k8s, $base, $df, $why) = @{$t};
@@ -1187,18 +1122,25 @@ spit("$REPO/PWE/VERSION", "$VERSION\n");
     ok(!builds(), 'Dockerfile webu s databazi a pweProfile static: nestavi se');
     unlink("$REPO/kubernetes/values-spatny.yml");
 
-    # Sablona generatoru (webapps/example.web/Dockerfile a webapps/example-db.web/Dockerfile jsou jeji presny
-    # vystup, hlida to PWE/t/14-tools.t) drzi krok se skriptem: neni to "drivejsi sablona", stavi nad
-    # zavislostnim image, jehoz platformu skript kontroluje, a deklaruje build-arg, ktere skript predava.
+    # Sablona generatoru (PWE/tools/new-webapp.pl) drzi krok se skriptem: neni to "drivejsi sablona", stavi
+    # nad zavislostnim image, jehoz platformu skript kontroluje, a deklaruje build-arg, ktere skript predava.
   SKIP: {
-        my %tpl = ('mujweb' => slurp("$REPOROOT/webapps/example.web/Dockerfile"), 'mujdb' => slurp("$REPOROOT/webapps/example-db.web/Dockerfile"));
-        skip('strom bez webapps/example.web/Dockerfile a webapps/example-db.web/Dockerfile', 10) unless (length($tpl{'mujweb'}) and length($tpl{'mujdb'}));
+        my %tpl;
+        foreach my $t (['mujweb'], ['mujdb', '--db', 'mariadb']) {
+            my ($k8s, @db) = @{$t};
+            my $dir = "$T/gen/$k8s.web";
+            next unless (-f "$ROOT/tools/new-webapp.pl");
+            my $log = qx{"$^X" "$ROOT/tools/new-webapp.pl" "$k8s.web" --title "Web $k8s" @db --dir "$dir" 2>&1};
+            diag($log) if ($? != 0);
+            $tpl{$k8s} = slurp("$dir/Dockerfile");
+        }
+        skip('generator PWE/tools/new-webapp.pl Dockerfile webu nevytvoril', 10) unless (length($tpl{'mujweb'} // '') and length($tpl{'mujdb'} // ''));
         foreach my $k8s (sort keys %tpl) {
             my $base = ($k8s eq 'mujweb') ? 'pwe-base' : 'pwe-${PWE_PROFILE}';
-            (my $df = $tpl{$k8s}) =~ s/example(?:-db)?\.web/$k8s.web/g;
+            my $df   = $tpl{$k8s};
             spit("$REPO/webapps/$k8s.web/Dockerfile", $df);
             ($rc, $out, $err) = k8s({%CFG, 'FAKE_DIGEST' => $DIGEST}, 'image', $k8s);
-            is($rc, 0, "sablona generatoru ($k8s.web podle vzoroveho webu): skript image webu stavi") or diag($err);
+            is($rc, 0, "sablona generatoru ($k8s.web): skript image webu stavi") or diag($err);
             ok(scalar(builds()) == 1, "sablona generatoru ($k8s.web): docker buildx build se vola");
             is(scalar(() = $df =~ /^FROM[ \t]/mg), 1, "sablona generatoru ($k8s.web): jediny FROM");
             like($df, qr/^FROM \$\{PWE_IMAGE_REGISTRY\}\/\Q$base\E:\$\{PWE_IMAGE_TAG\}$/m, "sablona generatoru ($k8s.web): FROM <PWE_IMAGE_REGISTRY>/$base:<PWE_IMAGE_TAG> = zavislostni image, se kterym skript pocita");
@@ -1211,14 +1153,14 @@ spit("$REPO/PWE/VERSION", "$VERSION\n");
 
 ($rc, $out, $err) = k8s({%BASE, 'K8S_REGISTRY' => 'reg.test/ns', 'PWE_IMAGE_TAG' => 'deps-tag'}, 'template', 'mujweb');
 ($tpl) = calls('helm');
-ok(has_pair($tpl, '--set-string', 'generic.pweImageTag=latest'), 'tag image vlastniho webu nezavisi na PWE_IMAGE_TAG');
+ok(has_pair($tpl, '--set-string', 'generic.pweImageTag=latest'), 'tag image webu nezavisi na PWE_IMAGE_TAG');
 ($rc, $out, $err) = k8s({%CFG, 'K8S_IMAGE_TAG' => "v1\@$DIGEST"}, 'image', 'mujweb');
 is($rc, 2, 'image s K8S_IMAGE_TAG vcetne digestu: kod 2');
 ok(!builds(), 'image s K8S_IMAGE_TAG vcetne digestu: nestavi se');
 unlink("$REPO/webapps/mujweb.web/Dockerfile");
 ($rc, $out, $err) = k8s({%CFG}, 'image', 'mujweb');
-is($rc, 2, 'image vlastniho webu bez Dockerfile: kod 2');
-like($err, qr{webapps/mujweb\.web/Dockerfile neexistuje}, 'image bez Dockerfile: hlaska');
+is($rc, 2, 'image bez Dockerfile webu: kod 2');
+like($err, qr{webapps/mujweb\.web/Dockerfile neexistuje \(generic\.pweWeb v kubernetes/values-mujweb\.yml; Dockerfile zaklada make new WEB=mujweb\.web\)}, 'image bez Dockerfile: hlaska rika, kdo Dockerfile zaklada');
 
 # ---------------------------------------------------------------------------------------------
 # status, logs, delete, test
@@ -1334,23 +1276,29 @@ is($rc, 0, 'test s generic.pweHost: K8S_DOMAIN (ani registr a tag) neni potreba'
 ok(grep({ $_ eq 'https://www.mujweb.test/' } map { $_->[-1] } calls('curl')), 'test: adresa z generic.pweHost');
 
 # ---------------------------------------------------------------------------------------------
-# values soubory vzorovych nasazeni (kontrakt s image vzoroveho webu a s enginem od verze 2.2.1)
+# vzory hodnot (kontrakt s image webu ze sablony generatoru a s enginem od verze 2.2.1)
 # ---------------------------------------------------------------------------------------------
-# Nasazeni se jmenuje podle image bez predpony pwe-: release i adresa webu pak jsou pwe-example-<varianta>.
-foreach my $t (['example-static', 'pwe-example-static', 'static', 'example.web'], ['example-mariadb', 'pwe-example-mariadb', 'mariadb', 'example-db.web'],
-    ['example-mysql', 'pwe-example-mysql', 'mysql', 'example-db.web'], ['example-postgres', 'pwe-example-postgres', 'postgres', 'example-db.web']) {
-    my ($name, $image, $profile, $web) = @{$t};
-    my $v = slurp("$REPOROOT/kubernetes/values-$name.yml");
-    like($v, qr/^  pweImage: \Q$image\E\s/m,     "values-$name.yml: image vzoroveho webu $image (knihovny, engine i web)");
-    like($v, qr/^  pweProfile: \Q$profile\E\s/m, "values-$name.yml: profil $profile");
-    like($v, qr/^  pweWeb: \Q$web\E\s/m,         "values-$name.yml: vzorovy web $web");
-    ok(scalar(grep { $_->[0] eq $image and $_->[1] eq $profile and $_->[2] eq $web } @SAMPLES), "values-$name.yml: image, profil a web patri k sobe (vzorove nasazeni)");
-    like($v, qr/^  pweRegistry: ghcr\.io\/kukam\s/m, "values-$name.yml: vychozi registr ghcr.io/kukam");
-    like($v, qr/^  pweImageTag: latest\s/m,      "values-$name.yml: vychozi tag latest (zadny tag podle vetve)");
-    # Image vzoroveho webu je sestaveny sablonou webu: engine v /PWE/PWE, web v /PWE/webapps/<web>, pracovni
-    # adresare z buildu; initContainer i kontejner enginu bezi z tehoz image.
+foreach my $profile (@TEMPLATES) {
+    my $name = "template-$profile";
+    my $v    = slurp("$REPOROOT/kubernetes/values-$name.yml");
+    like($v, qr/^  pweImage: mujweb\s/m,           "values-$name.yml: zastupny nazev image webu");
+    like($v, qr/^  pweProfile: \Q$profile\E\s/m,   "values-$name.yml: profil $profile");
+    like($v, qr/^  pweWeb: mujweb\.web\s/m,        "values-$name.yml: zastupny web mujweb.web");
+    like($v, qr/^  pweRegistry: docker\.io\/muj-ucet\s/m, "values-$name.yml: zastupny registr (skutecny predava K8S_REGISTRY)");
+    like($v, qr/^  pweImageTag: latest\s/m,        "values-$name.yml: vychozi tag latest (zadny tag podle vetve)");
+    unlike($v, qr/example(?:-db)?\.web|pwe-example-(?!\*)|ghcr\.io|vzorov/, "values-$name.yml: zadny vzorovy web ani image PWE jako nasazovany image");
+    # Image webu ze sablony generatoru: engine v /PWE/PWE, web v /PWE/webapps/<web>, pracovni adresare
+    # z buildu; initContainer i kontejner enginu bezi z tehoz image.
     is(scalar(() = $v =~ m{image: "\{\{ \.Values\.generic\.pweRegistry \}\}/\{\{ \.Values\.generic\.pweImage \}\}"\n\s+imageTag: "\{\{ \.Values\.generic\.pweImageTag \}\}"\n}g), 2,
         "values-$name.yml: initContainer i engine bezi z image <pweRegistry>/<pweImage>:<pweImageTag>");
+    # Image webu bezi pod uid 10001 (USER v sablone Dockerfile webu): oba kontejnery z image PWE maji runAsNonRoot
+    # (image bez USER kubelet nespusti), uid se bere z image (zadne runAsUser - starsi image by bezel pod uid,
+    # kteremu pracovni adresare nepatri). nginx a databaze zustavaji, jak je dodava jejich image.
+    is(scalar(() = $v =~ /^\s+runAsNonRoot: true\n\s+allowPrivilegeEscalation: false\n\s+capabilities:\n\s+drop: \["ALL"\]\n\s+volumeMounts:\n\s+- name: (?:static|uploadfile)\n/mg), 2,
+        "values-$name.yml: initContainer i kontejner enginu maji runAsNonRoot a zadna linuxova opravneni");
+    is(scalar(() = $v =~ /^\s+runAsNonRoot:/mg), 2, "values-$name.yml: runAsNonRoot maji jen kontejnery z image PWE (ne nginx ani databaze)");
+    unlike($v, qr/^\s+(?:runAsUser|runAsGroup):/m, "values-$name.yml: uid se bere z image (zadne runAsUser/runAsGroup)");
+    unlike($v, qr/Engine bezi jako root/, "values-$name.yml: komentar netvrdi, ze engine bezi jako root");
     like($v, qr{web="/PWE/webapps/\{\{ \.Values\.generic\.pweWeb \}\}"\n}, "values-$name.yml: initContainer bere statiku webu z /PWE/webapps/<web>");
     like($v, qr{cp -a /PWE/PWE/assets /srv/engine/\n}, "values-$name.yml: initContainer bere statiku enginu z /PWE/PWE/assets");
     like($v, qr{mountPath: "/PWE/webapps/\{\{ \.Values\.generic\.pweWeb \}\}/uploadfile"\n}, "values-$name.yml: svazek s nahranymi soubory je v adresari webu");
@@ -1372,19 +1320,23 @@ foreach my $t (['example-static', 'pwe-example-static', 'static', 'example.web']
 # vzor hesel pro kazdou variantu a zadny pozustatek jine databaze.
 foreach my $d (['mariadb', 3306, 'MARIADB_PASSWORD', '/var/lib/mysql'], ['mysql', 3306, 'MYSQL_PASSWORD', '/var/lib/mysql'], ['postgres', 5432, 'POSTGRES_PASSWORD', '/var/lib/postgresql']) {
     my ($db, $port, $pwkey, $datadir) = @{$d};
-    my $v   = slurp("$REPOROOT/kubernetes/values-example-$db.yml");
-    my $sec = slurp("$REPOROOT/kubernetes/secrets-example-$db.example.yml");
-    like($v, qr/^statefulSets:\n  \Q$db\E:\n/m, "values-example-$db.yml: StatefulSet databaze $db");
-    like($v, qr/^  \Q$db\E:\n(?:.*\n)*?          - port: $port\n/m, "values-example-$db.yml: NetworkPolicy databaze (port $port) zustava");
-    like($v, qr/containerPort: $port\n/, "values-example-$db.yml: port kontejneru databaze $port");
-    like($v, qr/value: "\{\{ \.Release\.Name \}\}-\Q$db\E"\n/, "values-example-$db.yml: engine se pripojuje ke sluzbe <release>-$db");
-    like($v, qr/- PWE_CONF_dbi_db1_password: $pwkey\n/, "values-example-$db.yml: heslo enginu = $pwkey ze Secretu databaze");
-    like($v, qr/mountPath: \Q$datadir\E\n/, "values-example-$db.yml: svazek databaze v $datadir");
-    like($sec, qr/^      $pwkey: "CHANGE_ME"$/m, "secrets-example-$db.example.yml: vzor hesla $pwkey");
+    my $v   = slurp("$REPOROOT/kubernetes/values-template-$db.yml");
+    my $sec = slurp("$REPOROOT/kubernetes/secrets-template-$db.example.yml");
+    like($v, qr/^statefulSets:\n  \Q$db\E:\n/m, "values-template-$db.yml: StatefulSet databaze $db");
+    like($v, qr/^  \Q$db\E:\n(?:.*\n)*?          - port: $port\n/m, "values-template-$db.yml: NetworkPolicy databaze (port $port) zustava");
+    like($v, qr/containerPort: $port\n/, "values-template-$db.yml: port kontejneru databaze $port");
+    like($v, qr/value: "\{\{ \.Release\.Name \}\}-\Q$db\E"\n/, "values-template-$db.yml: engine se pripojuje ke sluzbe <release>-$db");
+    like($v, qr/- PWE_CONF_dbi_db1_password: $pwkey\n/, "values-template-$db.yml: heslo enginu = $pwkey ze Secretu databaze");
+    like($v, qr/mountPath: \Q$datadir\E\n/, "values-template-$db.yml: svazek databaze v $datadir");
+    like($sec, qr/^      $pwkey: "CHANGE_ME"$/m, "secrets-template-$db.example.yml: vzor hesla $pwkey");
     my @foreign = grep { $_ ne $db } qw(mariadb mysql postgres);
     my $other   = join('|', map { uc($_) . '_' } grep { $_ ne 'mysql' || $db ne 'mariadb' } @foreign);
-    unlike($v, qr/\b(?:$other)(?:PASSWORD|USER|DATABASE|DB|ROOT_PASSWORD)\b/, "values-example-$db.yml: zadne promenne jine databaze");
+    unlike($v, qr/\b(?:$other)(?:PASSWORD|USER|DATABASE|DB|ROOT_PASSWORD)\b/, "values-template-$db.yml: zadne promenne jine databaze");
+    unlike($sec, qr/example-|vzorov/, "secrets-template-$db.example.yml: zadna zminka o vzorovem nasazeni");
 }
+# hodnoty a vzory hesel vzorovych nasazeni (image pwe-example-*) v repozitari nejsou
+is_deeply([grep { -e "$REPOROOT/kubernetes/$_" } map { ("values-example-$_.yml", "secrets-example-$_.example.yml") } @TEMPLATES], [],
+    'kubernetes/: zadne values-example-*.yml ani secrets-example-*.example.yml');
 
 # ---------------------------------------------------------------------------------------------
 # hesla a mistni nastaveni nesmeji do gitu ani do image
@@ -1420,34 +1372,47 @@ foreach my $f ('.gitignore', '.dockerignore') {
     }
     like($out, qr/HELM_KUBE/, 'napoveda zminuje promenne HELM_KUBE*, ktere skript rusi');
 
-    # varovani entrypointu image vzoroveho webu (v logu kontejneru fcgi vzoroveho nasazeni): README cituje to,
-    # ktere entrypoint opravdu vypisuje - pri zmene textu v PWE/docker/entrypoint.sh je potreba upravit i README
-    ok(index($flat, 'VAROVANI: bezi vzorovy web') >= 0, 'kubernetes/README.md: varovani entrypointu o vzorovem webu');
-  SKIP: {
-        my $entry = slurp("$ROOT/docker/entrypoint.sh");
-        skip('strom bez PWE/docker/entrypoint.sh', 1) unless (length($entry));
-        ok(index($entry, 'VAROVANI: ') >= 0 && index($entry, 'bezi vzorovy web') >= 0, 'varovani o vzorovem webu, ktere README cituje, entrypoint image opravdu vypisuje (PWE/docker/entrypoint.sh)');
-    }
-
-    # nazvy image: napoveda i README jmenuji vsechny ctyri image vzorovych webu a vsechny vyhrazene nazvy
-    foreach my $image ((map { $_->[0] } @SAMPLES), qw(pwe-base pwe-mariadb pwe-mysql pwe-postgres pwe-debugger pwe-static)) {
+    # nazvy image: napoveda i README jmenuji zavislostni image a vsechny vyhrazene nazvy
+    foreach my $image (qw(pwe-base pwe-mariadb pwe-mysql pwe-postgres pwe-debugger pwe-static)) {
         like($out,    qr/(?<![\w-])\Q$image\E(?![\w-])/, "napoveda jmenuje image $image");
         like($readme, qr/(?<![\w-])\Q$image\E(?![\w-])/, "kubernetes/README.md jmenuje image $image");
     }
-    like($example, qr/pwe-example-/, 'local.env.example: vzorova nasazeni nasazuji image pwe-example-<profil>');
-    # zadny "image enginu" uz neexistuje (zavislostni image engine neobsahuji, engine je az v image webu)
-    foreach my $doc (['napoveda', $out], ['kubernetes/README.md', $readme], ['kubernetes/local.env.example', $example],
-        ['kubernetes/values-static.yml', slurp("$REPOROOT/kubernetes/values-static.yml")], ['kubernetes/values-generic.yml', slurp("$REPOROOT/kubernetes/values-generic.yml")])
+    like($out,    qr/pwe-example-\*/, 'napoveda jmenuje vyhrazene nazvy pwe-example-*');
+    like($readme, qr/pwe-example-\*/, 'kubernetes/README.md jmenuje vyhrazene nazvy pwe-example-*');
+    # vzory hodnot: napoveda i README rikaji, odkud se hodnoty nasazeni berou; README vede cely postup
+    like($out, qr/values-template-<profil>\.yml/, 'napoveda jmenuje vzory hodnot values-template-<profil>.yml');
+    foreach my $profile (@TEMPLATES) {
+        like($readme, qr/`values-template-\Q$profile\E\.yml`/, "kubernetes/README.md jmenuje vzor values-template-$profile.yml");
+        like($readme, qr/`secrets-template-\Q$profile\E\.example\.yml`/, "kubernetes/README.md jmenuje vzor hesel secrets-template-$profile.example.yml") if ($profile ne 'static');
+    }
     {
-        unlike($doc->[1], qr/image\s+enginu/, "$doc->[0]: o \"image enginu\" uz nemluvi");
+        my @at = map { index($readme, $_) } 'make new WEB=mujweb.web', 'cp kubernetes/values-template-mariadb.yml kubernetes/values-mujweb.yml',
+            'cp kubernetes/secrets-template-mariadb.example.yml kubernetes/secrets-mujweb.example.yml', 'make k8s-image  K8S=mujweb', 'make k8s-deploy K8S=mujweb';
+        ok(!grep({ $_ < 0 } @at) && join(' ', @at) eq join(' ', sort { $a <=> $b } @at), 'kubernetes/README.md: postup make new -> kopie vzoru -> k8s-image -> k8s-deploy v tomto poradi')
+            or diag("pozice: @at");
+    }
+    # Vzorove weby ani jejich image nikdo nenasazuje: jedina zminka o nasazenich example-* je oddil o prechodu
+    # (jak odinstalovat release, ktery v clusteru zustal).
+    {
+        (my $rest = $readme) =~ s/^## P\S+ ze vzorov\S+ nasazen\S+\n.*?(?=^## )//ms;
+        isnt($rest, $readme, 'kubernetes/README.md: oddil o prechodu ze vzorovych nasazeni');
+        unlike($rest, qr/example(?:-db)?\.web|pwe-example-(?!\*)|example-(?:static|mariadb|mysql|postgres)|vzorov\S* (?:web|nasazen)/, 'kubernetes/README.md: mimo oddil o prechodu zadny vzorovy web ani nasazeni example-*');
+        unlike($out . $example, qr/example(?:-db)?\.web|pwe-example-(?!\*)|example-(?:static|mariadb|mysql|postgres)|vzorov/, 'napoveda a local.env.example: zadny vzorovy web ani nasazeni example-*');
+    }
+    # zadny "image enginu" neexistuje (zavislostni image engine neobsahuji, engine je az v image webu)
+    foreach my $doc (['napoveda', $out], ['kubernetes/README.md', $readme], ['kubernetes/local.env.example', $example],
+        map { ["kubernetes/values-template-$_.yml", slurp("$REPOROOT/kubernetes/values-template-$_.yml")] } @TEMPLATES)
+    {
+        ok(length($doc->[1]), "$doc->[0]: ma obsah");
+        unlike($doc->[1], qr/image\s+enginu/, "$doc->[0]: o \"image enginu\" nemluvi");
     }
 
     # hlasky, ktere README vysvetluje (reseni potizi, hesla, odinstalovani), skript opravdu vypisuje
     foreach my $msg (
         'neni nastaven KUBE_CONTEXT', 'neni povolen', 'se nepouziji', 'nelze zjistit', 'v clusteru nelze zjistit',
-        'docker nevypsal digest tvaru sha256:<64 hex>', 'image se overuje v registru', 'je image vzoroveho webu',
+        'docker nevypsal digest tvaru sha256:<64 hex>', 'image se overuje v registru', 'je vzor hodnot, ne nasazeni',
         'je vyhrazeny nazev image PWE', 'neni nazev image', 'neni profil PWE', 'je z drivejsi sablony',
-        'stavi nad zavislostnim image profilu', 'nic se nestavi', 'neni pro platformu', 'na tomto stroji chybi',
+        'stavi nad zavislostnim image profilu', 'neni pro platformu', 'na tomto stroji chybi',
     ) {
         ok(index($script, $msg) >= 0, "skript vypisuje hlasku '$msg'");
         ok(index($flat, $msg) >= 0,   "kubernetes/README.md hlasku '$msg' vysvetluje");

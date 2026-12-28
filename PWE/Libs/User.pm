@@ -16,6 +16,8 @@ use File::Path qw(make_path);
 use Digest::SHA qw(hmac_sha256_hex);
 use MIME::Base64 qw(encode_base64);
 use Unicode::Normalize ();
+use Libs::Password ();
+use Libs::Json ();
 
 =head1 DESCRIPTION
 
@@ -112,8 +114,16 @@ sub new {
     nebo C1 (HTTPS) + 32 hexadecimalnich znaku (bez koncoveho noveho radku; mala pismena se prevedou
     na velka). Jiny tvar nebo "prehozena" cookie (C0 pres HTTPS a naopak) se zahodi a vygeneruje se
     nove sid (generateSid, nahodne bajty z /dev/urandom). Kontrola tvaru je jen hygiena vstupu:
-    sid, ktere ma spravny tvar, se prijme, i kdyz ho server nikdy nevydal - ochranou proti session
-    fixation je vymena sid po prihlaseni (regenerateSid / Services::Session::regenerate).
+    sid, ktere ma spravny tvar, se bez pwe.session_strict prijme, i kdyz ho server nikdy nevydal -
+    ochranou proti session fixation je vymena sid po prihlaseni (regenerateSid /
+    Services::Session::regenerate).
+
+    Striktni rezim (conf pwe.session_strict = 1): sid z cookie se prijme jen tehdy, kdyz k nemu
+    engine ma ulozeny stav - jinak ho server nevydal (nebo uz expirovalo) a request pokracuje pod
+    novym sid. Pri save_opt_to = file to rozhoduje soubor opts (zadny, expirovany nebo necitelny =
+    nove sid) a soubor se pro kazde nove sid zaklada jeste pred odeslanim cookie (registerSid);
+    pri save_opt_to = db rozhoduje radek tabulky session (Services::Session::newSession). Bez
+    uloziste (pwe.enable_opt = 0) nema striktni rezim ucinek.
 
     $opt zapina nacteni a ulozeni opts pro tento request; plati jen spolecne s pwe.enable_opt
     (hodnota z requestu tedy session vypnute v konfiguraci nezapne). Nastavi IP do logu, vychozi
@@ -150,11 +160,14 @@ sub newRequest {
     $self->{'opt_image'}  = undef;
     $self->{'old_sids'}   = [];
     $self->{'csrf'}       = undef;
+    $self->{'json'}       = undef;
 
+    $self->{'field_errors'}  = {};
     $self->{'messenger_old'} = 0;
     $self->{'messenger_new'} = 0;
 
     $LOG->setIP($self->getIP);
+    $LOG->setUser(undef);
 
     unless ($sid) {
         $sid = $self->generateSid($https);
@@ -168,7 +181,16 @@ sub newRequest {
 
     # READ OPTIONS (jen soubory; nove sid soubor mit nemuze, pri save_opt_to = db se soubor necte)
     if ($opt and !$self->{'sid_new'} and $CONF->getValue("pwe", "save_opt_to", "file") eq "file") {
-        $self->loadOpts($sid);
+        my $loaded = $self->loadOpts($sid);
+
+        # pwe.session_strict: sid z cookie, ke kteremu neni ulozeny stav, server nevydal (nebo uz
+        # expirovalo) - request pokracuje pod novym sid
+        if (!$loaded and $self->strictSession()) {
+            $sid = $self->generateSid($https);
+            $self->{'sid'}     = $sid;
+            $self->{'sid_new'} = 1;
+            $LOG->debug("Unknown cookie_id replaced (pwe.session_strict), new cookie_id:" . $self->maskSid($sid));
+        }
     }
 
     # zprava nactena ze session ceka z drivejsiho requestu (viz isStaleMessenger)
@@ -199,6 +221,31 @@ sub isHttps {
 sub isNewSid {
     my $self = shift;
     return ($self->{'sid_new'} ? 1 : 0);
+}
+
+=head2 B<[Public] setSessionless($on)>
+
+    Zapne (1) nebo vypne (0) beh bez ukladane session: request neprisel od prohlizece, na jeho
+    session id uz nikdo nenavaze (pwe.fcgi --cli, uloha cronu). Nastavuje pwe.fcgi pri startu.
+
+=cut
+
+sub setSessionless {
+    my ($self, $on) = @_;
+    $self->{'sessionless'} = ($on ? 1 : 0);
+    return $self->{'sessionless'};
+}
+
+=head2 B<[Public] isSessionless()>
+
+    Vraci 1, kdyz se session tohoto requestu nema ukladat (viz setSessionless): Services::Session
+    pak radek v tabulce session nezaklada a hodnoty drzi jen do konce requestu.
+
+=cut
+
+sub isSessionless {
+    my $self = shift;
+    return ($self->{'sessionless'} ? 1 : 0);
 }
 
 =head2 B<[Public] getPage()>
@@ -307,7 +354,10 @@ sub destroySession {
     $self->{'opt_image'}      = undef;
     $self->{'csrf'}           = undef;
     $self->{'uid'}            = undef;
+    $LOG->setUser(undef);
     $self->{'language'}       = @{$CONF->getValue("http", "languages", ["CZE"])}[0];
+    $self->{'language_set'}      = 0;
+    $self->{'language_detected'} = 0;
     $self->{'lastpage'}       = undef;
     $self->{'lastfunc'}       = undef;
     $self->{'lastenv'}        = {};
@@ -316,6 +366,55 @@ sub destroySession {
     $self->{'messenger_old'}  = 0;
     $self->{'messenger_new'}  = 0;
     return $sid;
+}
+
+=head2 B<[Public] strictSession()>
+
+    Vraci 1, kdyz je zapnuty striktni rezim session (conf pwe.session_strict): sid z cookie plati
+    jen tehdy, kdyz k nemu engine ma ulozeny stav (viz newRequest). Vychozi 0.
+
+=cut
+
+sub strictSession {
+    my $self = shift;
+    return ($CONF->getValue("pwe", "session_strict", 0) ? 1 : 0);
+}
+
+=head2 B<[Public] registerSid()>
+
+    Striktni rezim session se soubory opts (pwe.session_strict = 1, save_opt_to = file): zapise
+    soubor opts session, ktera vznikla v tomto requestu, driv nez klient dostane jeji cookie - i kdyz
+    session jeste zadny stav nema. Dalsi request s timto sid tak najde ulozeny stav a sid se prijme.
+    Vola Libs::Web pri sestaveni hlavicky Set-Cookie; odpovedi bez session cookie (css, obrazky,
+    staticke soubory) proto zadny soubor nezakladaji. Chyba zapisu se jen zaloguje.
+    Bez striktniho rezimu, pri save_opt_to = db (radek session zaklada Services::Session), s vypnutymi
+    opts a pro session nactenou ze souboru nedela nic. Vraci 1, kdyz soubor zapsala, jinak 0.
+
+=cut
+
+sub registerSid {
+    my $self = shift;
+
+    return 0 unless ($self->{'sid_new'} and !$self->{'opt_loaded'});
+    return 0 unless ($self->getValue("opt", undef, 1) and $self->strictSession());
+    return 0 unless ($CONF->getValue("pwe", "save_opt_to", "file") eq "file");
+
+    my $sid = $self->getSid();
+    return 0 unless (defined($sid) and length($sid));
+
+    my $written = 0;
+    unless (eval { local $SIG{__DIE__} = 'DEFAULT'; $written = $self->storeOpts($self->optsFile($sid), $self->exportUserData()); 1 }) {
+        my $err = $@;
+        chomp($err);
+        $LOG->error("Registering session FAILED: " . $self->maskSid("$err"));
+        return 0;
+    }
+    return 0 unless ($written);
+
+    # od teto chvile je session "nactena": flush() soubor prepise jen pri zmene stavu
+    $self->{'opt_loaded'} = 1;
+    $self->{'opt_image'}  = ($CONF->getValue("pwe", "opts_save_last", 0) ? undef : $self->freezeUserData());
+    return 1;
 }
 
 =head2 B<[Private] generateSid($https)>
@@ -386,6 +485,105 @@ sub genTokenUrl {
     $token =~ tr{+/}{-_};
     $token =~ s/=+\z//;
     return $token;
+}
+
+=head2 B<[Public] hashPassword($heslo)>
+
+    Vrati hash hesla pro ulozeni do databaze nebo konfigurace (sloupec varchar(255)): bcrypt
+    '$2b$<cena>$...' (60 znaku) s nahodnou soli, cena z conf pwe.password_cost (vychozi 12; vyssi
+    cena = pomalejsi vypocet i hadani, kazdy krok dvojnasobek). Hash pocita crypt() systemu
+    (Libs::Password); kde bcrypt neumi, pouzije sha512crypt. Otevrene heslo se neuklada nikde.
+
+    Vraci undef (a zapise chybu do logu), kdyz hash vytvorit nejde: prazdne heslo, heslo delsi
+    nez 72 bajtu nebo s nulovym bajtem (bcrypt by ho potichu zkratil - delku hlida validator
+    is_password), nebo system bez podporovaneho schematu.
+
+    my $hash = $USER->hashPassword($USER->getParam('password', 0, undef)) or return 500;
+    $U->password_hash($hash);
+
+=cut
+
+sub hashPassword {
+    my ($self, $password) = @_;
+    my $hash = Libs::Password::hash($password, 'cost' => $self->passwordCost());
+    $LOG->error("Hash hesla nevznikl (" . $Libs::Password::ERROR . ") - metoda hashPassword") unless (defined($hash));
+    return $hash;
+}
+
+=head2 B<[Public] verifyPassword($heslo,$hash, legacy => sub { ... })>
+
+    Overi heslo proti ulozenemu hashi, porovnani v konstantnim case. Vraci 1 / 0. Rozpozna hashe
+    $2b$, $2a$, $2y$ (bcrypt; $2y$ vytvari PHP password_hash - ucty prevzate z jineho systemu se
+    prihlasi bez zmeny hesla), $6$ a $5$.
+
+    Chybejici hash (neznamy ucet, ucet bez hesla) a neznamy format znamenaji 0, hash se ale
+    spocita naprazdno, aby odpoved trvala stejne dlouho jako u existujiciho uctu - volej ji
+    proto i tehdy, kdyz ucet nenajdes:
+
+    my $U  = $ENTITIES->createEntityObject('Account', {where => "email = ?", conds => [$email]});
+    my $ok = $USER->verifyPassword($password, ($U->uid ? $U->password_hash : undef));
+
+    Vlastni stary format webu overi funkce z volby legacy (dostane heslo a hash, vraci pravdu
+    pri shode); zavola se jen pro hash, ktery engine nezna. Po uspechu hash nahrad novym
+    (passwordNeedsRehash). Neznamy format bez volby legacy se zapise do logu jako chyba.
+
+=cut
+
+sub verifyPassword {
+    my ($self, $password, $hash, %opt) = @_;
+
+    unless (defined($hash) and !ref($hash) and length($hash)) {
+        Libs::Password::dummy($password, 'cost' => $self->passwordCost());
+        return 0;
+    }
+
+    my $result = Libs::Password::verify($password, $hash);
+    return $result if (defined($result));
+
+    if (ref($opt{'legacy'}) eq 'CODE') {
+        my $ok = eval { local $SIG{__DIE__} = 'DEFAULT'; $opt{'legacy'}->($password, $hash) };
+        if ($@) {
+            my $error = $@;
+            chomp($error);
+            $LOG->error("Overeni hesla (metoda verifyPassword) - funkce legacy skoncila chybou: $error");
+            return 0;
+        }
+        return ($ok ? 1 : 0);
+    }
+
+    $LOG->error("Neznamy format ulozeneho hashe hesla (delka " . length($hash) . ") - heslo nejde overit (metoda verifyPassword)");
+    Libs::Password::dummy($password, 'cost' => $self->passwordCost());
+    return 0;
+}
+
+=head2 B<[Public] passwordNeedsRehash($hash)>
+
+    Vraci 1, kdyz ulozeny hash neodpovida dnesnimu nastaveni (jine schema nez $2b$, jina cena
+    nez pwe.password_cost, stary format webu), jinak 0. Po uspesnem prihlaseni, kdy je otevrene
+    heslo naposledy k dispozici, takovy hash prepis:
+
+    if ($USER->verifyPassword($password, $U->password_hash)) {
+        $U->password_hash($USER->hashPassword($password)) if ($USER->passwordNeedsRehash($U->password_hash));
+        ...
+    }
+
+=cut
+
+sub passwordNeedsRehash {
+    my ($self, $hash) = @_;
+    return Libs::Password::needs_rehash($hash, 'cost' => $self->passwordCost());
+}
+
+=head2 B<[Private] passwordCost()>
+
+    Vraci cenu bcrypt z conf pwe.password_cost (4-31), pri chybejici nebo neplatne hodnote 12.
+
+=cut
+
+sub passwordCost {
+    my $self = shift;
+    my $cost = Libs::Password::valid_cost($CONF->getValue("pwe", "password_cost", undef));
+    return (defined($cost) ? $cost : $Libs::Password::DEFAULT_COST);
 }
 
 =head2 B<[Public] csrfToken()>
@@ -652,7 +850,12 @@ sub importUserData {
     $self->{'options'} = $data->{'options'} if (ref($data->{'options'}) eq "HASH");
 
     my $lang = $data->{'language'};
-    $self->{'language'} = $lang if (defined($lang) and !ref($lang) and defined($VALIDATE->is_language($lang)));
+    if (defined($lang) and !ref($lang) and defined($VALIDATE->is_language($lang))) {
+        my $default = @{$CONF->getValue("http", "languages", ["CZE"])}[0];
+        $self->{'language'}          = $lang;
+        $self->{'language_detected'} = 0;
+        $self->{'language_set'}      = 1 if ($data->{'language_set'} or !defined($default) or $lang ne $default);
+    }
 
     return unless ($CONF->getValue("pwe", "opts_save_last", 0));
 
@@ -718,6 +921,107 @@ sub getParam {
         return $def if (@{$self->{'parameters'}->{$key}} < 1);
         return @{$self->{'parameters'}->{$key}}[0];
     }
+}
+
+=head2 B<[Public] getJsonBody()>
+
+    Vraci telo requestu poslane jako JSON (Content-Type application/json nebo application/...+json,
+    metody POST, PUT a PATCH) prevedene na data Perlu: hash nebo pole; retezce a klice jsou bajty
+    UTF-8 jako ostatni hodnoty requestu, true/false 1/0, null undef. Vraci undef, kdyz request JSON
+    telo nema nebo ho nejde pouzit - duvod rekne getJsonError(). Telo se prevadi jednou za request.
+
+    Limity: velikost conf pwe.json_max (vychozi 65536 bajtu; vetsi telo odmitne uz cteni requestu
+    pri pwe.cgi_maxfilesize), vnoreni nejvys 32 urovni.
+
+    my $data = $USER->getJsonBody() or return 400;
+    foreach my $polozka (@{$data->{'polozky'} || []}) { ... }
+
+=cut
+
+sub getJsonBody {
+    my $self = shift;
+
+    return $self->{'json'}->{'data'} if (ref($self->{'json'}) eq 'HASH');
+
+    my $state = $self->{'json'} = {'data' => undef, 'error' => 'type'};
+
+    my $type = $self->getEnv("CONTENT_TYPE", "");
+    return undef unless (defined($type) and !ref($type) and $type =~ m{\A\s*application/(?:[A-Za-z0-9.!\#\$&^_-]+\+)?json\s*(?:;|\z)}i);
+
+    my $method = uc($self->getEnv("REQUEST_METHOD", "") || "");
+    my $CGI    = $self->getCGI();
+    my $raw;
+    if ($method =~ /\A(?:POST|PUT|PATCH)\z/ and ref($CGI) and UNIVERSAL::can($CGI, 'param')) {
+        $raw = eval { local $SIG{__DIE__} = 'DEFAULT'; scalar($CGI->param($method . 'DATA')) };
+    }
+    unless (defined($raw) and !ref($raw) and length($raw)) { $state->{'error'} = 'empty'; return undef; }
+
+    my $max = $CONF->getValue("pwe", "json_max", 65536);
+    $max = 65536 unless (defined($max) and !ref($max) and $max =~ /\A[0-9]+\z/ and $max > 0);
+    if (length($raw) > $max) { $state->{'error'} = 'too_large'; return undef; }
+
+    my $data = Libs::Json::decode($raw);
+    unless (defined($data)) { $state->{'error'} = ($Libs::Json::ERROR eq 'empty' ? 'empty' : 'invalid'); return undef; }
+
+    $state->{'error'} = '';
+    $state->{'data'}  = $data;
+    return $data;
+}
+
+=head2 B<[Public] getJsonError()>
+
+    Vraci duvod, proc getJsonBody() v tomto requestu vratila undef: 'type' (request nema
+    Content-Type JSON), 'empty' (zadne telo nebo metoda bez tela), 'too_large' (nad pwe.json_max),
+    'invalid' (neni platny JSON, na nejvyssi urovni neni objekt ani pole, prilis hluboke vnoreni).
+    Prazdny retezec = telo je v poradku.
+
+=cut
+
+sub getJsonError {
+    my $self = shift;
+    $self->getJsonBody() unless (ref($self->{'json'}) eq 'HASH');
+    return $self->{'json'}->{'error'};
+}
+
+=head2 B<[Public] setFieldErrors($chyby)>
+
+    Ulozi chyby validace tohoto requestu podle parametru: { parametr => [ klice chyb ] }. Vola
+    engine (Libs::Pages) po deklarativni validaci; stranka muze doplnit vlastni chybu volanim
+    addFieldError().
+
+=cut
+
+sub setFieldErrors {
+    my ($self, $errors) = @_;
+    $self->{'field_errors'} = ((ref($errors) eq 'HASH') ? $errors : {});
+}
+
+=head2 B<[Public] addFieldError($parametr,$klic)>
+
+    Prida k parametru klic chyby (text rb.msg.<klic>) - pro kontroly, ktere dela az kod akce
+    (spatne heslo u pole 'password'). Stejny klic se k parametru neprida dvakrat.
+
+=cut
+
+sub addFieldError {
+    my ($self, $param, $key) = @_;
+    return unless (defined($param) and !ref($param) and length($param) and defined($key) and !ref($key) and length($key));
+    my $list = ($self->{'field_errors'}->{$param} ||= []);
+    push(@{$list}, $key) unless (grep { $_ eq $key } @{$list});
+}
+
+=head2 B<[Public] getFieldErrors($parametr)>
+
+    Bez argumentu vraci chyby validace tohoto requestu { parametr => [ klice chyb ] } (prazdny
+    hash = zadne), s nazvem parametru pole jeho klicu chyb (prazdne pole = parametr je v poradku).
+
+=cut
+
+sub getFieldErrors {
+    my ($self, $param) = @_;
+    my $errors = ((ref($self->{'field_errors'}) eq 'HASH') ? $self->{'field_errors'} : {});
+    return $errors unless (defined($param));
+    return ($errors->{$param} || []);
 }
 
 =head2 B<[Public] getParams()>
@@ -856,10 +1160,12 @@ sub delOpts {
 sub exportUserData {
     my $self = shift;
 
+    # jazyk odhadnuty z hlavicky Accept-Language se neuklada (kazdy request se odhadne znovu)
     my $data = {
-        'language' => $self->{'language'},
+        'language' => ($self->{'language_detected'} ? @{$CONF->getValue("http", "languages", ["CZE"])}[0] : $self->{'language'}),
         'options'  => (ref($self->{'options'}) eq "HASH" ? $self->{'options'} : {}),
     };
+    $data->{'language_set'} = 1 if ($self->{'language_set'} and $CONF->getValue("http", "detect_language", 0));
 
     if ($CONF->getValue("pwe", "opts_save_last", 0)) {
         $data->{'lastpage'}       = $self->{'page'};
@@ -966,6 +1272,7 @@ sub writeFile {
 sub setUid {
     my ($self, $uid) = @_;
     $self->{'uid'} = $uid;
+    $LOG->setUser($uid);
 }
 
 =head2 B<[Public] setParameter($parameter,$value,$position)>
@@ -1042,14 +1349,46 @@ sub isStaleMessenger {
 
     Metoda nastavi uzivateli jazyk (napr. "CZE", "EN"). Prijme jen jazyk uvedeny v conf
     http.languages (Libs::Validate::is_language), jinou hodnotu tise ignoruje.
-    Volba se uklada do opts a plati i pro dalsi requesty.
+    Volba se uklada do opts a plati i pro dalsi requesty; ma prednost pred jazykem odhadnutym
+    z hlavicky Accept-Language (conf http.detect_language).
 
 =cut
 
 sub setLanguage {
     my ($self, $lang) = @_;
     return unless (defined($VALIDATE->is_language($lang)));
-    $self->{'language'} = $lang;
+    $self->{'language'}          = $lang;
+    $self->{'language_set'}      = 1;
+    $self->{'language_detected'} = 0;
+}
+
+=head2 B<[Public] setDetectedLanguage($language)>
+
+    Nastavi jazyk odhadnuty z requestu (hlavicka Accept-Language) - jen pro tento request a jen
+    kdyz uzivatel jazyk jeste nema zvoleny (setLanguage, ulozena volba v opts). Do opts se
+    neuklada. Vola engine pri conf http.detect_language = 1. Vraci 1, kdyz jazyk nastavila.
+
+=cut
+
+sub setDetectedLanguage {
+    my ($self, $lang) = @_;
+    return 0 if ($self->{'language_set'});
+    return 0 unless (defined($lang) and !ref($lang) and defined($VALIDATE->is_language($lang)));
+    $self->{'language'}          = $lang;
+    $self->{'language_detected'} = 1;
+    return 1;
+}
+
+=head2 B<[Public] isLanguageSet()>
+
+    Vraci 1, kdyz ma uzivatel jazyk zvoleny (setLanguage v tomto requestu nebo ulozena volba),
+    jinak 0 (plati vychozi jazyk webu nebo jazyk odhadnuty z requestu).
+
+=cut
+
+sub isLanguageSet {
+    my $self = shift;
+    return ($self->{'language_set'} ? 1 : 0);
 }
 
 =head2 B<[Public] setPage($page)>
@@ -1072,6 +1411,25 @@ sub setPage {
 sub setFunc {
     my ($self, $func) = @_;
     $self->{'func'} = $func;
+}
+
+=head2 B<[Private] logInputError($text)>
+
+    Zaloguje chybu vstupu navstevnika (nahrany soubor nepovoleneho typu, velikosti apod.). Neni to
+    chyba aplikace: uroven urcuje conf log.validation_level stejne jako u chyb validace -
+    'warning' (vychozi), 'error', 'info' nebo 'debug'; jina hodnota znamena 'warning'.
+
+=cut
+
+sub logInputError {
+    my ($self, $text) = @_;
+    my $level = $CONF->getValue("log", "validation_level", "warning");
+    $level = "warning" unless (defined($level) and !ref($level) and $level =~ /\A(?:error|warning|info|debug)\z/);
+
+    # goto: metoda logu vidi jako volajiciho misto, kde chyba vznikla, ne tuto pomocnou metodu
+    my $method = $LOG->can($level);
+    @_ = ($LOG, $text);
+    goto &{$method};
 }
 
 =head2 B<[Public] saveUploadFile($parameter_name,$home,$path,$rewrite_enable,$opts)>
@@ -1109,6 +1467,10 @@ sub setFunc {
       'error_file_write'         - soubor (nebo adresar) se nepodarilo zapsat
     @filelist obsahuje nazvy skutecne ulozenych souboru (tak, jak jsou na disku).
 
+    Chybu, kterou zpusobil navstevnik (typ, velikost, pocet, existujici nazev), zapise do logu
+    urovni z conf log.validation_level (vychozi warning), prazdny parametr urovni info;
+    urovni error jen chybu aplikace (zapis na disk, nazev z vlastni funkce rename).
+
     my ($error, @files) = $USER->saveUploadFile("photo", $home, "upload/images/", 0,
         {ext => ['jpg', 'png'], max_size => 5 * 1048576, rename => 'random'});
 
@@ -1130,13 +1492,13 @@ sub saveUploadFile {
         @handles = grep { defined($_) } $CGI->upload($parameter_name);
     }
     unless (@handles) {
-        $LOG->error("SaveUploadFile, parameter:$parameter_name is empty");
+        $LOG->info("SaveUploadFile, parameter:$parameter_name is empty");
         return ("error_parameter_is_empty", @filelist);
     }
 
     my $max_files = $opts->{'max_files'};
     if (defined($max_files) and $max_files =~ /\A[0-9]+\z/ and @handles > $max_files) {
-        $LOG->error("SaveUploadFile, parameter:$parameter_name has " . scalar(@handles) . " files, max_files:$max_files");
+        $self->logInputError("SaveUploadFile, parameter:$parameter_name has " . scalar(@handles) . " files, max_files:$max_files");
         return ("error_file_count", @filelist);
     }
 
@@ -1151,7 +1513,7 @@ sub saveUploadFile {
     foreach my $fh (@handles) {
         my $name = $self->cleanFileName("$fh");
         unless (defined($name) and $self->checkUploadType($name, $opts->{'ext'})) {
-            $LOG->error("SaveUploadFile, file name or type is not allowed (parameter:$parameter_name)");
+            $self->logInputError("SaveUploadFile, file name or type is not allowed (parameter:$parameter_name)");
             return ("error_file_type", @filelist);
         }
 
@@ -1171,13 +1533,13 @@ sub saveUploadFile {
         if (defined($max_size)) {
             my $size = -s $io_handle;
             if (defined($size) and $size > $max_size) {
-                $LOG->error("SaveUploadFile, file $path$name is too big: $size > max_size:$max_size");
+                $self->logInputError("SaveUploadFile, file $path$name is too big: $size > max_size:$max_size");
                 return ("error_file_size", @filelist);
             }
         }
 
         if (!$rewrite_enable and ($used{$name} or -e $dir . $name)) {
-            $LOG->error("SaveUploadFile, file exists: $path$name, rewrite_enable:" . ($rewrite_enable ? 1 : 0));
+            $self->logInputError("SaveUploadFile, file exists: $path$name, rewrite_enable:" . ($rewrite_enable ? 1 : 0));
             return ("error_file_is_exist", @filelist);
         }
         $used{$name} = 1;
@@ -1227,7 +1589,8 @@ sub saveUploadFile {
         }
         $ok = 0 unless (close($out));
         unless ($ok) {
-            $LOG->error("SaveUploadFile, " . ($toobig ? "file $path$name is bigger than max_size:$max_size" : "write of $path$name failed: $!"));
+            if   ($toobig) { $self->logInputError("SaveUploadFile, file $path$name is bigger than max_size:$max_size"); }
+            else           { $LOG->error("SaveUploadFile, write of $path$name failed: $!"); }
             unlink($target);
             return (($toobig ? "error_file_size" : "error_file_write"), @filelist);
         }
@@ -1457,6 +1820,8 @@ sub flush {
     $self->{'func'}           = undef;
     $self->{'uid'}            = undef;
     $self->{'language'}       = @{$CONF->getValue("http", "languages", ["CZE"])}[0];
+    $self->{'language_set'}      = 0;
+    $self->{'language_detected'} = 0;
     $self->{'opt'}            = $CONF->getValue("pwe", "enable_opt", 1);
     $self->{'CGI'}            = {};
     $self->{'env'}            = {};
@@ -1472,6 +1837,8 @@ sub flush {
     $self->{'opt_image'}      = undef;
     $self->{'old_sids'}       = [];
     $self->{'csrf'}           = undef;
+    $self->{'json'}           = undef;
+    $self->{'field_errors'}   = {};
     $self->{'messenger_old'}  = 0;
     $self->{'messenger_new'}  = 0;
 }
@@ -1481,7 +1848,8 @@ sub flush {
     Ulozi stav session do souboru opts (vola flush pri save_opt_to = file):
 
       - nova session (bez nacteneho souboru) se zapise, jen kdyz ma stav: neco v options, jiny nez
-        vychozi jazyk, nebo je zapnute pwe.opts_save_last;
+        vychozi jazyk, nebo je zapnute pwe.opts_save_last (ve striktnim rezimu pwe.session_strict ji
+        zalozil uz registerSid pri odeslani cookie a tady se prepise jen pri zmene);
       - nactena session se prepise jen pri zmene stavu proti otisku z loadOpts (pozna i zmenu dat
         vracenych getOpts bez volani setOpts);
       - nactena session, jejiz soubor mezitim zmizel (zrusil ji soubezny request), se neobnovuje.
@@ -1521,24 +1889,38 @@ sub saveOpts {
             my $default = @{$CONF->getValue("http", "languages", ["CZE"])}[0];
             $write = 1 if (exists($exp->{'lastpage'}) or %{$exp->{'options'}});
             $write = 1 if (defined($exp->{'language'}) and defined($default) and $exp->{'language'} ne $default);
+            $write = 1 if ($exp->{'language_set'});
         }
 
-        if ($write) {
-            my $new = (-e $file ? 0 : 1);
-            my $dir = $file;
-            $dir =~ s{[^/]+\z}{};
-            unless (-d $dir) {
-                my $umask = umask(077);
-                my $ok    = eval { local $SIG{__DIE__} = 'DEFAULT'; make_path($dir); 1 };
-                my $err   = $@;
-                umask($umask);
-                die $err unless ($ok);
-            }
-            $written = $self->writeFile($exp, $file);
-            $self->cleanupOpts($dir) if ($written and $new);
-        }
+        $written = $self->storeOpts($file, $exp) if ($write);
     }
 
+    return $written;
+}
+
+=head2 B<[Private] storeOpts($file,$data)>
+
+    Zapise data session do souboru opts $file: chybejici adresar zalozi rekurzivne s pravy 0700
+    (chyba = die), soubor zapise pres writeFile a po zalozeni noveho souboru prilezitostne uklidi
+    expirovane soubory (cleanupOpts). Vraci 1, kdyz zapsala, jinak 0. Pouziva saveOpts a registerSid.
+
+=cut
+
+sub storeOpts {
+    my ($self, $file, $data) = @_;
+
+    my $new = (-e $file ? 0 : 1);
+    my $dir = $file;
+    $dir =~ s{[^/]+\z}{};
+    unless (-d $dir) {
+        my $umask = umask(077);
+        my $ok    = eval { local $SIG{__DIE__} = 'DEFAULT'; make_path($dir); 1 };
+        my $err   = $@;
+        umask($umask);
+        die $err unless ($ok);
+    }
+    my $written = $self->writeFile($data, $file);
+    $self->cleanupOpts($dir) if ($written and $new);
     return $written;
 }
 

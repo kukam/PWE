@@ -46,6 +46,9 @@ sub new {
 =head2 B<[Public] newSession()>
 
     Nacte (nebo zalozi) session podle sid z cookie; expirovanou session smaze a zalozi novou.
+    Ve striktnim rezimu (conf pwe.session_strict = 1) se session pro sid z cookie, ktere v tabulce
+    radek nema (server ho nevydal, nebo uz expirovalo), zalozi pod novym sid ($USER->regenerateSid)
+    - bez dotazu navic, radek se hleda tak jako tak.
     Pro sid vygenerovane az v tomto requestu ($USER->isNewSid) radek nehleda (existovat nemuze)
     a rovnou zaklada novy. Pri zalozeni nove session prilezitostne uklidi expirovane radky cele
     tabulky (cleanupExpired) a nastavi ji vychozi jazyk webu (http.languages[0]), ne vychozi hodnotu
@@ -55,6 +58,8 @@ sub new {
     Aktualizuje IP a User-Agent (ocistene a zkracene na delku sloupce - cleanUserAgent, cleanIP),
     nastavi jazyk uzivatele z DB ($USER->setLanguage) a vrati hash dat session.
     Vola Services::UserAccount::newRequest.
+    Pri behu bez ukladane session ($USER->isSessionless, uloha z prikazove radky) do databaze
+    nesaha: vrati data session, ktera plati jen do konce requestu.
 
 =cut
 
@@ -68,6 +73,12 @@ sub newSession {
     my $expire = (time() + $life);
     my $tries  = 0;
 
+    if ($USER->isSessionless()) {
+        $self->{'session'}   = {'sid' => $sid, 'ipaddres' => $ip, 'useragent' => $who, 'expire' => $expire};
+        $self->{'ephemeral'} = 1;
+        return $self->{'session'};
+    }
+
     while (1) {
 
         # sid vygenerovane v tomto requestu radek mit nemuze - SELECT podle sid by byl zbytecny
@@ -76,6 +87,10 @@ sub newSession {
         my $SESSION = $ENTITIES->createEntityObject('Session', ($norow ? {} : {'where' => "sid = ?", 'conds' => [$sid]}));
 
         if (!$SESSION->expire()) {
+            # pwe.session_strict: sid z cookie bez radku session server nevydal (nebo uz expirovalo
+            # a radek je pryc) - session se zalozi pod novym sid
+            $sid = $USER->regenerateSid() if (!$norow and !$USER->isNewSid() and $USER->strictSession());
+
             # NEW SESSION (nejdrive prilezitostny uklid expirovanych radku, drive je nikdo nemazal)
             $self->cleanupExpired($SESSION);
             $SESSION->sid($sid);
@@ -234,7 +249,8 @@ sub existKeyValue {
     nactenou v newSession (zadny dalsi SELECT) a do entity posle jen hodnoty, ktere se lisi od
     stavu nacteneho z DB (i kdyz je nekdo zmenil primo v hashi vracenem z newSession); UPDATE
     a commit se provede jen tehdy, kdyz se nejaka hodnota zmenila. Bez newSession a bez dat nedela
-    nic. Data session v objektu vymaze.
+    nic. Data session v objektu vymaze. Session, ktera se neuklada ($USER->isSessionless),
+    jen zahodi.
 
 =cut
 
@@ -244,6 +260,21 @@ sub flush {
     my $SESSION = delete $self->{'dao'};
     my $loaded  = delete $self->{'loaded'};
     delete $self->{'row_sid'};
+
+    if (delete $self->{'ephemeral'}) {
+        delete $self->{'session'};
+        return;
+    }
+
+    # Zprava, ktera ceka jen v pameti requestu ($WEB->addMessage) a nezobrazila se (presmerovani),
+    # se pripoji ke zprave session, aby ji ukazal dalsi request.
+    if ($USER->existMessenger()) {
+        my $pending = $USER->getMessenger();
+        if (defined($pending) and !ref($pending) and length($pending)) {
+            my $stored = $self->getValue('messenger');
+            $self->{'session'}->{'messenger'} = ((defined($stored) and !ref($stored)) ? $stored : '') . $pending;
+        }
+    }
 
     # bez newSession a bez dat neni co ukladat
     unless ($SESSION or (ref($self->{'session'}) eq 'HASH' and %{$self->{'session'}})) {
@@ -300,6 +331,7 @@ sub flush {
     obvykle. Novou cookie posle automaticky printHttpHeader() (cookie_id bere z $USER->getSid
     pri kazdem volani). Bez predchoziho newSession() v tomto requestu ho zavola sama. S novym sid
     plati i novy CSRF token ($USER->csrfToken). Vraci nove sid.
+    U session, ktera se neuklada ($USER->isSessionless), jen vymeni sid v datech requestu.
 
         sub login {
             ...
@@ -311,6 +343,13 @@ sub flush {
 
 sub regenerate {
     my $self = shift;
+
+    if ($USER->isSessionless()) {
+        $self->newSession() unless ($self->{'ephemeral'});
+        my $sid = $USER->regenerateSid();
+        $self->{'session'}->{'sid'} = $sid;
+        return $sid;
+    }
 
     # bez newSession v tomto requestu si session nejdrive nacteme (nebo zalozime)
     $self->newSession() unless ($self->{'dao'});

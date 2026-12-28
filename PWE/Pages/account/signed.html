@@ -1,0 +1,10 @@
+[% PROCESS templates/resource_bundle.tmpl %]
+<h1 class="h3 mb-4">[% rb.account.title_signed | html %]</h1>
+<p>[% rb.account.signed_as | html %] <strong>[% account.email | html %]</strong>[% IF account.name.length %] ([% account.name | html %])[% END %].</p>
+<p><a href="[% pwe.url(page='account', func='default', form='password') | html %]">[% rb.account.link_password | html %]</a></p>
+<form action="[% script_name | html %]" method="POST">
+  [% INCLUDE templates/csrf.html %]
+  <input type="hidden" name="page" value="account" />
+  <input type="hidden" name="func" value="logout" />
+  <button type="submit" class="btn btn-outline-secondary">[% rb.account.logout_submit | html %]</button>
+</form>

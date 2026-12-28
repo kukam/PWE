@@ -18,14 +18,10 @@
 # Vsechny maji z base ENTRYPOINT /usr/local/bin/entrypoint.sh, ENV PWE_CONF_pwe_core=/PWE/PWE a
 # CMD perl /PWE/PWE/pwe.fcgi; PWE_CONF_pwe_home a PWE_PROFILE nastavuje az image webu (nebo compose).
 #
-# Image vzorovych webu (pwe-example-static, pwe-example-mariadb, pwe-example-mysql, pwe-example-postgres)
-# se tady NESTAVI: jsou to image webu jako kazdy jiny a stavi je primo Dockerfile vzoroveho webu
-# (webapps/example.web/Dockerfile, webapps/example-db.web/Dockerfile) - viz cile example-* v docker-bake.hcl.
-#
 # Tagy: kazdy image ma prave dva - <verze> (obsah PWE/VERSION) a latest (viz docker-bake.hcl).
 #
 # Build (kontext = koren repozitare); bezne pres docker-bake.hcl, ktery zna jmena a tagy vsech image:
-#   PWE/tools/build-images.sh                    # vsech 9 image (5 zavislostnich + 4 vzorove weby), nacte je do lokalniho Dockeru
+#   PWE/tools/build-images.sh                    # vsech 5 image, nacte je do lokalniho Dockeru
 #   PWE/tools/build-images.sh base debugger      # jen vybrane cile
 #   REGISTRIES=ghcr.io/kukam VERSION="$(cat PWE/VERSION)" docker buildx bake -f docker-bake.hcl --load   # totez bez skriptu
 #   docker build --target base -t pwe-base -f PWE/docker/Dockerfile .     # jeden stage rucne
@@ -128,7 +124,7 @@ COPY --chmod=0755 PWE/docker/entrypoint.sh /usr/local/bin/entrypoint.sh
 # se jinak zdedily a o image PWE by tvrdily nepravdu: title se prepisuje v kazdem stage, version a
 # created se tu vyprazdni a puvod zakladu se zapise do base.name. Verzi enginu, commit a cas sestaveni
 # zavislostni image nenesou (engine neobsahuji; jejich digest se tak meni jen se zavislostmi) - tyto
-# popisky maji az image vzorovych webu (docker-bake.hcl) a image webu si je nastavuje sam.
+# popisky si nastavuje az image webu.
 ARG UBUNTU_IMAGE
 ARG PWE_SOURCE=https://github.com/kukam/PWE
 LABEL org.opencontainers.image.title="pwe-base" \

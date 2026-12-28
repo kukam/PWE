@@ -1,11 +1,27 @@
-
 [%# Atributy odkazu: bezny odkaz, nebo AJAX (ajaxjson = replaceHTML, ajaxhtml = replaceHTMLSimple z pwe.js).
-    Adresa (href) se predava neescapovana - sablona ji escapuje sama a do JavaScriptu ji nevklada (pwe.js si ji
-    precte z atributu data-pwe-href). src a dst jsou vyrazy JavaScriptu (napr. "$('#cil')"), nikdy data od uzivatele. %]
-[% IF ajaxjson %]
+    Adresa (href) se predava neescapovana - sablona ji escapuje sama. src (prvek s indikatorem prubehu) a dst
+    (cil odpovedi) jsou selektory CSS ("#cil"); "none" = zadny prvek, bez hodnoty odkaz sam. Takovy odkaz nese
+    atribut data-pwe-ajax a obslouzi ho pwe.js bez skriptu ve strance.
+    Vyraz JavaScriptu v src nebo dst (jQuery objekt) a odkaz bez src a dst na webu, jehoz politika CSP skript
+    ve strance dovoluje (csp_strict = 0), dava atribut onclick; s prisnou politikou se vyraz jQuery s jednim
+    selektorem prevede na selektor a jiny vyraz prohlizec nespusti. src a dst nikdy nejsou data od uzivatele. -%]
+[%- IF ajaxjson or ajaxhtml -%]
+[%- hf_re = '^\s*(?:\$|jQuery)\s*\(\s*(?|"([^"]+)"|\x27([^\x27]+)\x27)\s*\)\s*$' -%]
+[%- hf_js = '^\s*(?:\$|jQuery\b|this\b)' -%]
+[%- hf_expr = 0; hf_plain = 0; hf_src = ''; hf_dst = '' -%]
+[%- hf_m = src.match(hf_re) -%]
+[%- IF src == 'null' %][% hf_src = 'none' %][% ELSIF hf_m %][% hf_src = hf_m.0 %][% ELSIF src.match(hf_js) %][% hf_expr = 1 %][% ELSIF src.length %][% hf_src = src; hf_plain = 1 %][% END -%]
+[%- hf_m = dst.match(hf_re) -%]
+[%- IF dst == 'null' %][% hf_dst = 'none' %][% ELSIF hf_m %][% hf_dst = hf_m.0 %][% ELSIF dst.match(hf_js) %][% hf_expr = 1 %][% ELSIF dst.length %][% hf_dst = dst; hf_plain = 1 %][% END -%]
+[%- IF hf_expr or (!csp_strict and !hf_plain) -%]
+[%- IF ajaxjson -%]
 data-pwe-href="[% href | html %]" onclick="replaceHTML(this.getAttribute(&#39;data-pwe-href&#39;),[% IF src %][% src | html %][% ELSE %]$(this)[% END %]); return false;" href=""
-[% ELSIF ajaxhtml %]
+[%- ELSE -%]
 data-pwe-href="[% href | html %]" onclick="replaceHTMLSimple(this.getAttribute(&#39;data-pwe-href&#39;),[% IF src %][% src | html %][% ELSE %]$(this)[% END %],[% IF dst %][% dst | html %][% ELSE %]$(this)[% END %]); return false;" href=""
-[% ELSE %]
+[%- END -%]
+[%- ELSE -%]
+data-pwe-href="[% href | html %]" data-pwe-ajax="[% ajaxjson ? 'json' : 'html' %]"[% IF hf_src.length %] data-pwe-src="[% hf_src | html %]"[% END %][% IF hf_dst.length %] data-pwe-dst="[% hf_dst | html %]"[% END %] href=""
+[%- END -%]
+[%- ELSE -%]
 href="[% href | html %]"
-[% END %]
+[%- END -%]

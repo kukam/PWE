@@ -1,6 +1,6 @@
 #!/usr/bin/env perl
 # Regresni testy render vrstvy (Libs::Web), sablon enginu, stranek enginu a pwe.js - nalezy auditu web-*,
-# templates-*, pages-* (TODO.md cast 2): vlozeni HTTP hlavicek, XSS chybove stranky, atributy session cookie,
+# templates-*, pages-*: vlozeni HTTP hlavicek, XSS chybove stranky, atributy session cookie,
 # bezpecnostni hlavicky, servirovani nahranych souboru, upload v ukazce formExamples, filtry sablon,
 # CSRF token, presmerovani, sestaveni URL, metadata stranky.
 #
@@ -1003,6 +1003,7 @@ fin();
     like($out, qr/^Content-Type: text\/css; charset=UTF-8$/m, 'css: hlavicka');
     unlike($out, qr/^Set-Cookie:/m, 'regrese: stranka css neposila session cookie (odpoved je cacheovatelna)');
     like($out, qr/color: #123456/, 'css: obsah statickeho souboru');
+    ok(!defined($rc), 'regrese: akce default stranky css konci prikazem return (nevraci hodnotu prikazu print)');
     {
         local $C->{'css'}->{'static_css'} = '/static/css/neni.css';
         ($out, $rc) = call('css', 'default');
@@ -1040,6 +1041,62 @@ fin();
         local $C->{'css'}->{'scss_src'} = '/static/scss/site.scss; echo PWNED > ' . "${TMP}ramdisk/pwned";
         ($out, $rc) = call('css', 'default');
         ok(!-e "${TMP}ramdisk/pwned", 'regrese: cesta ke zdroji SCSS nejde pres shell');
+    }
+
+    # locale prekladace: zdroje webu jsou v UTF-8, ale request FastCGI zadne locale nenese a Ruby Sass
+    # bez nej cte zdroj jako US-ASCII (diakritika = "Invalid US-ASCII character" a stranka css vraci 500)
+    my $seen = "${TMP}ramdisk/sass.locale";
+    write_file("${TMP}envsass.sh", "#!/bin/sh\nprintf '%s|%s|%s' \"\$LC_ALL\" \"\$LC_CTYPE\" \"\$LANG\" > '$seen'\nfor a in \"\$@\"; do last=\"\$a\"; done\ncat \"\$last\"\n");
+    chmod(0755, "${TMP}envsass.sh");
+    my $compile = sub {
+        my (%env) = @_;
+        local $C->{'css'}->{'scss_bin'} = "${TMP}envsass.sh";
+        local %ENV = %ENV;
+        delete @ENV{qw(LC_ALL LC_CTYPE LANG)};
+        $ENV{$_} = $env{$_} foreach (keys %env);
+        unlink($seen);
+        $future += 5;
+        utime($future, $future, "${TMP}static/scss/site.scss");
+        my @r = call('css', 'default');
+        return ((-f $seen ? read_file($seen) : 'prekladac se nespustil'), @r);
+    };
+    is(($compile->())[0], 'C.UTF-8||', 'regrese: prekladac SCSS bez locale dostane LC_ALL=C.UTF-8');
+    is(($compile->(LANG => 'C'))[0], 'C.UTF-8||C', 'regrese: locale C (ASCII) se pro prekladac zmeni na C.UTF-8');
+    is(($compile->(LC_ALL => 'POSIX', LANG => 'cs_CZ.UTF-8'))[0], 'C.UTF-8||cs_CZ.UTF-8', '... i kdyz ho urcuje LC_ALL=POSIX');
+    is(($compile->(LC_ALL => '', LANG => 'C'))[0], 'C.UTF-8||C', '... a prazdne LC_ALL se nepocita');
+    is(($compile->(LANG => 'cs_CZ.UTF-8'))[0], '||cs_CZ.UTF-8', 'nastavene locale UTF-8 zustava');
+    is(($compile->(LC_CTYPE => 'cs_CZ.ISO-8859-2', LANG => 'C'))[0], '|cs_CZ.ISO-8859-2|C', 'locale s jinou znakovou sadou se nemeni');
+    is(($compile->(LC_ALL => 'en_US.UTF-8', LANG => 'C'))[0], 'en_US.UTF-8||C', 'LC_ALL ma prednost pred LANG');
+    {
+        my %before = map { $_ => $ENV{$_} } qw(LC_ALL LC_CTYPE LANG);
+        local $C->{'css'}->{'scss_bin'} = "${TMP}envsass.sh";
+        $future += 5;
+        utime($future, $future, "${TMP}static/scss/site.scss");
+        call('css', 'default');
+        is_deeply({map { $_ => $ENV{$_} } qw(LC_ALL LC_CTYPE LANG)}, \%before, 'locale procesu enginu se prekladem nemeni');
+    }
+
+    # skutecny prekladac (v image je /usr/bin/sass = Ruby Sass): zdroj s diakritikou v komentari i v hodnote
+  SKIP: {
+        my $default = (read_file("$ROOT/Pages/css/css.pm") =~ /getValue\("css", "scss_bin", "([^"]+)"\)/)[0];
+        my ($bin) = split(/\s+/, (defined($default) ? $default : ''));
+        skip('skutecny prekladac SCSS (vychozi css.scss_bin) v tomto prostredi neni', 5) unless (defined($bin) and -x $bin);
+        make_path("${TMP}static/scss-real");
+        write_file("${TMP}static/scss-real/_cast.scss", "// \xc4\x8d\xc3\xa1st importovan\xc3\xa1 z hlavn\xc3\xadho souboru\n\@mixin okraj(\$r) { border-radius: \$r; }\n");
+        write_file("${TMP}static/scss-real/web.scss",
+            "// P\xc5\x99\xc3\xadli\xc5\xa1 \xc5\xbelu\xc5\xa5ou\xc4\x8dk\xc3\xbd k\xc5\xaf\xc5\x88 (koment\xc3\xa1\xc5\x99 s diakritikou)\n\@import \"cast\";\n\$barva: #336699;\n"
+              . ".karta { color: \$barva; \@include okraj(3px); &::before { content: \"\xc5\xbdlu\xc5\xa5ou\xc4\x8dk\xc3\xbd k\xc5\xaf\xc5\x88\"; } }\n");
+        local $C->{'css'}->{'scss_bin'} = $default;
+        local $C->{'css'}->{'scss_src'} = '/static/scss-real/web.scss';
+        local $C->{'css'}->{'scss_out'} = '/static/css/real.css';
+        local %ENV = %ENV;
+        delete @ENV{qw(LC_ALL LC_CTYPE LANG)};
+        ($out, $rc) = call('css', 'default');
+        ok(!(defined($rc) and $rc =~ /\A[45]\d\d\z/), 'regrese: SCSS s diakritikou se skutecnym prekladacem neskonci chybou') or diag("rc=$rc");
+        like($out, qr/^Content-Type: text\/css; charset=UTF-8$/m, '... odpoved je CSS');
+        like($out, qr/\.karta\{color:#369;border-radius:3px\}/, '... prelozene (promenna, import, mixin)');
+        like($out, qr/content:"\xc5\xbdlu\xc5\xa5ou\xc4\x8dk\xc3\xbd k\xc5\xaf\xc5\x88"/, '... a text s diakritikou je ve vystupu v UTF-8');
+        ok(-s "${TMP}static/css/real.css", '... vysledek je ulozen');
     }
 }
 

@@ -209,6 +209,18 @@ my $EXPECTED = join('|', 'Titulek A', 'z b', 'bez SET', 'prvni,druha,treti', 'je
     is($out, $off, 'hash rb od volajiciho: stejny vystup s cache i bez ni');
 
     is($W->genTmpl('templates/t34_reload.tmpl', rb_list => [@AB]), 'ZMENENO|ZMENENO|Titulek A', 'rb_reload=1 vrati texty bundlu i z cache; bez nej se v renderu znovu nenacita');
+
+    # pole textu (tvary mnozneho cisla): z cache stejne jako sablonou, render dostava kopii pole
+    put("${WEB}rb/list.tmpl", qq{[% SET rb.forms = ["%d kus", '%d kusy', "%d kusu"] %]\n[% SET rb.cart.items = ["a", "b"] %]\n\n});
+    my $before = $EVAL;
+    my $list   = '[% PROCESS templates/resource_bundle.tmpl %][% rb.forms.join("/") %]|[% rb.cart.items.join("/") %]|[% rb.title %]';
+    my $cached = $W->genTmpl($list, rb_list => [@AB, 'rb/list.tmpl']);
+    is($cached, '%d kus/%d kusy/%d kusu|a/b|Titulek A', 'pole textu z cache');
+    is($EVAL, $before + 1, 'seznam s polem textu se vyhodnotil do cache');
+    is(do { local $CONF->{'pwe'}->{'rb_cache'} = 0; $W->genTmpl($list, rb_list => [@AB, 'rb/list.tmpl']); }, $cached, 'pole textu: stejny vystup s cache i bez ni');
+    is($W->genTmpl('[% PROCESS templates/resource_bundle.tmpl %][% CALL rb.forms.push("NAVIC") %][% rb.forms.size %]', rb_list => [@AB, 'rb/list.tmpl']), '4', 'sablona smi pole ve svem renderu menit');
+    is($W->genTmpl($list, rb_list => [@AB, 'rb/list.tmpl']), $cached, 'zmena pole v jednom renderu se nesmi dostat do cache');
+    is($EVAL, $before + 1, 'dalsi rendery berou pole z cache');
 }
 
 # ---------------------------------------------------------------------------------------------
@@ -282,6 +294,13 @@ my $EXPECTED = join('|', 'Titulek A', 'z b', 'bez SET', 'prvni,druha,treti', 'je
     $check->(qq{[% SET rb.a = 'neni \$promenna' %]\n},                      1, 'dolar v apostrofech');
     $check->(qq{[% SET rb.a = "radek\ndruhy" %]\n},                         1, 'text pres vice radku');
     $check->(qq{\n\n},                                                      1, 'prazdny soubor');
+    $check->(qq{[% SET rb.a = ["%d kus", '%d kusy', "%d kusu"] %]\n},       1, 'pole textu (tvary mnozneho cisla)');
+    $check->(qq{[% rb.a.b = [\n    "x",\n    "y",\n] %]\n[% rb.c = [] %]\n}, 1, 'pole pres vice radku s carkou na konci, prazdne pole');
+    $check->(qq{[% SET rb.a = ["x", name] %]\n},                            0, 'pole s promennou');
+    $check->(qq{[% SET rb.a = ["x", "\$name"] %]\n},                        0, 'pole s interpolovanym textem');
+    $check->(qq{[% SET rb.a = ["x", ["y"]] %]\n},                           0, 'vnorene pole');
+    $check->(qq{[% SET rb.a = [1 .. 3] %]\n},                               0, 'pole z rozsahu');
+    $check->(qq{[% SET rb.a = ["x" %]\n},                                   0, 'neukoncene pole');
 
     $check->(qq{[% SET rb.a = "Chyba \$status" %]\n},                       0, 'promenna v uvozovkach');
     $check->(qq{[% SET rb.a = "Chyba \${status}." %]\n},                    0, 'promenna ve slozenych zavorkach');
@@ -307,12 +326,11 @@ my $EXPECTED = join('|', 'Titulek A', 'z b', 'bez SET', 'prvni,druha,treti', 'je
 }
 
 # ---------------------------------------------------------------------------------------------
-# 6. Soubory enginu a sablony stranek dokumentace: staticke vsechny krome chybove stranky;
-#    vysledek z cache je shodny s vyhodnocenim sablonou
+# 6. Soubory enginu: staticke vsechny krome chybove stranky; vysledek z cache je shodny s vyhodnocenim sablonou
 # ---------------------------------------------------------------------------------------------
 {
     my @files = ();
-    File::Find::find({no_chdir => 1, wanted => sub { push(@files, $File::Find::name) if (-f $_ and m{/rb(?:_[A-Za-z]+)?\.tmpl\z} and $_ !~ m{/t/}); }}, map { "$ROOT/$_" } qw(Pages Sites Services Entities tools/templates/examples));
+    File::Find::find({no_chdir => 1, wanted => sub { push(@files, $File::Find::name) if (-f $_ and m{/rb(?:_[A-Za-z]+)?\.tmpl\z} and $_ !~ m{/t/}); }}, map { "$ROOT/$_" } qw(Pages Sites Services Entities));
     ok(scalar(@files) > 20, 'nalezeny soubory rb*.tmpl enginu (' . scalar(@files) . ')');
 
     my (@dynamic, @checked);
@@ -335,7 +353,7 @@ my $EXPECTED = join('|', 'Titulek A', 'z b', 'bez SET', 'prvni,druha,treti', 'je
         diag("$rel: vysledek z cache se lisi od vyhodnoceni sablonou\n cache:   $on\n sablona: $off");
     }
     is($bad, 0, 'vsechny staticke bundly enginu (' . scalar(@checked) . '): hash rb z cache = hash rb vyhodnoceny sablonou');
-    ok($nonempty > 20, "porovnani se tyka bundlu s texty ($nonempty)");
+    ok($nonempty >= 10, "porovnani se tyka bundlu s texty ($nonempty)");
 }
 
 # ---------------------------------------------------------------------------------------------

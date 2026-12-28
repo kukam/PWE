@@ -30,6 +30,9 @@ Libs::Config - konfigurace enginu (conf/web.conf + conf/database.conf) s prepise
 
 use strict;
 
+# Zpravy o promennych prostredi PWE_CONF_*, ktere se pri startu nepouzily (envNotes).
+my @ENV_NOTES;
+
 # Vychozi moduly enginu, ktere web dostane, kdyz v conf nenastavi pwe.core_<typ>.
 my %DEFAULT_CORE = (
     'pages'    => ['css', 'errorPage', 'systemPage'],
@@ -51,6 +54,13 @@ my %DEFAULT_CORE = (
     klic, ktery v konfiguraci uz existuje (ochrana proti preklepum). Nazev sekce i klice smi
     obsahovat podtrzitko (napr. PWE_CONF_smtp_primary_authpw = sekce smtp_primary, klic authpw):
     zkousi se kazde rozdeleni jmena na "sekce_klic" a pouzije se prvni, kde sekce i klic existuji.
+
+    Klic, jehoz hodnota je v konfiguraci pole, dostane z promenne seznam oddeleny carkami
+    (PWE_CONF_http_languages="CZE, EN"; prazdna hodnota = prazdne pole). Klic s hashem promenna
+    neprepise. Promenna s priponou _FILE (PWE_CONF_dbi_db1_password_FILE=/run/secrets/db) da klici
+    obsah souboru bez koncoveho radku - pro tajemstvi predana souborem; soubor, ktery nejde
+    precist, ukonci start chybou a stejnojmenna promenna bez pripony ma prednost. Co se
+    z prostredi nepouzilo a proc, vraci envNotes().
 
     Prepinac pwe.development se po nacteni (vcetne prepisu z prostredi) prevede na 1/0 prisne:
     vyvojovy rezim zapina jen 1, true, yes nebo on (bez ohledu na velikost pismen). Cokoli jineho
@@ -81,22 +91,29 @@ sub new {
     # Moznost prepsat konfiguraci pomoci globalnich promenych (Environment variables)
     # EXAMPLE: PWE_CONF_dbi_dbX_keyname
     # EXAMPLE: PWE_CONF_keyname1_keyname1 (pwe, home)
-    while (my ($key, $value) = each %ENV) {
-        if ($key =~ /^PWE_CONF_dbi_(db\d+)_([a-zA-Z0-9_]+)$/) {
-            if ($self->getValue('dbi', "$1", undef)) {
-                $self->{'dbi'}->{$1}->{$2} = $value if (exists($self->{'dbi'}->{$1}->{$2}));
-            }
-        } elsif ($key =~ /^PWE_CONF_([a-zA-Z0-9_]+)$/) {
-            # sekce i klic mohou obsahovat podtrzitko (smtp_primary.authpw): zkusi se kazde rozdeleni
-            # "sekce_klic" zleva a pouzije se prvni, kde sekce i klic v konfiguraci existuji
-            my @parts = split(/_/, $1);
-            foreach my $i (1 .. $#parts) {
-                my ($section, $subkey) = (join('_', @parts[0 .. $i - 1]), join('_', @parts[$i .. $#parts]));
-                next unless ($self->isExistValue($section, $subkey));
-                $self->{$section}->{$subkey} = $value;
-                last;
-            }
+    # Promenne bez pripony _FILE se zpracuji az po promennych s ni: pri obou plati hodnota bez pripony.
+    @ENV_NOTES = ();
+    foreach my $key (sort { ($b =~ /_FILE\z/ ? 1 : 0) <=> ($a =~ /_FILE\z/ ? 1 : 0) or $a cmp $b } keys %ENV) {
+        next unless ($key =~ /^PWE_CONF_([a-zA-Z0-9_]+)$/);
+        my $name = $1;
+
+        my $slot = $self->_envSlot($name);
+        my $file = 0;
+        if (!$slot and $name =~ /\A(.+)_FILE\z/) {
+            $slot = $self->_envSlot($1);
+            $file = 1;
         }
+        next unless ($slot);
+
+        my ($hash, $subkey) = @{$slot};
+        if (ref($hash->{$subkey}) eq 'HASH') {
+            push(@ENV_NOTES, "$key: klic s hashem se z prostredi neprepisuje");
+            next;
+        }
+
+        my $value = ($file ? _readSecret($key, $ENV{$key}) : $ENV{$key});
+        $value = [grep { length($_) } map { my $v = $_; $v =~ s/\A\s+|\s+\z//g; $v } split(/,/, $value)] if (ref($hash->{$subkey}) eq 'ARRAY');
+        $hash->{$subkey} = $value;
     }
 
     # Rapair path
@@ -111,6 +128,146 @@ sub new {
     }
 
     return $self;
+}
+
+=head2 B<[Private] _envSlot($jmeno)>
+
+    Najde klic konfigurace pro jmeno promenne prostredi bez predpony PWE_CONF_ ("dbi_db1_password",
+    "smtp_primary_authpw"). Vraci [hash sekce, klic], nebo undef, kdyz takovy klic v konfiguraci
+    neni. Sekce i klic mohou obsahovat podtrzitko: zkousi se kazde rozdeleni "sekce_klic" zleva
+    a pouzije se prvni, kde sekce i klic existuji.
+
+=cut
+
+sub _envSlot {
+    my ($self, $name) = @_;
+
+    if ($name =~ /\Adbi_(db\d+)_([a-zA-Z0-9_]+)\z/) {
+        my ($dbid, $subkey) = ($1, $2);
+        return undef unless (ref($self->{'dbi'}) eq 'HASH' and ref($self->{'dbi'}->{$dbid}) eq 'HASH' and %{$self->{'dbi'}->{$dbid}});
+        return (exists($self->{'dbi'}->{$dbid}->{$subkey}) ? [$self->{'dbi'}->{$dbid}, $subkey] : undef);
+    }
+
+    my @parts = split(/_/, $name);
+    foreach my $i (1 .. $#parts) {
+        my ($section, $subkey) = (join('_', @parts[0 .. $i - 1]), join('_', @parts[$i .. $#parts]));
+        return [$self->{$section}, $subkey] if ($self->isExistValue($section, $subkey));
+    }
+    return undef;
+}
+
+=head2 B<[Private] _readSecret($promenna,$soubor)>
+
+    Vraci obsah souboru z promenne s priponou _FILE (nejvys 64 kB) bez koncoveho radku. Soubor,
+    ktery nejde precist, ukonci start chybou - tajemstvi, ktere chybi, se nesmi tise nahradit
+    hodnotou z konfigurace.
+
+=cut
+
+sub _readSecret {
+    my ($env, $file) = @_;
+
+    die "$env: cesta k souboru je prazdna\n" unless (defined($file) and length($file));
+    open(my $fh, '<', $file) or die "$env: soubor $file nejde cist: $!\n";
+    binmode($fh);
+    my $data = '';
+    my $n    = read($fh, $data, 65537);
+    close($fh);
+    die "$env: soubor $file nejde cist: $!\n" unless (defined($n));
+    die "$env: soubor $file je vetsi nez 64 kB\n" if ($n > 65536);
+    $data =~ s/\r?\n\z//;
+    return $data;
+}
+
+=head2 B<[Public] envNotes()>
+
+    Vraci pole zprav o promennych prostredi PWE_CONF_*, ktere se pri startu nepouzily (klic
+    s hashem). Engine je po startu zapise do logu.
+
+=cut
+
+sub envNotes {
+    return [@ENV_NOTES];
+}
+
+=head2 B<[Public] getBool($key,$subkey,$def)>
+
+    Vraci prepinac jako 1/0: zapnuto je jen 1, true, yes nebo on (bez ohledu na velikost pismen),
+    cokoli jineho - i retezce false, off, no z promenne prostredi - je 0. Chybejici klic vraci
+    $def (vychozi 0).
+
+=cut
+
+sub getBool {
+    my ($self, $key, $subkey, $def) = @_;
+    my $value = $self->getValue($key, $subkey, undef);
+    return ($def ? 1 : 0) unless (defined($value));
+    return _bool($value);
+}
+
+=head2 B<[Public] getList($key,$subkey,$def)>
+
+    Vraci hodnotu klice jako pole: pole z konfigurace tak, jak je, retezec rozdeleny carkami
+    (bez mezer okolo a prazdnych polozek). Chybejici klic vraci $def (vychozi prazdne pole).
+
+=cut
+
+sub getList {
+    my ($self, $key, $subkey, $def) = @_;
+
+    my $value = $self->getValue($key, $subkey, undef);
+    return (defined($def) ? $def : []) unless (defined($value));
+    return [grep { defined($_) and !ref($_) } @{$value}] if (ref($value) eq 'ARRAY');
+    return [] if (ref($value));
+    return [grep { length($_) } map { my $v = $_; $v =~ s/\A\s+|\s+\z//g; $v } split(/,/, $value)];
+}
+
+=head2 B<[Public] requireValue($key,$subkey)>
+
+    Vraci hodnotu klice, ktery web potrebuje k behu; chybejici nebo prazdna hodnota (undef, '',
+    prazdne pole) konci vyjimkou s nazvem klice a promenne prostredi, kterou ho jde nastavit.
+    Pro konstruktor sluzby nebo stranky - engine pak modul nenacte a chyba je v logu:
+
+    my $key = $CONF->requireValue('web', 'api_key');
+
+=cut
+
+sub requireValue {
+    my ($self, $key, $subkey) = @_;
+
+    my $value = $self->getValue($key, $subkey, undef);
+    return $value if (defined($value) and (ref($value) eq 'ARRAY' ? scalar(@{$value}) : (ref($value) or length($value))));
+    die "Konfigurace: povinny klic $key.$subkey neni nastaven (conf/web.conf nebo promenna PWE_CONF_${key}_$subkey)\n";
+}
+
+=head2 B<[Public] checkRequired()>
+
+    Overi klice vyjmenovane v conf pwe.require_conf ["web.api_key", "dbi.db1.password",
+    "smtp_primary.authpw"]: kazdy musi mit neprazdnou hodnotu. Vraci text chyby se seznamem
+    chybejicich klicu (hodnoty se nevypisuji), nebo undef. Engine ji vola pri startu a s chybou
+    nenastartuje.
+
+=cut
+
+sub checkRequired {
+    my $self = shift;
+
+    my @missing;
+    foreach my $item (@{$self->getList('pwe', 'require_conf')}) {
+        my ($section, $subkey) = ($item =~ /\Adbi\.(db\d+)\.(.+)\z/) ? ("dbi.$1", $2) : split(/\./, $item, 2);
+        my $value;
+        if (defined($subkey) and $section =~ /\Adbi\.(db\d+)\z/) {
+            my $db = $self->getValue('dbi', $1, undef);
+            $value = ((ref($db) eq 'HASH') ? $db->{$subkey} : undef);
+        } elsif (defined($subkey) and length($subkey)) {
+            $value = $self->getValue($section, $subkey, undef);
+        }
+        push(@missing, $item) unless (defined($value) and (ref($value) eq 'ARRAY' ? scalar(@{$value}) : (ref($value) or length($value))));
+    }
+    return undef unless (@missing);
+
+    my @env = map { (my $e = $_) =~ s/\./_/g; "PWE_CONF_$e" } @missing;
+    return "Konfigurace: chybi povinne klice (pwe.require_conf): " . join(", ", @missing) . " - nastav je v conf/web.conf nebo promennymi " . join(", ", @env);
 }
 
 # Prisny prevod prepinace z konfigurace nebo prostredi na 1/0: pravda je jen 1, true, yes, on.

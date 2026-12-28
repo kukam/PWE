@@ -62,6 +62,56 @@ pwe.fcgi - vstupni bod enginu PWE (FastCGI server)
 
     Parametr requestu "opt" uz ukladani session neridi (jen conf pwe.enable_opt).
 
+=head1 PRIKAZOVA RADKA
+
+    Uloha cronu nebo jednorazova udrzba se spousti bez webserveru:
+
+      perl /PWE/PWE/pwe.fcgi --cli page=cron func=minute limit=50
+
+    Kazdy argument za --cli je jeden parametr requestu "nazev=hodnota" (hodnota se bere doslova,
+    engine ji zakoduje sam). Engine obslouzi jeden request metodou GET (FCGI_SOCKET_PATH ani
+    SCRIPT_FILENAME z prostredi nepouzije), na standardni vystup vypise jen TELO odpovedi a skonci
+    s navratovym kodem podle stavu odpovedi:
+
+      0   odpoved 2xx nebo 3xx
+      4   odpoved 4xx (stranka nebo akce neexistuje, chybny parametr)
+      5   odpoved 5xx (akce spadla, vyprsel limit doby, web je v udrzbe)
+
+    Pri kodu 4 a 5 jde stav odpovedi na chybovy vystup a chybova stranka v HTML se nevypisuje.
+    Start, ktery selze (konfigurace, databaze), konci jinym nenulovym kodem.
+
+    Prikazova radka = jednorazovy request (bez socketu FastCGI), jehoz prostredi nema zadnou
+    z promennych GATEWAY_INTERFACE, SERVER_SOFTWARE, SERVER_PROTOCOL, SERVER_PORT a REMOTE_PORT.
+    Webserver, ktery engine spousti jako CGI, je nastavuje (nginx: include fastcgi_params) -
+    argument --cli se pak ignoruje. Jen z prikazove radky jde volat akce s atributem stranky
+    $self->{'cli'}->{<akce>} = 1; pres webserver odpovi 404 (Libs::Pages).
+
+=head1 UDRZBA
+
+    Rezim udrzby: kazdy request na stranku konci kodem 503 s hlavickou Retry-After a sablonou
+    templates/Maintenance.html (akce s atributem json dostane JSON), bez session, sluzeb
+    a databaze. Staticke soubory se vydavaji dal (bez session) a health endpoint odpovida 200.
+
+      pwe.maintenance        1 = udrzba (plati po restartu; PWE_CONF_pwe_maintenance=1)
+      pwe.maintenance_file   soubor priznaku, vychozi "ramdisk/maintenance" (od adresare webu,
+                             nebo absolutni cesta); engine se na nej pta pri kazdem requestu,
+                             restart neni potreba. Obsah souboru je volitelne pocet sekund pro
+                             Retry-After. Prazdna hodnota soubor vypina.
+      pwe.maintenance_retry  sekundy pro Retry-After (vychozi 300)
+      pwe.maintenance_allow  adresy a site (IPv4 i IPv6, "10.0.0.0/8"), ktere web vidi normalne
+
+=head1 LIMIT DOBY AKCE
+
+    conf pwe.request_timeout (sekundy, 0 = bez limitu) a atribut stranky
+    $self->{'timeout'}->{<akce>} omezuji dobu behu akce stranky (od kontroly prav po konec
+    akce). Po vyprseni engine akci ukonci vyjimkou "Request timeout: ..." (signal ALRM), stranka
+    se zpracuje jako spadla (log, report, nova instance) a klient dostane 503.
+
+    Vyjimka prijde az mezi dvema operacemi perlu: cekani v knihovne psane v C (dotaz do databaze)
+    neprerusi - skonci az s nim; dlouhe dotazy omez v databazi (max_statement_time,
+    statement_timeout). Kod stranky, ktery vyjimku spolkne (eval kolem cele smycky), dostane
+    dalsi kazde 2 sekundy, dokud akce neskonci. Akce, ktera sama vola alarm(), limit enginu zrusi.
+
 =head1 UPLOAD
 
     Telo requestu cte modul CGI.pm (4.x) pri vzniku objektu CGI (CGI::Fast->new); kazdy nahrany
@@ -181,8 +231,32 @@ use lib dirname($0);
 # povesi vlastni handler, ktery signal jen tise zapamatuje (engine by dostartoval a pak skoncil chybou).
 my $EARLY_STOP;
 BEGIN { $SIG{TERM} = sub { $EARLY_STOP ||= 'TERM' }; $SIG{USR1} = sub { $EARLY_STOP ||= 'USR1' }; }
+
+# Spusteni s --cli (viz POD, oddil PRIKAZOVA RADKA): parametry requestu jsou argumenty za nim.
+# Pod webserverem (CGI) se argument ignoruje - muze pochazet z query stringu bez rovnitka.
+my $CLI_ARGS;    # argumenty za --cli; undef = engine tak spusten nebyl
+BEGIN {
+    if ( @ARGV and $ARGV[0] eq '--cli' and !grep { defined( $ENV{$_} ) } qw(GATEWAY_INTERFACE SERVER_SOFTWARE SERVER_PROTOCOL SERVER_PORT REMOTE_PORT) ) {
+        shift(@ARGV);
+        $CLI_ARGS = [@ARGV];
+        @ARGV     = ();
+
+        my @pair;
+        foreach my $arg ( @{$CLI_ARGS} ) {
+            my ( $name, $value ) = split( /=/, $arg, 2 );
+            $value = '' unless ( defined($value) );
+            s/([^A-Za-z0-9_.~\-])/sprintf('%%%02X', ord($1))/ge foreach ( $name, $value );
+            push( @pair, "$name=$value" );
+        }
+        delete @ENV{qw(FCGI_SOCKET_PATH SCRIPT_FILENAME REQUEST_URI HTTP_COOKIE CONTENT_LENGTH CONTENT_TYPE)};
+        $ENV{'QUERY_STRING'}   = join( '&', @pair );
+        $ENV{'REQUEST_METHOD'} = 'GET';
+    }
+}
 use CGI::Fast;
-use CGI qw/ :standard /;
+# Bez importu funkci CGI.pm (engine pracuje jen s objektem requestu): se seznamem importu by ho
+# CGI::Fast pred kazdym requestem znovu rozepisoval.
+use CGI ();
 use FCGI;
 use Libs::Config;
 use Libs::MyDBI;
@@ -195,6 +269,8 @@ use Libs::Services;
 use Libs::Sites;
 use Libs::Pages;
 use IO::Handle;
+use Time::HiRes ();
+use Socket ();
 use Errno qw(EAGAIN EWOULDBLOCK EINTR);
 
 use POSIX qw(setsid);
@@ -213,6 +289,13 @@ my $LISTEN_FH;           # tentyz deskriptor jako filehandle (jen v neblokujicim
 my $NONBLOCK = 0;        # 1 = socket je neblokujici a na spojeni ceka engine sam (wait_connection)
 my $ACCEPT   = 0;        # vysledek posledniho Accept knihovny FastCGI: 0 = request, zaporny = -errno
 my $IN_REQUEST = 0;      # 1 = request je prijaty a jeste nedokonceny: handlery TERM/USR1 maji SA_RESTART (signal_restart)
+
+# Limit doby akce (viz POD, oddil LIMIT DOBY AKCE).
+my $TIMER      = 0;      # limit prave bezici akce v sekundach (0 = zadny nebezi)
+my $TIMED_OUT  = 0;      # 1 = akce tohoto requestu limit prekrocila
+my $TIMER_INIT = 0;      # 1 = handler signalu ALRM uz je nastaveny
+
+my $CLI_STATUS = 200;    # stav odpovedi requestu spusteneho s --cli (urcuje navratovy kod procesu)
 
 # USR1 je ukoncovaci signal knihovny FastCGI (posila ho mod_fastcgi): jeji vlastni handler by jen
 # trvale zakazal accept, coz smycka next_request nepozna - proto ma stejny handler jako TERM.
@@ -240,6 +323,12 @@ $LOG->info("Starting PWE server...");
 if ( my $core_error = $CONF->checkCoreVersion() ) {
     $LOG->error($core_error);
     die "$core_error\n";
+}
+
+$LOG->warning("Konfigurace z prostredi: $_") foreach ( @{ $CONF->envNotes() } );
+if ( my $conf_error = $CONF->checkRequired() ) {
+    $LOG->error($conf_error);
+    die "$conf_error\n";
 }
 
 $LOG->delay("create_object_validate");
@@ -334,17 +423,30 @@ sub daemonize() {
 # Jednorazove CGI: zadny socket FastCGI, engine obslouzi jeden request z prostredi procesu.
 my $ONESHOT = defined($CGI::Fast::Ext_Request) ? 0 : 1;
 
+# --cli plati jen pro jednorazovy request: server se zdedenym socketem FastCGI argument ignoruje.
+$CLI_ARGS = undef unless ($ONESHOT);
+
+# Prikazova radka = jednorazovy request bez promennych, ktere nastavuje webserver (akce s atributem cli).
+$PAGES->setCli( ( $ONESHOT and !grep { defined( $ENV{$_} ) } qw(GATEWAY_INTERFACE SERVER_SOFTWARE SERVER_PROTOCOL SERVER_PORT REMOTE_PORT) ) ? 1 : 0 );
+
+# Request z --cli nema prohlizec, ktery by na jeho session navazal: session se neuklada.
+$USER->setSessionless( $CLI_ARGS ? 1 : 0 );
+
 # Stav databazovych spojeni ze startu (migrace, autostart modulu) se do prvniho requestu neprenasi.
 eval { $DBI->endRequest(); 1 } or $LOG->error("DBI endRequest pred prvnim requestem selhal: $@");
 
 while ( my $CGI = next_request() ) {
 
     # Stav requestu pro finish_request (co se ma uklidit a co zapsat do logu).
-    my $st = { 'page' => '-', 'func' => '-', 'script' => $basename, 'method' => '-' };
+    my $st = { 'page' => '-', 'func' => '-', 'script' => $basename, 'method' => '-', 'start' => Time::HiRes::time() };
+
+    cli_filter_on($st) if ($CLI_ARGS);
 
     # Vyjimka v kterekoli fazi requestu proces neukonci: 500 + log, engine obsluhuje dal.
     unless ( eval { local $SIG{__DIE__} = 'DEFAULT'; handle_request( $CGI, $st ); 1 } ) {
-        request_failed( $@, $st );
+        my $error = $@;
+        request_timer(0);
+        request_failed( $error, $st );
     }
 
     finish_request($st);
@@ -366,6 +468,7 @@ $LOG->error("PWE server konci: cekani na request FastCGI selhalo ($accept_error)
 &end();
 
 exit(1) if ( defined($accept_error) );
+exit( ( $CLI_STATUS >= 500 ) ? 5 : ( ( $CLI_STATUS >= 400 ) ? 4 : 0 ) ) if ($CLI_ARGS);
 
 =head2 B<[Private] handle_request($CGI,$stav)>
 
@@ -396,6 +499,7 @@ sub handle_request {
     $rid = ( eval { $USER->genToken(6) } || sprintf( "%08x%04x", time(), $$ & 0xffff ) ) unless ( length($rid) );
     $LOG->setRequestId($rid);
     $LOG->setIP( $env->{'REMOTE_ADDR'} ) if ( defined( $env->{'REMOTE_ADDR'} ) );
+    $LOG->setUser(undef);
 
     my $method = uc( defined( $env->{'REQUEST_METHOD'} ) ? $env->{'REQUEST_METHOD'} : '' );
     $method = 'GET' unless ( length($method) );
@@ -433,15 +537,42 @@ sub handle_request {
 
     my $route = route( $env, $CGI );
 
+    # HEZKA ADRESA (conf http.routes): cesta urci stranku, akci a parametry
+    my $routed = ( $route eq 'notfound' or $route eq 'page' ) ? $WEB->matchRoute( route_path( $env, $route ) ) : undef;
+    if ($routed) {
+        ( $page, $func, $route ) = ( $routed->{'page'}, $routed->{'func'}, 'page' );
+        ( $st->{'page'}, $st->{'func'} ) = ( $page, $func );
+    }
+    elsif ( $route eq 'page' and ( $method eq 'GET' or $method eq 'HEAD' ) and $CONF->getValue( "http", "routes_redirect", 0 ) ) {
+
+        # adresa ?page=..&func=.., kterou pokryva hezka adresa: trvale presmerovani
+        my $target = route_redirect($CGI);
+        if ( defined($target) ) {
+            plain_response( 301, 'Moved Permanently', undef, 'Location' => $target );
+            $st->{'info'} = '301, Route redirect';
+            return;
+        }
+    }
+
     # OPTIONS: odpovida engine, pokud si ji akce nevyzadala atributem method
     if ( $method eq 'OPTIONS' and !( $route eq 'page' and $PAGES->isMethodDeclared( $page, $func, 'OPTIONS' ) ) ) {
         my $allow = ( $route eq 'page' ) ? $PAGES->getAllowedMethods( $page, $func ) : [ 'GET', 'HEAD', 'OPTIONS' ];
-        plain_response( 204, 'No Content', undef, 'Allow' => join( ', ', @{$allow} ) );
+
+        # predbezny dotaz CORS: hlavicky jen pro akci s atributem cors
+        my $cors = ( $route eq 'page' ) ? $PAGES->corsHeaders( $page, $func, $env->{'HTTP_ORIGIN'}, 1 ) : undef;
+        plain_response( 204, 'No Content', undef, 'Allow' => join( ', ', @{$allow} ), ( $cors ? %{$cors} : () ) );
         $st->{'info'} = '204, Options';
         return;
     }
 
-    $DBI->testConnection();
+    # UDRZBA: stranky 503 bez session, sluzeb a databaze; staticke soubory dal, ale bez session
+    my $maintenance = maintenance_retry($env);
+    if ( defined($maintenance) and ( $route eq 'page' or $route eq 'cgi_error' ) ) {
+        maintenance_response( $CGI, $st, $page, $func, $env, $maintenance );
+        return;
+    }
+
+    $DBI->testConnection() unless ( defined($maintenance) );
 
     # SET CHARSET
     $CGI->charset('UTF8');
@@ -449,14 +580,19 @@ sub handle_request {
     my $sid = $CGI->cookie( $CONF->getValue( "http", "cookie_name", "unknown_cookie_name" ) );
 
     # Staticky soubor a 404 mimo stranky lze obslouzit bez session, sluzeb a vzhledu (pwe.static_session = 0).
-    my $light = static_is_light($route);
-    my $opt = $light ? 0 : $CONF->getValue( "pwe", "enable_opt", 0 );
+    my $light = defined($maintenance) ? 1 : static_is_light($route);
+    my $opt = ( $light or $USER->isSessionless() ) ? 0 : $CONF->getValue( "pwe", "enable_opt", 0 );
 
     $st->{'user'} = 1;
     $USER->newRequest( $page, $func, $sid, $opt, $env, $CGI );
 
     # Request bez session: sid se nikam neuklada, cookie s nim by byla zbytecna (i na chybove strance).
-    $WEB->setSessionCookie(0) if ($light);
+    $WEB->setSessionCookie(0) if ( $light or $USER->isSessionless() );
+
+    # jazyk podle hlavicky Accept-Language, dokud si ho navstevnik nezvolil sam
+    if ( !$light and $CONF->getValue( "http", "detect_language", 0 ) and !$USER->isLanguageSet() ) {
+        $USER->setDetectedLanguage( $WEB->detectLanguage() );
+    }
 
     unless ($light) {
         $st->{'hooks'} = 1;
@@ -482,6 +618,20 @@ sub handle_request {
         $USER->setParameter( $p, \@params );
     }
 
+    # casti hezke adresy jsou parametry requestu; maji prednost pred stejnojmennymi z query stringu
+    if ($routed) {
+        foreach my $name ( sort keys %{ $routed->{'params'} } ) {
+            my $value = $routed->{'params'}->{$name};
+            if ( $utf8_check and !defined( $VALIDATE->is_utf8($value) ) ) {
+                $bad_utf8 = $name;
+                next;
+            }
+            $USER->setParameter( $name, [$value] );
+        }
+        $USER->setParameter( 'page', [$page] );
+        $USER->setParameter( 'func', [$func] );
+    }
+
     my $deny = $CONF->getValue( "pwe", "static_deny_status", 401 );
     $deny = 401 unless ( defined($deny) and !ref($deny) and $deny =~ /\A[45][0-9][0-9]\z/ );
 
@@ -503,7 +653,21 @@ sub handle_request {
         $result = ( ( $error =~ /\A([45][0-9][0-9])\b/ ) ? $1 : 400 ) if ( is_error_code($result) );
     }
     elsif ( $route eq 'page' ) {
+
+        # CORS: akce s atributem cors dostane hlavicky do kazde odpovedi requestu (i chybove)
+        if ( my $cors = $PAGES->corsHeaders( $page, $func, $env->{'HTTP_ORIGIN'}, 0 ) ) {
+            $WEB->addResponseHeader( $_, $cors->{$_} ) foreach ( sort keys %{$cors} );
+        }
+        my $limit = $PAGES->getTimeout( $page, $func );
+        request_timer($limit);
         $result = $PAGES->callPageFunc( $page, $func );
+        request_timer(0);
+
+        if ($TIMED_OUT) {
+            $TIMED_OUT = 0;
+            $LOG->error( "Request timeout: page:" . $LOG->mask( undef, $page ) . " func:" . $LOG->mask( undef, $func ) . " bezela dele nez $limit s (conf pwe.request_timeout, atribut stranky timeout)" );
+            $result = 503 if ( is_error_code($result) or !response_started() );
+        }
     }
     elsif ( $route eq 'file' or $route eq 'folder' ) {
         $USER->setPage('systemPage');
@@ -525,14 +689,164 @@ sub handle_request {
         my %opt;
         $opt{'headers'} = { 'Allow' => join( ', ', @{ $PAGES->getAllowedMethods( $page, $func ) } ) } if ( $code == 405 and $reason eq 'method' );
         $opt{'msg'} = 'error_csrf' if ( $code == 403 and $reason eq 'csrf' );
+        $opt{'headers'} = { 'Retry-After' => $PAGES->getRetryAfter() } if ( $code == 429 and $reason eq 'throttle' and $PAGES->getRetryAfter() );
 
-        render_error( $code, %opt );
+        if ( $route eq 'page' and $PAGES->isJsonFunc( $page, $func ) and !response_started() ) {
+            json_error( $code, $reason, %opt );
+        }
+        else {
+            render_error( $code, %opt );
+        }
         $st->{'info'} = "$code, " . status_text($code);
     }
     elsif ( !defined( $st->{'info'} ) ) {
         $st->{'info'} = "200, OK";
     }
 
+    return;
+}
+
+=head2 B<[Private] request_timer($sekundy)>
+
+    Spusti limit doby akce (signal ALRM za $sekundy sekund), 0 = limit zrusi. Handler se
+    nastavuje pri prvnim pouziti a ma priznak SA_RESTART, aby signal neprerusil odesilani
+    odpovedi knihovnou FastCGI (viz signal_restart).
+
+=cut
+
+sub request_timer {
+    my ($seconds) = @_;
+
+    unless ($seconds) {
+        alarm(0) if ($TIMER);
+        $TIMER = 0;
+        return;
+    }
+
+    unless ($TIMER_INIT) {
+        my $act = POSIX::SigAction->new( \&request_timeout, POSIX::SigSet->new(), POSIX::SA_RESTART() );
+        $act->safe(1);
+        POSIX::sigaction( POSIX::SIGALRM(), $act ) or die "sigaction(ALRM) selhalo: $!\n";
+        $TIMER_INIT = 1;
+    }
+
+    $TIMED_OUT = 0;
+    $TIMER     = $seconds;
+    alarm($seconds);
+    return;
+}
+
+=head2 B<[Private] request_timeout()>
+
+    Handler signalu ALRM: akce bezi dele, nez smi - ukonci ji vyjimkou. Vyjimku muze spolknout
+    eval v kodu stranky, proto si objedna dalsi signal za 2 sekundy; limit rusi az konec akce
+    (request_timer(0), Libs::Loader po padu akce). Mimo akci nedela nic.
+
+=cut
+
+sub request_timeout {
+    return unless ($TIMER);
+    $TIMED_OUT = 1;
+    alarm(2);
+    die Libs::Loader::TIMEOUT_ERROR() . "akce bezi dele nez $TIMER s\n";
+}
+
+=head2 B<[Private] maintenance_retry($env)>
+
+    Vraci pocet sekund pro hlavicku Retry-After, kdyz je web v udrzbe a klient neni mezi
+    povolenymi adresami (viz POD, oddil UDRZBA); jinak undef.
+
+=cut
+
+sub maintenance_retry {
+    my ($env) = @_;
+
+    my $retry = $CONF->getValue( "pwe", "maintenance_retry", 300 );
+    $retry = 300 unless ( defined($retry) and !ref($retry) and $retry =~ /\A[0-9]{1,6}\z/ );
+
+    unless ( $CONF->getBool( "pwe", "maintenance", 0 ) ) {
+        my $file = $CONF->getValue( "pwe", "maintenance_file", "ramdisk/maintenance" );
+        return undef unless ( defined($file) and !ref($file) and length($file) );
+        $file = $CONF->getHome() . $file unless ( $file =~ m{\A/} );
+        return undef unless ( -e $file );
+
+        # obsah souboru: volitelne pocet sekund pro Retry-After
+        if ( -f _ and -s _ and open( my $fh, '<', $file ) ) {
+            my $line = '';
+            read( $fh, $line, 32 );
+            close($fh);
+            $retry = $1 if ( $line =~ /\A\s*([0-9]{1,6})\s*\z/ );
+        }
+    }
+
+    return undef if ( ip_in_list( $env->{'REMOTE_ADDR'}, $CONF->getList( "pwe", "maintenance_allow" ) ) );
+    return $retry + 0;
+}
+
+=head2 B<[Private] ip_in_list($adresa,\@seznam)>
+
+    Vraci 1, kdyz adresa (IPv4 nebo IPv6) patri do seznamu adres a siti ("203.0.113.5",
+    "10.0.0.0/8", "2001:db8::/32"). Adresa IPv4 zapsana jako IPv6 (::ffff:10.0.0.1) se porovnava
+    jako IPv4. Polozku, ktera neni adresa ani sit, preskoci.
+
+=cut
+
+sub ip_in_list {
+    my ( $ip, $list ) = @_;
+
+    return 0 unless ( defined($ip) and !ref($ip) and length($ip) and ref($list) eq 'ARRAY' and @{$list} );
+    $ip =~ s/\A::ffff:(?=[0-9.]+\z)//i;
+
+    foreach my $item ( @{$list} ) {
+        next unless ( defined($item) and !ref($item) and $item =~ m{\A\s*([0-9A-Fa-f:.]+)(?:/([0-9]{1,3}))?\s*\z} );
+        my ( $net, $bits ) = ( $1, $2 );
+
+        my $family = ( $net =~ /:/ ) ? Socket::AF_INET6() : Socket::AF_INET();
+        my $a      = eval { Socket::inet_pton( $family, $ip ) };
+        my $n      = eval { Socket::inet_pton( $family, $net ) };
+        next unless ( defined($a) and defined($n) );
+
+        my $max = 8 * length($n);
+        $bits = $max unless ( defined($bits) );
+        next if ( $bits > $max );
+        return 1 if ( substr( unpack( 'B*', $a ), 0, $bits ) eq substr( unpack( 'B*', $n ), 0, $bits ) );
+    }
+    return 0;
+}
+
+=head2 B<[Private] maintenance_response($CGI,$stav,$page,$func,$env,$sekundy)>
+
+    Odpoved 503 v rezimu udrzby: sablona templates/Maintenance.html (akce s atributem json
+    dostane JSON) s hlavickou Retry-After. Request bezi bez session - sid se neuklada a cookie
+    se neposila; jazyk je vychozi, s http.detect_language podle hlavicky Accept-Language.
+
+=cut
+
+sub maintenance_response {
+    my ( $CGI, $st, $page, $func, $env, $retry ) = @_;
+
+    $st->{'info'} = '503, Maintenance';
+    $st->{'user'} = 1;
+    $CGI->charset('UTF8');
+    $USER->newRequest( $page, $func, undef, 0, $env, $CGI );
+    $WEB->setSessionCookie(0);
+    $USER->setDetectedLanguage( $WEB->detectLanguage() ) if ( $CONF->getValue( "http", "detect_language", 0 ) );
+
+    my %headers = ( 'Retry-After' => $retry );
+
+    if ( $PAGES->isJsonFunc( $page, $func ) ) {
+        json_error( 503, 'maintenance', 'headers' => \%headers );
+        return;
+    }
+
+    my $html = $WEB->genTmpl( "templates/Maintenance.html", 'retry_after' => $retry, 'retry_minutes' => int( ( $retry + 59 ) / 60 ) );
+    unless ( defined($html) and length($html) ) {
+        plain_response( 503, 'Service Unavailable', "Service Unavailable\n", %headers );
+        return;
+    }
+
+    $WEB->printHttpHeader( 'status' => 503, 'headers' => \%headers, 'cookie' => 0 );
+    print $html;
     return;
 }
 
@@ -557,6 +871,53 @@ sub route {
     return 'file'   if ( defined( $CONF->resolveFile($script) ) );
     return 'folder' if ( defined( $CONF->resolveDir($script) ) );
     return 'notfound';
+}
+
+=head2 B<[Private] route_path($env,$typ)>
+
+    Cesta requestu pro hledani v conf http.routes: u requestu, ktery neni strankou ani souborem
+    ('notfound'), SCRIPT_FILENAME (nginx ho posila dekodovany); u requestu na tento skript cesta
+    z REQUEST_URI dekodovana z procent - tak prijde adresa, kterou webserver na skript prepsal
+    (Apache RewriteRule). Koren webu a adresa skriptu samotneho davaji undef.
+
+=cut
+
+sub route_path {
+    my ( $env, $route ) = @_;
+
+    my $script = $env->{'SCRIPT_FILENAME'};
+    return $script if ( $route eq 'notfound' );
+
+    my $uri = $env->{'REQUEST_URI'};
+    return undef unless ( defined($script) and length($script) and defined($uri) and !ref($uri) );
+
+    $uri =~ s/[?#].*\z//s;
+    return undef if ( $uri !~ m{\A/[^/]} or $uri =~ m{(?:\A|/)\Q$basename\E\z} or $uri =~ /%(?![0-9A-Fa-f]{2})/ );
+    $uri =~ s/%([0-9A-Fa-f]{2})/chr(hex($1))/ge;
+    return $uri;
+}
+
+=head2 B<[Private] route_redirect($CGI)>
+
+    Hezka adresa, na kterou patri request "?page=..&func=..&parametry" (conf http.routes_redirect),
+    nebo undef: zadna cesta strance, akci a parametrum neodpovida, request je AJAX (ajax_request),
+    nebo nektery parametr neni platny text.
+
+=cut
+
+sub route_redirect {
+    my ($CGI) = @_;
+
+    my $utf8_check = $CONF->getValue( "pwe", "utf8_check", 0 );
+    my %args;
+    foreach my $name ( $CGI->param() ) {
+        my @values = exists(&CGI::multi_param) ? $CGI->multi_param($name) : $CGI->param($name);
+        return undef if ( $name eq 'ajax_request' or grep { ref($_) } @values );
+        return undef if ( $utf8_check and grep { !defined( $VALIDATE->is_utf8($_) ) } ( $name, @values ) );
+        $args{$name} = ( @values > 1 ) ? [@values] : $values[0];
+    }
+    return undef unless ( defined( $args{'page'} ) );
+    return $WEB->routeUrl(%args);
 }
 
 =head2 B<[Private] is_script($cesta)>
@@ -601,6 +962,8 @@ sub status_text {
         403 => 'Forbidden',
         404 => 'Page not found',
         405 => 'Method not allowed',
+        413 => 'Request too large',
+        415 => 'Unsupported media type',
         429 => 'Too many requests',
         500 => 'Error page',
         503 => 'Service unavailable',
@@ -697,6 +1060,8 @@ sub plain_response {
         $out .= "$name: $value\n";
     }
     $out .= "Cache-Control: no-store\nX-Content-Type-Options: nosniff\n";
+    $out .= "X-Request-Id: " . $LOG->getRequestId() . "\n"
+      if ( $CONF->getValue( "http", "request_id_header", 0 ) and $LOG->getRequestId() ne '-' and !grep { lc($_) eq 'x-request-id' } keys %headers );
     if ( defined($body) ) {
         $out .= "Content-Type: text/plain; charset=utf-8\n\n$body";
     }
@@ -775,6 +1140,71 @@ sub render_error {
     return 0;
 }
 
+=head2 B<[Private] json_error($kod, $duvod, headers => {...})>
+
+    Chybova odpoved akce s atributem json: misto chybove stranky JSON
+    { "error": { "status": 400, "message": "Bad Request", "reason": "validation",
+    "fields": { "email": ["error_email"] } } }. reason je duvod, proc engine akci nezavolal
+    (getRejectReason), fields chyby validace podle parametru ($USER->getFieldErrors),
+    retry_after sekundy u kodu 429. Kdyz JSON vytisknout nejde, posle nouzovou textovou odpoved.
+
+=cut
+
+sub json_error {
+    my ( $code, $reason, %opt ) = @_;
+
+    my $headers = ( ref( $opt{'headers'} ) eq 'HASH' ) ? $opt{'headers'} : {};
+    my %phrase  = (
+        400 => 'Bad Request',
+        401 => 'Unauthorized',
+        402 => 'Payment Required',
+        403 => 'Forbidden',
+        404 => 'Not Found',
+        405 => 'Method Not Allowed',
+        406 => 'Not Acceptable',
+        408 => 'Request Timeout',
+        409 => 'Conflict',
+        410 => 'Gone',
+        411 => 'Length Required',
+        412 => 'Precondition Failed',
+        413 => 'Content Too Large',
+        414 => 'URI Too Long',
+        415 => 'Unsupported Media Type',
+        416 => 'Range Not Satisfiable',
+        417 => 'Expectation Failed',
+        421 => 'Misdirected Request',
+        422 => 'Unprocessable Content',
+        423 => 'Locked',
+        424 => 'Failed Dependency',
+        425 => 'Too Early',
+        426 => 'Upgrade Required',
+        428 => 'Precondition Required',
+        429 => 'Too Many Requests',
+        431 => 'Request Header Fields Too Large',
+        451 => 'Unavailable For Legal Reasons',
+        500 => 'Internal Server Error',
+        501 => 'Not Implemented',
+        502 => 'Bad Gateway',
+        503 => 'Service Unavailable',
+        504 => 'Gateway Timeout',
+        507 => 'Insufficient Storage',
+    );
+    my %error = ( 'status' => 0 + $code, 'message' => ( $phrase{$code} || 'Error' ) );
+    $error{'reason'} = $reason if ( defined($reason) and length($reason) );
+
+    my $fields = eval { local $SIG{__DIE__} = 'DEFAULT'; $USER->getFieldErrors() };
+    $error{'fields'} = $fields if ( ref($fields) eq 'HASH' and keys %{$fields} );
+    $error{'retry_after'} = 0 + $headers->{'Retry-After'} if ( defined( $headers->{'Retry-After'} ) and $headers->{'Retry-After'} =~ /\A[0-9]+\z/ );
+
+    my $r = eval { local $SIG{__DIE__} = 'DEFAULT'; $WEB->printJson( { 'error' => \%error }, 'status' => $code, 'headers' => $headers ) };
+    return 1 unless ( $@ or defined($r) );
+
+    return 0 if ( response_started() );
+    $LOG->error("JSON error response failed, sending plain $code");
+    plain_response( $code, status_text($code), status_text($code) . "\n", %{$headers} );
+    return 0;
+}
+
 =head2 B<[Private] response_started()>
 
     Vraci 1, kdyz uz render vrstva v tomto requestu neco vytiskla ($WEB->isOutputStarted),
@@ -827,7 +1257,12 @@ sub request_failed {
 sub finish_request {
     my ($st) = @_;
 
+    request_timer(0);
     head_filter_off($st);
+    cli_filter_off($st);
+
+    # stavovy kod, ktery odpoved skutecne nesla (render vrstva ho po flush zapomene)
+    my $sent = eval { local $SIG{__DIE__} = 'DEFAULT'; $WEB->responseStatus() };
 
     if ( $st->{'hooks'} ) {
         eval { local $SIG{__DIE__} = 'DEFAULT'; $SITES->flush();    1 } or eval { $LOG->error("SITES flush failed: $@") };
@@ -842,9 +1277,17 @@ sub finish_request {
     eval {
         my ( $page, $func ) = ( $LOG->mask( undef, $st->{'page'} ), $LOG->mask( undef, $st->{'func'} ) );
         unless ( $st->{'quiet'} ) {
-            my $info   = defined( $st->{'info'} ) ? $st->{'info'} : '200, OK';
-            my $script = $LOG->mask( undef, $st->{'script'} );
-            $LOG->info("Page printed : PID:$$ page:$page func:$func result:'$info' script:'$script' method:$st->{'method'}");
+            my $info = defined( $st->{'info'} ) ? $st->{'info'} : '200, OK';
+            $sent = $1 if ( !defined($sent) and $info =~ /\A([1-5][0-9]{2})\b/ );
+            $LOG->request(
+                'page'   => $st->{'page'},
+                'func'   => $st->{'func'},
+                'result' => $info,
+                'script' => $st->{'script'},
+                'method' => $st->{'method'},
+                'status' => $sent,
+                'time'   => ( defined( $st->{'start'} ) ? Time::HiRes::time() - $st->{'start'} : 0 ),
+            );
         }
         $LOG->debug("Fastcgi cycle ended");
 
@@ -889,6 +1332,46 @@ sub head_filter_off {
     undef $filter;
     select($old);
     untie(*PWE::HEADOUT);
+}
+
+=head2 B<[Private] cli_filter_on($stav)>
+
+    Request spusteny s --cli: presmeruje vychozi vystup na filtr PWE::CliFilter, ktery hlavicky
+    odpovedi nevypisuje (jen z nich precte stav) a propusti telo.
+
+=cut
+
+sub cli_filter_on {
+    my ($st) = @_;
+    no warnings 'once';
+    my $old = select();
+    tie( *PWE::CLIOUT, 'PWE::CliFilter', $old );
+    select(*PWE::CLIOUT);
+    $st->{'cli'} = $old;
+}
+
+=head2 B<[Private] cli_filter_off($stav)>
+
+    Vrati vychozi vystup po requestu spustenem s --cli a zapamatuje si stav odpovedi pro
+    navratovy kod procesu; stav 400 a vyssi vypise na chybovy vystup. Akce, ktera spadla nebo
+    vratila chybovy kod az po odeslani hlavicek, ma v odpovedi stav 200 - navratovy kod procesu
+    pak urcuje vysledek akce ($stav->{'info'}), aby planovac ulohy selhani poznal. Bez zapnuteho filtru
+    nedela nic.
+
+=cut
+
+sub cli_filter_off {
+    my ($st) = @_;
+    my $old = delete $st->{'cli'};
+    return unless ( defined($old) );
+    no warnings 'once';
+    my $filter = tied(*PWE::CLIOUT);
+    $CLI_STATUS = $filter->{'status'} if ($filter);
+    undef $filter;
+    select($old);
+    untie(*PWE::CLIOUT);
+    $CLI_STATUS = $1 if ( $CLI_STATUS < 400 and defined( $st->{'info'} ) and $st->{'info'} =~ /\A([45][0-9]{2})\b/ );
+    print STDERR "$basename: odpoved $CLI_STATUS (" . status_text($CLI_STATUS) . ")\n" if ( $CLI_STATUS >= 400 );
 }
 
 =head2 B<[Private] terminate($signal)>
@@ -1320,6 +1803,63 @@ sub end {
         $self->{'buf'} = '';
         $head =~ s/(?:\r?\n)*\z/\n\n/;
         return $self->emit($head);
+    }
+
+    sub BINMODE { return 1; }
+    sub CLOSE   { return 1; }
+    sub FILENO  { return -1; }
+}
+
+=head2 B<[Private] PWE::CliFilter>
+
+    Svazany filehandle pro request spusteny s --cli: hlavicky odpovedi (vse po prvni prazdny
+    radek) zadrzi a precte z nich stav (hlavicka Status, bez ni 200), telo propusti. Telo chybove
+    odpovedi (stav 400 a vyssi) typu text/html zahodi - na prikazovou radku chybova stranka
+    nepatri.
+
+=cut
+
+{
+
+    package PWE::CliFilter;
+
+    sub TIEHANDLE {
+        my ( $class, $out ) = @_;
+        return bless { 'out' => $out, 'buf' => '', 'head' => 0, 'drop' => 0, 'status' => 200 }, $class;
+    }
+
+    sub PRINT {
+        my $self = shift;
+        my $text = join( '', map { defined($_) ? $_ : '' } @_ );
+
+        unless ( $self->{'head'} ) {
+            $self->{'buf'} .= $text;
+            return 1 unless ( $self->{'buf'} =~ s/\A(.*?\r?\n)\r?\n//s );
+            my $head = $1;
+            $self->{'head'}   = 1;
+            $self->{'status'} = $1 + 0 if ( $head =~ /^Status:[ \t]*([0-9]{3})\b/mi );
+            $self->{'drop'}   = 1      if ( $self->{'status'} >= 400 and $head =~ m{^Content-Type:[ \t]*text/html\b}mi );
+            $text             = $self->{'buf'};
+            $self->{'buf'}    = '';
+        }
+
+        return 1 if ( $self->{'drop'} or !length($text) );
+        no strict 'refs';
+        return print { $self->{'out'} } $text;
+    }
+
+    sub PRINTF {
+        my $self = shift;
+        my $fmt  = shift;
+        return $self->PRINT( sprintf( $fmt, @_ ) );
+    }
+
+    sub WRITE {
+        my ( $self, $buf, $len, $offset ) = @_;
+        $offset = 0 unless ( defined($offset) );
+        $len = length($buf) - $offset unless ( defined($len) );
+        $self->PRINT( substr( $buf, $offset, $len ) );
+        return $len;
     }
 
     sub BINMODE { return 1; }

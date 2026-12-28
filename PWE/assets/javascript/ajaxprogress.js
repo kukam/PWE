@@ -6,6 +6,17 @@
  */
 
 /*
+ * Adresa adresare assets/ odvozena z adresy tohoto skriptu - plati i na strance s vnorenou adresou
+ * (/clanek/abc) a pro web v podadresari.
+ */
+
+var pweAssetsUrl = (function() {
+    var src = (document.currentScript && document.currentScript.src) ? document.currentScript.src.replace(/[?#].*$/, '') : '';
+    var found = /^(.*\/)javascript\/[^\/]*$/.exec(src);
+    return found ? found[1] : 'assets/';
+})();
+
+/*
  * addprogress(dst, process_status)
  *
  * Zapne nebo vypne indikator prubehu nad elementem dst.
@@ -26,23 +37,25 @@ function addprogress(dst, process_status) {
     }
 
     var id = dst.attr('id');
-    var div = "<div id=\"" + id + "-progress\"><center><img src=\"assets/images/ajax-loader.gif\"/> <span id=\"" + id + "-percent_progress\"></span></center></div>";
 
     if (process_status == 'start') {
-        $("body").last().after(div);
+        var percent = $('<span>').attr('id', id + '-percent_progress').css('color', 'black');
+        var layer = $('<div>').attr('id', id + '-progress').append(
+            $('<center>').append($('<img>').attr('src', pweAssetsUrl + 'images/ajax-loader.gif'), ' ', percent)
+        );
+        $("body").last().after(layer);
         var position = dst.offset();
-        $("#" + id + "-progress").offset({
+        layer.offset({
             top: (position.top - 2),
             left: (position.left - 2)
         });
-        $("#" + id + "-progress").width(dst.width() + 4);
-        $("#" + id + "-progress").height(dst.height() + 4);
-        $("#" + id + "-progress").css("background-color", "white");
-        $("#" + id + "-progress").css("opacity", "0.85");
-        $("#" + id + "-progress").css("padding-top", (dst.height() / 2) + "px");
-        $("#" + id + "-percent_progress").css("color", "black");
+        layer.width(dst.width() + 4);
+        layer.height(dst.height() + 4);
+        layer.css("background-color", "white");
+        layer.css("opacity", "0.85");
+        layer.css("padding-top", (dst.height() / 2) + "px");
     } else {
-        $("#" + id + "-progress").remove();
+        $(document.getElementById(id + '-progress')).remove();
     }
 }
 
@@ -73,9 +86,10 @@ function addpercent_progress(dst, percent) {
         waiting = 'čekám na odpověd...';
     }
 
+    var target = $(document.getElementById(id + '-percent_progress'));
     if (percent == 100) {
-        $("#" + id + "-percent_progress").html(" " + waiting);
+        target.text(" " + waiting);
     } else {
-        $("#" + id + "-percent_progress").html(" (" + percent + "%) ");
+        target.text(" (" + percent + "%) ");
     }
 }

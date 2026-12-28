@@ -7,14 +7,26 @@ Libs::Services - loader sluzeb (Services), singletonu s business logikou
 =head1 POPIS
 
     Sluzba = Services/<X>/<X>.pm. Do stranek a vzhledu se injektuje metodou Service_<X>; muze
-    definovat hooky autostart(), newRequest() a flush(). Stejny model nacitani a samoleceni jako Libs::Pages.
+    definovat hooky autostart(), newRequest() a flush(). Hledani, nacitani a volani modulu je
+    spolecne vsem loaderum (Libs::Loader); tato trida dodava popis typu, argumenty konstruktoru
+    sluzby a jeji hooky.
 
 =cut
 
 use strict;
-use Class::Inspector;
+use base qw(Libs::Loader);
 
 my ($CONF, $LOG, $VALIDATE, $DBI, $ENTITIES, $USER, $WEB);
+
+# Popis typu modulu pro Libs::Loader (viz jeho POD); konstruktor ho uklada do $self->{'loader'}.
+my $TYPE = {
+    'kind'     => 'service',
+    'store'    => 'services',
+    'root'     => 'Services',
+    'label'    => 'SERVICE',
+    'loading'  => 'loading service',
+    'autoexec' => 'autoexec service :',
+};
 
 =head2 B<[Public] new($conf,$log,$validate,$dbi,$user,$web,$entities)>
 
@@ -35,6 +47,7 @@ sub new {
     $ENTITIES = $entities;
 
     my $self = {
+        'loader'   => $TYPE,
         'services' => {},
         'methods'  => {},
     };
@@ -46,6 +59,30 @@ sub new {
     return $self;
 }
 
+=head2 B<[Private] logAs($method,@args)>
+
+    Zavola $LOG->$method(@args). Libs::Loader pres ni zapisuje do logu, aby zaznam nesl balicek
+    Libs::Services (ne Libs::Loader) a platily pro nej filtry logu podle balicku.
+
+=cut
+
+sub logAs {
+    my $self   = shift;
+    my $method = shift;
+    return $LOG->$method(@_);
+}
+
+=head2 B<[Private] loaderArguments($service)>
+
+    Argumenty konstruktoru sluzby: singletony enginu.
+
+=cut
+
+sub loaderArguments {
+    my ($self, $service) = @_;
+    return ($CONF, $LOG, $VALIDATE, $DBI, $ENTITIES, $USER, $WEB);
+}
+
 =head2 B<[Private] loadServices()>
 
     Nacte vsechny sluzby nalezene metodou findServices.
@@ -54,11 +91,7 @@ sub new {
 
 sub loadServices {
     my $self = shift;
-    foreach my $service ($self->findServices()) {
-        $LOG->delay("service_name_$service");
-        $self->loadService($service);
-        $LOG->delay("service_name_$service", "Loaded service $service");
-    }
+    $self->loadModules($self->findServices());
 }
 
 =head2 B<[Private] registerServices()>
@@ -85,11 +118,7 @@ sub registerServices {
 
 sub autostarts {
     my $self = shift;
-    foreach my $service (@{$self->getLoadServicesList()}) {
-        $LOG->delay("service_autostart_$service");
-        $self->autostart($service);
-        $LOG->delay("service_autostart_$service", "Autostarting $service is completed");
-    }
+    $self->autostartModules();
 }
 
 =head2 B<[Public] newRequest()>
@@ -131,20 +160,7 @@ sub flush {
 
 sub findServices {
     my $self = shift;
-    my (@services, %seen);
-    foreach my $root ($CONF->getModuleRoots('services')) {
-        opendir(my $dh, $root->{'dir'}) or next;
-        foreach my $service (readdir($dh)) {
-            next if ($service =~ /^\./ or $seen{$service});
-            next unless (-d "$root->{'dir'}/$service" and -f "$root->{'dir'}/$service/$service.pm");
-            next if ($root->{'allowed'} and !$root->{'allowed'}->{$service});
-            $seen{$service} = 1;
-            push(@services, $service);
-        }
-        closedir($dh);
-    }
-    @services = sort { $a cmp $b } @services;
-    return @services;
+    return $self->findModules($CONF->getModuleRoots('services'));
 }
 
 =head2 B<[Private] loadService($service)>
@@ -158,42 +174,7 @@ sub findServices {
 
 sub loadService {
     my ($self, $service) = @_;
-
-    unless (defined($service) and !ref($service) and $service =~ /\A[A-Za-z_][A-Za-z0-9_]*\z/) {
-        $LOG->error("loading service: invalid service name (must be a package name) [ SKIPPED ]");
-        return 0;
-    }
-
-    my $class = "Services::${service}::${service}";
-
-    unless (eval { local $SIG{__DIE__} = 'DEFAULT'; require "Services/$service/$service.pm"; 1 }) {
-        chomp($@);
-        $LOG->error("$@");
-        $LOG->error("loading service: failed to load $service");
-        return 0;
-    }
-
-    my $object = eval { local $SIG{__DIE__} = 'DEFAULT'; $class->new($CONF, $LOG, $VALIDATE, $DBI, $ENTITIES, $USER, $WEB); };
-    my $error  = $@;
-    $self->{'services'}->{$service} = $object if (!$error and ref($object));
-
-    if ($error or !$self->isExistService($service)) {
-        chomp($error);
-        $LOG->error("$error");
-        $LOG->error("loading service: failed construction of $service [ FAILED ]");
-        $self->unloadService($service);
-        return 0;
-    }
-
-    # SET METHOD LIST
-    foreach my $method (@{Class::Inspector->methods($class, 'full', 'public') || []}) {
-        $method =~ s/.*\:\://;
-        $self->{'methods'}->{$service}->{$method} = 1;
-    }
-
-    $LOG->debug("Loading service: $service [ OK ]");
-
-    return 1;
+    return $self->loadModule($service);
 }
 
 =head2 B<[Private] registerService($service)>
@@ -205,22 +186,7 @@ sub loadService {
 
 sub registerService {
     my ($self, $service) = @_;
-
-    return 0 unless ($self->isExistService($service));
-
-    # REGISTR SERVICES OBJECTS
-    foreach my $method (sort keys %{$self->{'methods'}->{$service}}) {
-        if ($method =~ /^Service_(\S+)$/) {
-            if ($self->isExistService($1)) {
-                my $SERVICE = $self->getServiceObject($1);
-                $self->callServiceMethod($service, "Service_$1", $SERVICE);
-            } else {
-                $LOG->error("Service $service: registred service object $1 not exist!");
-                $self->unloadService($service);
-                return 0;
-            }
-        }
-    }
+    return $self->injectModules($service, 'Service_', $self, "Service $service: registred service object");
 }
 
 =head2 B<[Private] autostart($service)>
@@ -231,15 +197,7 @@ sub registerService {
 
 sub autostart {
     my ($self, $service) = @_;
-
-    # AUTOSTART
-    if ($self->isExistServiceMethod($service, "autostart")) {
-        $LOG->info("autoexec service :$service method:autostart");
-        $self->callServiceMethod($service, "autostart");
-        return 1;
-    }
-
-    return 0;
+    return $self->autostartModule($service);
 }
 
 =head2 B<[Private] callServiceMethod($service,$method,$value)>
@@ -257,26 +215,7 @@ sub autostart {
 
 sub callServiceMethod {
     my ($self, $service, $method, $value) = @_;
-
-    my $return = undef;
-
-    return (0, undef) if (!$self->isExistService($service));
-    return (0, undef) if (!$self->isExistServiceMethod($service, $method));
-
-    $LOG->delay("service_namemethod_$service");
-    eval { local $SIG{__DIE__} = 'DEFAULT'; $return = $self->{'services'}->{$service}->$method($value); };
-    $LOG->delay("service_namemethod_$service", "Called service method, service:$service method: $method");
-
-    if ($@) {
-        chomp($@);
-        my $error = $@;
-        $LOG->error($error);
-        $LOG->error("SERVICE : $service METHOD: $method [ CRASHED ]");
-        $LOG->sendErrorReport("SERVICE", $service, $method, $error);
-        return (2, undef);
-    }
-
-    return (1, $return);
+    return $self->callModuleMethod($service, $method, $value);
 }
 
 =head2 B<[Private] unloadService($service)>
@@ -288,11 +227,7 @@ sub callServiceMethod {
 
 sub unloadService {
     my ($self, $service) = @_;
-
-    delete $self->{'services'}->{$service};
-    delete $self->{'methods'}->{$service};
-
-    $LOG->info("Unloading service: $service [ OK ]");
+    return $self->unloadModule($service);
 }
 
 =head2 B<[Private] validate([ 'Services::<service>::<metoda>', $error_key, $value, @args ])>
@@ -343,10 +278,8 @@ sub validate {
 =cut
 
 sub getLoadServicesList {
-    my $self   = shift;
-    my $result = [];
-    foreach (keys %{$self->{'services'}}) { push(@{$result}, $_); }
-    return $result;
+    my $self = shift;
+    return $self->getLoadedList();
 }
 
 =head2 B<[Public] getServiceObject($service)>
@@ -357,12 +290,7 @@ sub getLoadServicesList {
 
 sub getServiceObject {
     my ($self, $service) = @_;
-    if ($self->isExistService($service)) {
-        return $self->{'services'}->{$service};
-    } else {
-        $LOG->error("Unknown service " . (defined($service) ? $service : '(undef)') . " !");
-        return undef;
-    }
+    return $self->getModuleObject($service);
 }
 
 =head2 B<[Public] isExistService($service)>
@@ -373,8 +301,7 @@ sub getServiceObject {
 
 sub isExistService {
     my ($self, $service) = @_;
-    return 1 if (defined($self->{'services'}->{$service}));
-    return 0;
+    return $self->isLoaded($service);
 }
 
 =head2 B<[Public] isExistServiceMethod($service,$method)>
@@ -385,10 +312,7 @@ sub isExistService {
 
 sub isExistServiceMethod {
     my ($self, $service, $method) = @_;
-    return 0 if (!$self->isExistService($service));
-    return 0 if (!defined($self->{'methods'}->{$service}));
-    return 0 if (!defined($self->{'methods'}->{$service}->{$method}));
-    return 1;
+    return $self->hasModuleMethod($service, $method);
 }
 
 =head2 B<[Private] KOMODO()>

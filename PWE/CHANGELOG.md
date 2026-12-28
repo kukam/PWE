@@ -10,6 +10,489 @@ dnešního názvu (`PWE/…`); kde záznam popisuje tehdejší stav, je to výsl
 Podle dnešního umístění jsou psané i cesty k souborům vývojového stacku (`docker-compose/`) a nasazení
 do Kubernetes (`kubernetes/`), přesunutým 15. 11. 2026 (viz 2.2.0).
 
+## 3.2.0 — 2026-12-27
+
+Funkce, které potřebuje většina webů a dosud si je každý web psal sám, a několik oprav. Je to
+**minor** — stávající web se nezmění, dokud nové atributy, služby a klíče nezačne používat; výjimkou
+jsou opravy pravidla `is_zipcode` a fronty e-mailů (oddíly „Opravy“), které mění chování bez zásahu
+webu. Repozitář enginu zároveň přestal obsahovat vzorové weby a jejich image (oddíly „Repozitář bez
+hotového webu“ a „Sestavení image, pipeline a Kubernetes“). Co zkontrolovat při přechodu:
+[17 — Nasazení](../docs/17-nasazeni.md#přechod-na-verzi-320).
+
+**JSON API a CORS:**
+
+- Nový atribut stránky `$self->{'json'}->{<akce>} = 1`: akce přijímá tělo `application/json` (POST, PUT,
+  PATCH). Jiný `Content-Type` končí kódem **415**, tělo nad `pwe.json_max` (65 536 bajtů) **413**, prázdné
+  nebo neplatné **400**. Klíče objektu se skalární hodnotou nebo polem skalárů se stanou parametry requestu —
+  platí pro ně `defined`, `rules`, `validate` i `by => 'param:…'` limitu pokusů. Kontrola běží po tokenu proti
+  CSRF a před limitem pokusů.
+- Chybové odpovědi akce `json` jsou JSON `{ "error": { "status", "message", "reason", "fields", "retry_after" } }`
+  místo chybové stránky; chyba validace bez atributu `error` končí kódem 400 s chybami podle parametru.
+- `$USER->getJsonBody()` a `getJsonError()` — tělo requestu jako data Perlu (řetězce v bajtech UTF-8, nejvýš
+  32 úrovní vnoření); fungují i v akci bez atributu.
+- `$WEB->printJson($data, status => …, headers => …)` — hlavička `application/json` a data v UTF-8; číslo bez
+  uvozovek z početní operace, `\1`/`\0` = `true`/`false`. Nový modul `Libs::Json`.
+- `$USER->getFieldErrors()`, `getFieldErrors($parametr)` a `addFieldError($parametr, $klic)` — chyby validace
+  podle parametru (plní je vrstvy `defined`, `validate` a `rules`).
+- Nový atribut stránky `$self->{'cors'}->{<akce>}` a sekce `http.cors` (`origins`, `credentials`, `methods`,
+  `headers`, `expose`, `max_age`): akce posílá `Access-Control-Allow-Origin` jen vyjmenovanému původu, na
+  předběžný dotaz `OPTIONS` odpovídá engine. `'*'` se s `credentials` nepoužije; každá odpověď nese `Vary: Origin`.
+- `$WEB->addResponseHeader($nazev, $hodnota)` — hlavička pro všechny odpovědi requestu včetně chybové.
+- `PWE::ToolEnv::run_cgi` má volby `type` (Content-Type těla) a `method`.
+
+**Soubory a podmíněné requesty:**
+
+- `$WEB->sendFile($cesta, name => …, type => …, inline => …, cache => …)` a `$WEB->sendData($bajty, …)`:
+  odpověď s `Content-Length`, `Last-Modified` a `ETag`, **304** na podmíněný request, **206** na jeden rozsah
+  `Range` (416 na nesplnitelný), `HEAD` bez těla, tělo po blocích 64 kB. Chybějící soubor je 404 před prvním
+  výstupem. `inline` platí jen pro obrázky, PDF, text, zvuk a video — HTML a SVG jdou vždy jako příloha.
+- Soubor musí po rozvinutí symbolických odkazů ležet v adresáři z nového klíče `pwe.sendfile_roots` (bez klíče
+  v `pwe.upload_dir`), jinak 404 a `[E]` v logu.
+- Nový klíč `pwe.accel_prefix`: `sendFile` pošle jen hlavičku `X-Accel-Redirect` a soubor vydá nginx.
+- `$WEB->notModified(etag => …, last_modified => …)` a volby `etag`, `last_modified` a `cache => 'private'`
+  metody `printHttpHeader` — podmíněný request pro vlastní stránky.
+
+**Formátování, stránkování a texty:**
+
+- **Čísla, měna a datum podle jazyka requestu.** Filtry šablon `number(mist)`, `money(mena, mist)`
+  a `date(format)` a metody `$WEB->formatNumber`, `formatMoney`, `formatDate` (volba `lang` pro jiný
+  jazyk než má request). Vestavěné zvyklosti pro češtinu, slovenštinu, angličtinu a němčinu, ostatní
+  a vlastní vzory v `http.locale`; výchozí měna `http.currency`. Zaokrouhluje se od poloviny nahoru
+  v desítkové soustavě bez převodu na plovoucí čárku; hodnota, kterou převést nejde, se vypíše jako
+  prázdný řetězec. Modul `Libs::Format`.
+- **Množné číslo:** `pwe.plural(pocet, rb.kosik.polozky)` a `$WEB->plural` vyberou tvar z pole
+  v resource bundlu podle počtu a jazyka (čeština a slovenština tři tvary, polština, ostatní dva)
+  a dosadí číslo za `%d`. Soubor `rb*.tmpl` s polem textů zůstává statický — cache resource bundlů
+  ho vyhodnotí jednou za proces jako soubor s prostými texty.
+- **Stránkování libovolného seznamu:** `$WEB->paginate(total => …, per_page => …, page => …)` vrací
+  `offset`, `limit`, seznam stran a texty ovládacích prvků; vykreslí ho `templates/pagination.html`
+  (Bootstrap 5, odkazy přes `pwe.url`). Hodnota strany smí přijít přímo z requestu.
+- **Texty resource bundlu v Perlu:** `$WEB->rb('msg.ok_saved', nazev => $n)` a v šablonách
+  `pwe.rb(…)`, pojmenovaná místa `%{nazev}` v textu. Chybějící klíč vrací `[klic]` a ve vývojovém
+  režimu zapíše varování do logu.
+- **Jazyk podle prohlížeče:** `http.detect_language => 1` vybere návštěvníkovi bez zvoleného jazyka
+  jazyk podle hlavičky `Accept-Language`; volba návštěvníka má přednost a pamatuje se (i výchozí
+  jazyk). Nové `$USER->isLanguageSet()`, `$USER->setDetectedLanguage()` a `$WEB->detectLanguage()`.
+  Výchozí hodnota enginu je `0`.
+
+**Cache dat (služba `Cache`):**
+
+- Nová služba `Services::Cache` (`'Cache'` v `pwe.core_services`): `fetch($klic, $ttl, sub { … })`, `set`,
+  `get`, `delete` a `clear($prefix)` — cache dat společná pro procesy enginu jednoho kontejneru. Bez hooku
+  requestu: dokud ji nikdo nevolá, nestojí nic.
+- Dvě vrstvy: soubory v `ramdisk/cache/` (zápis přes dočasný soubor a `rename`, práva 0600 a 0700, název
+  z otisku SHA-256 klíče) a paměť procesu, kterou každé čtení ověří proti souboru (`stat`) — hodnotu
+  přepsanou nebo smazanou jiným procesem nevrátí. `cache.storage => "memory"` nechá jen paměť procesu.
+- Ukládají se jen data (skalár, pole, hash), `get` a `fetch` vracejí kopie. Hodnota s objektem, odkazem na
+  funkci nebo globem se neuloží (`[W]` se začátkem klíče a místem volání, bez hodnoty); neúspěšný `set`
+  smaže i předchozí hodnotu klíče.
+- Limity v sekci `cache`: `ttl` (300 s, nejvýš 30 dní), `max_bytes` (1 MiB), `max_items` (1000 položek
+  v paměti procesu), `max_files` (10000 souborů), `cleanup_every` (200).
+- Výpadek úložiště: jedna chyba v logu, služba dál pracuje v paměti procesu a zápis zkouší znovu po minutě;
+  žádná metoda kvůli úložišti nekončí výjimkou.
+
+**Klient HTTP (služba `Http`):**
+
+- Nová služba `Services::Http` (`'Http'` v `pwe.core_services`): `get`, `post`, `postJson` a `request`
+  (`GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`) nad `HTTP::Tiny` a `IO::Socket::SSL`. Každé volání vrací
+  hash `ok`, `status`, `reason`, `headers`, `content`, `data`, `url`, `error`; síťová chyba ani chybový kód
+  nejsou výjimka. Bez hooku requestu: dokud ji nikdo nevolá, nestojí nic.
+- Bezpečné výchozí hodnoty v sekci `http_client`: `timeout` 10 s jako rozpočet celého volání (i pro server,
+  který posílá data po bajtech), `max_size` 5 MiB hlídaný při čtení, `max_redirect` 5, ověření certifikátu
+  (`verify_ssl`, vypnout jde jen konfigurací, vlastní autorita v `ssl_ca_file`). Proxy z proměnných prostředí
+  se nepoužívá.
+- Jen `http` a `https`; jméno a heslo v adrese, mezera a řídicí znak v adrese i v hodnotě hlavičky se odmítnou
+  bez spojení (`bad_url`, `bad_header`). Přesměrování sleduje služba sama: každý cíl ověří, na jiný server
+  neposílá tělo ani hlavičky volajícího (`Authorization`, `Cookie`) a z `https` na `http` nepřejde.
+- `public_only => 1` (volba volání nebo `http_client.public_only`) je ochrana proti SSRF: odmítne loopback,
+  privátní, link-local a vyhrazené adresy včetně IPv4 vložené v IPv6 a spojení naváže přímo na ověřenou
+  adresu, takže změna DNS mezi ověřením a spojením nic nezmění. Metoda `addressClass($ip)`.
+- JSON v bajtech UTF-8 oběma směry (`data`, `postJson`; `true`/`false` jako 1/0, nejvýš 64 úrovní); log má
+  jeden záznam na volání bez query stringu, těl, hodnot hlaviček a přihlašovacích údajů.
+- Test `PWE/t/43-http-client.t` (místní servery HTTP a HTTPS, bez přístupu na Internet).
+
+**Miniatury obrázků:**
+
+- Nová služba `Images` (`'Images'` v `pwe.core_services`): `$IMAGES->thumbnail($src, w => …, h => …, fit =>
+  'contain' | 'cover', quality => …, format => 'jpeg' | 'png' | 'webp')` vyrobí zmenšenou kopii obrázku modulem
+  `Image::Magick` (žádný externí příkaz) a vrátí její cestu od adresáře webu. Obrázek otočí podle EXIF, převede
+  do sRGB, odstraní metadata a průhledný zdroj ukládaný jako `jpeg` podloží bílou.
+- Miniatury leží v `images.dir` (výchozí `uploadfile/thumbs/`) jako `<aa>/<otisk zdroje a voleb>.<přípona>`;
+  hotová se při dalším volání jen najde podle názvu, bez dekódování zdroje. `purge($src)` smaže miniatury
+  jednoho zdroje, `cleanup($dny)` ty, které nikdo nepoužil (`images.cleanup_days`, výchozí 30), `info($file)`
+  vrátí rozměry a formát z hlavičky souboru.
+- Zpracují se jen JPEG, PNG, GIF (první snímek) a WebP podle **obsahu** souboru; název souboru ani jeho obsah
+  nevybere jiný dekodér ImageMagicku (SVG, MSL, MVG, PostScript, PDF). Zdroj musí po vyhodnocení symbolických
+  odkazů ležet v adresáři webu nebo v `images.roots`.
+- Limity před dekódováním: `images.max_bytes` (20 MB), `images.max_pixels` (40 Mpx), největší miniatura
+  `images.max_size` (4000 px); knihovna má omezenou paměť, disk a čas a běží v jednom vlákně (platí pro celý
+  proces).
+- Žádná metoda neskončí výjimkou kvůli obrázku nebo úložišti: vrací `undef` a `$IMAGES->error()` dá důvod
+  (`not_found`, `outside`, `not_image`, `too_large`, `bad_option`, `failed`). Test `PWE/t/44-images.t`.
+
+**Údržba, úlohy z příkazové řádky, limit doby akce, konfigurace z prostředí:**
+
+- **Režim údržby**: `pwe.maintenance => 1` nebo soubor příznaku `ramdisk/maintenance`
+  (`pwe.maintenance_file`; engine se na něj ptá při každém requestu, restart není potřeba) — každá stránka
+  odpoví 503 s `Retry-After` (`pwe.maintenance_retry`, nebo počet sekund v souboru) a šablonou
+  `templates/Maintenance.html`, akce s atributem `json` dostane JSON s `reason: maintenance`. Odpověď
+  vzniká bez session, služeb a databáze; statické soubory a `/healthz` fungují dál. Adresy a sítě
+  z `pwe.maintenance_allow` (IPv4 i IPv6) web vidí normálně. Nástroj `make maintenance WEB=<web>
+  ARGS=on|off|status` (`PWE/tools/maintenance.sh`).
+- **Atribut stránky `cli`** (`$self->{'cli'}->{<akce>} = 1`): akci jde volat jen z příkazové řádky, přes
+  webserver odpoví 404. Úloha cronu tak nepotřebuje tajný klíč v adrese.
+- **`pwe.fcgi --cli page=… func=… název=hodnota …`**: jeden request z příkazové řádky — na standardní
+  výstup jde jen tělo odpovědi, návratový kód 0 (2xx/3xx), 4 (4xx) nebo 5 (5xx); `FCGI_SOCKET_PATH`
+  z prostředí se nepoužije, takže příkaz funguje i v kontejneru běžícího webu. Prostředí s proměnnými
+  webserveru (`GATEWAY_INTERFACE`, `SERVER_SOFTWARE`, `SERVER_PROTOCOL`, `SERVER_PORT`, `REMOTE_PORT`)
+  argument ignoruje.
+- **Limit doby akce**: `pwe.request_timeout` (sekundy, výchozí enginu 0 = bez limitu) a atribut stránky
+  `$self->{'timeout'}->{<akce>}`. Po vypršení engine akci ukončí výjimkou `Request timeout: …`, zapíše
+  `[E]`, stránku zpracuje jako spadlou a klient dostane 503; proces obslouží další request. Akce `cli`
+  limit z konfigurace nemají. Výjimka přijde až mezi dvěma operacemi Perlu — čekání uvnitř ovladače
+  databáze nepřeruší.
+- **Konfigurace z prostředí**: `PWE_CONF_<sekce>_<klic>` nastaví i klíč s **polem** (položky oddělené
+  čárkou), klíč s hashem se nepřepisuje (`[W]` při startu). Proměnná s příponou **`_FILE`** dá klíči obsah
+  souboru (Docker secrets, svazek `Secret`); nečitelný soubor ukončí start chybou. `pwe.require_conf`
+  vyjmenuje klíče, bez kterých engine nenastartuje.
+- `$CONF->getBool`, `getList`, `requireValue`; `Libs::Pages::isCliFunc`, `isCli`, `getTimeout`; důvod
+  odmítnutí `cli` v `getRejectReason()`.
+
+**Formuláře, zprávy a log:**
+
+- **Pole formuláře `templates/form_field.html`**: popisek, prvek (`input`, `textarea`, `select`,
+  `checkbox`), vrácená odeslaná hodnota, text chyby validace pod polem (`is-invalid`, `aria-invalid`,
+  `aria-describedby`) a nápověda jedním `INCLUDE` s hashem `field`. Heslo se nevrací, všechny hodnoty se
+  escapují ([docs/06](../docs/06-sablony-a-i18n.md#pole-formuláře-templatesform_fieldhtml)).
+- Proměnná šablony `field_errors` a pomůcka **`pwe.field(nazev, hodnota)`** (`$WEB->fieldState`): stav pole
+  `{ sent, value, has, errors, form_sent }` čtený v Perlu — název parametru se nesplete s vestavěnou metodou
+  Template Toolkitu (`size`, `keys`, `item`).
+- **`$WEB->addMessage(level => …, key => … | text => …, vars => {…}, title => …)`**: víc zpráv s úrovní
+  (`success`, `info`, `warning`, `danger`) v jednom requestu; přidává k čekajícím, přežije přesměrování,
+  hodnoty z `vars` a `text` převádí pro HTML. Vzhled `templates/message.html`. `printHtmlLayout`
+  a `printAjaxLayout` zprávy připojí i za zprávu, kterou dodal vzhled webu; služba `Session` nezobrazenou
+  zprávu na konci requestu přesune do session ([docs/06](../docs/06-sablony-a-i18n.md#zprávy-s-úrovní-addmessage)).
+- **Záznam requestu se stavem a dobou**: `Page printed : … method:GET status:200 time:0.012s` — `status` je
+  stavový kód, který odpověď skutečně nesla (`$WEB->responseStatus()`), `time` doba od přijetí requestu.
+  Začátek řádku se nezměnil.
+- **Auditní záznamy `$LOG->audit($udalost, %pole)`**: řádek `[A] … audit event:order.delete uid:5 id:17`
+  při každé úrovni logu kromě 0, bez ohledu na filtry balíčků; `uid` přihlášeného uživatele doplní log
+  sám (`$LOG->setUser`, volá ho `$USER->setUid`), tajné hodnoty maskuje. Vypíná `log.audit => 0`
+  ([docs/16](../docs/16-nastroje.md#auditní-záznamy)).
+- **Log ve formátu JSON** (`log.format => "json"`): každý záznam je objekt na jednom řádku (`ts`, `level`,
+  `pid`, `rid`, `ip`, `uid`, `src`, `msg`; záznam requestu navíc `status`, `duration_ms`, `page`, `func`, …;
+  auditní `event` a `fields`) — pro sběrače logů ([docs/16](../docs/16-nastroje.md#log-ve-formátu-json)).
+- **Hlavička odpovědi `X-Request-Id`** s `http.request_id_header => 1` (engine 0, generátor 1): id requestu
+  z logu ve všech odpovědích včetně chybových stránek, přesměrování a odpovědí bez layoutu.
+
+**Souhlas s cookies:**
+
+- Sekce konfigurace **`consent`** (`categories`, `cookie`, `days`, `version`); bez ní se web na souhlas
+  neptá a nic se nemění ([docs/03](../docs/03-struktura-webu.md#sekce-consent--souhlas-s-cookies)).
+- **`$WEB->consent()`, `$WEB->hasConsent($kategorie)`** a proměnná šablon **`consent`**
+  (`[% IF consent.analytics %]`): skript třetí strany se do stránky vloží až se souhlasem. Cookie s volbou
+  (`v<verze>:<kategorie>.<kategorie>`) se čte přísně — jiná verze, jiný tvar nebo neznámá kategorie souhlas
+  nedávají.
+- Lišta **`templates/cookie_consent.html`** (Bootstrap 5, texty česky a anglicky, přepis klíči
+  `rb.consent.*`): „Povolit vše“, „Jen nezbytné“, výběr po kategoriích; bez inline skriptu a stylu.
+- **`pweConsent`** v `pwe.js`: `get()`, `has()`, `set()`, `open()`, událost `pwe:consent` a spuštění
+  odložených skriptů `<script type="text/plain" data-pwe-consent="…">`
+  ([docs/06](../docs/06-sablony-a-i18n.md#souhlas-s-cookies-templatescookie_consenthtml)).
+
+**Hezké adresy:**
+
+- Tabulka **`http.routes`** (`{ path => "/clanek/:slug", page => "clanek", func => "detail" }`): cesta
+  s pevnými, pojmenovanými a jednou nepovinnou poslední částí určí stránku, akci a parametry requestu.
+  Soubor na disku má přednost, platí první odpovídající záznam, neplatný záznam se přeskočí se záznamem
+  `[E]` ([docs/04](../docs/04-stranky.md#hezké-adresy-httproutes)).
+- **`$WEB->url()`** a `pwe.url()` s tabulkou cest vracejí hezkou adresu od kořene serveru, pro stránku bez
+  cesty `/pwe.fcgi?page=…`; nové **`$WEB->routeUrl()`** (hezká adresa nebo `undef`) a `$WEB->matchRoute()`.
+  `absUrl` a stránkování je používají samy. **Bez `http.routes` se nic nemění** (relativní
+  `pwe.fcgi?page=…`).
+- Proměnná šablon **`web_root`** (kořen webu s lomítky) pro odkazy na soubory, které platí i z vnořené
+  adresy; `script_name` je s tabulkou cest od kořene serveru.
+- **`http.routes_redirect => 1`**: `GET`/`HEAD` na adresu `?page=…`, kterou pokrývá cesta, dostane 301 na
+  hezkou adresu.
+- `make check`: neplatný zápis cesty a cesta na neexistující stránku (`FAIL`), dvě cesty stejného tvaru
+  a relativní odkaz na soubor v layoutu (`WARN`).
+
+**`sitemap.xml` a `robots.txt`:**
+
+- Služba **`Sitemap`** a stránka **`sitemap`** (akce `xml`, `robots`): adresy ze `sitemap.pages` a ze
+  zdrojů, které si služby webu přihlásí v injektoru `Service_Sitemap` (`addSource`); `lastmod`,
+  `changefreq`, `priority`, bez duplicit, limit `sitemap.max_urls`. Odpovědi mají veřejnou cache
+  (`sitemap.cache`), `ETag` a neposílají cookie session
+  ([docs/08](../docs/08-sluzby.md#sitemap--sitemapxml-a-robotstxt)).
+- `robots.txt` podle `sitemap.disallow`; `sitemap.disallow_all => 1` zakáže celý web (zkušební prostředí).
+- Adresy `/sitemap.xml` a `/robots.txt` přiřadí stránce `http.routes`.
+
+**E-mail ze šablony a fronta bez databáze (služba `Email`):**
+
+- Nová metoda `$EMAIL->sendTemplate(to => …, template => …, subject => …)`: vyrenderuje e-mail ze šablony
+  Template Toolkitu a zařadí ho do fronty jedním voláním (šablona nedostává token proti CSRF ani id session). Volba `lang` určuje jazyk textů, předmětu
+  i filtrů `number`, `money` a `date`; jazyk requestu se po volání nezmění. Předmět je klíč textu
+  (`subject`, místa `%{název}` plní `subject_vars`) nebo hotový text (`subject_text`) a je vždy jeden
+  řádek. Tělo je `multipart/alternative` — HTML a textová část ze šablony `*.txt.tmpl`, nebo odvozená
+  z HTML. Každá adresa se ověřuje; hodnota s koncem řádku e-mail nezařadí. Vrací 1 / `undef`, výjimkou
+  neskončí.
+- Fronta e-mailů v souborech: sekce `email` (`storage`, `dir`, `max_bytes`, `max_files`, `claim_timeout`,
+  `failed_days`, `from`, `replyto`). `storage => "file"` ukládá každou zprávu do souboru v `sessions/mailqueue/`
+  (atomický zápis, práva 0600 a 0700); `sendAllEmail` si zprávu před odesláním přivlastní přejmenováním,
+  takže ji ze souběžných procesů i kontejnerů nad společným adresářem odešle právě jeden. Bez klíče
+  `storage` platí `db` pro web s databází a `file` pro web bez ní — stávající web se nemění a web bez
+  databáze může službu `Email` používat.
+- `updateSendResult` pracuje i nad frontou v souborech (id zprávy z hlášení správci).
+
+**Opravy (služba `Email`):**
+
+- `addEmailToQueue` na webu bez entity `MailQueue` končila výjimkou `Can't call method "mailfrom" on an
+  undefined value` a request kódem 500. Zpráva se teď nezařadí, metoda vrátí `undef` a v logu je důvod.
+- `sendAllEmail` vyřadila zprávu s přílohou (stav `E` a hlášení správci), když přílohy nešlo rozbalit kvůli
+  prostředí — plný disk, žádný zapisovatelný dočasný adresář. Taková zpráva teď zůstává ve frontě; hned
+  se vyřadí jen zpráva s poškozeným archivem příloh.
+- `sendAllEmail(limit => N)` nad frontou v databázi brala při každém běhu stejných N nejstarších zpráv:
+  N zpráv, které se nedařilo odeslat, zdrželo všechny novější až do vyřazení po 3 dnech. Fronta se teď
+  čte v pořadí posledního pokusu (`ORDER BY COALESCE(updated, started), mid`) a neúspěšný pokus se
+  zapisuje do sloupce `updated` — schéma tabulky `mailqueue` se nemění.
+- **Zprávu, kterou SMTP server odmítl natrvalo, fronta zkoušela 3 dny** jako dočasnou chybu, protože
+  `Libs::Send` kód odpovědi serveru nevracela. Odpověď 5xx na odesílatele, příjemce nebo obsah teď
+  zprávu vyřadí hned (při víc serverech až po odmítnutí každým z nich) a hlášení správci uvádí důvod.
+  Kódy 530–539 a rozšířený kód `5.7.x` (přihlášení, politika serveru) zůstávají dočasnou chybou;
+  `email.soft_bounce => 1` vrací dřívější chování. `Libs::Send` má nové metody `errorStep()`,
+  `errorCode()` a `isPermanentError()` a text chyby obsahuje kód odpovědi.
+- Hlášení správci o vyřazených zprávách, které samo nešlo doručit, zakládalo po vyřazení další hlášení.
+  Teď se jen zapíše do logu.
+
+**Účty uživatelů:**
+
+- Nová entita `Account` (tabulka `account`), služba `Accounts` a stránka `account`: přihlášení e-mailem
+  a heslem, odhlášení, registrace s potvrzením e-mailu, zapomenuté heslo, změna hesla a pozvánka. Web je
+  zapne názvy `"account"` v `pwe.core_pages`, `"Email"` a `"Accounts"` v `pwe.core_services`, `"MailQueue"`
+  a `"Account"` v `pwe.core_entities` a kroky migrace (tabulky `mailqueue`, `account`, sloupec `session.uid`).
+  Účty potřebují databázi ([11 — Účty](../docs/11-uzivatele-a-prava.md#účty)).
+- `Services::Accounts`: `login`, `logout`, `current`, `register`, `confirm`, `requestReset`, `checkToken`,
+  `resetPassword`, `changePassword`, `create`, `lastError`, `retryAfter`, `conf`. Heslo jen jako hash,
+  ověření i pro neznámý účet, nový hash po přihlášení, nové id session po přihlášení, zrušení session při
+  odhlášení, ukončení ostatních session po změně a obnově hesla, limity pokusů službou `Throttle`
+  (přihlášení na dvojici e-mail + adresa a na adresu, žádosti o odkaz na heslo na e-mail, registrace na adresu).
+- Odkazy z e-mailu: 32 náhodných bajtů, v databázi jen otisk SHA-256, jednorázové (spotřebuje je jeden
+  příkaz `UPDATE` s podmínkou na otisk), s platností `accounts.reset_minutes` (60 minut)
+  a `accounts.verify_hours` (48 hodin); adresa odkazu se skládá z `http.base_url`, nikdy z hlavičky `Host`.
+  E-mail z registrace se potvrzuje odkazem a heslem z téže registrace; jméno zadané při registraci
+  v e-mailu s potvrzením není.
+- Sekce `accounts` v `conf/web.conf` (`registration`, `verify_email`, `reset_minutes`, `verify_hours`,
+  limity, `group`, `page`, `home`, `email_from`); registrace návštěvníkem je ve výchozím stavu vypnutá.
+- Stránka `account`: akce měnící data jen POST s tokenem proti CSRF a limitem počtu volání; šablony bez
+  vloženého skriptu, stylu a obsluhy událostí; web přepíše kteroukoli šablonu nebo soubor textů
+  stejnojmenným souborem ve svém `Pages/account/`.
+- Generátor: volba `--accounts` (jen s `--db`) založí web s účty — seznamy `pwe.core_*`, sekce `accounts`,
+  fronta e-mailů v databázi, kroky migrace (MariaDB a MySQL 3–5, PostgreSQL 4–8), služba `UserAccount`
+  napojená na přihlášený účet, položka menu a oddíl v `README.md`. Web bez volby se nemění.
+- `make check` u webu se službou `Accounts`: chyba bez databáze, bez služeb `Session`, `Throttle`, `Email`
+  a bez entit `Account`, `Session`; varování na migraci bez tabulky `account` nebo sloupce `session.uid`,
+  na prázdné `http.base_url` a na chybějící stránku z `accounts.page`.
+
+**Opravy (validace):**
+
+- **Pravidlo `is_zipcode` v `rules` propustilo každou neprázdnou hodnotu**: hodnota parametru se četla
+  jako příznak „prázdná hodnota povolena“ a PSČ se nekontrolovalo. `is_zipcode($v)` s jedním argumentem
+  teď ověřuje 5 číslic; volání z entit se dvěma argumenty `is_zipcode($null, $v)` se nemění.
+
+**Politika CSP bez `'unsafe-inline'`:**
+
+- **Generátor nastavuje `http.csp` s `script-src 'self'; style-src 'self'`**: skript ani styl napsaný
+  přímo ve stránce prohlížeč nepoužije, takže skript vložený hodnotou vytištěnou bez `| html` se nespustí.
+  Existující web se nemění, dokud si politiku nezpřísní
+  ([docs/11](../docs/11-uzivatele-a-prava.md#stránka-bez-vloženého-skriptu-a-stylu)).
+- **Atributy `data-pwe-*`** v `pwe.js` místo skriptu ve stránce: `data-pwe-ajax="json | html"`
+  (s `data-pwe-href`, `data-pwe-src`, `data-pwe-dst`), `data-pwe-ajaxform`, `data-pwe-confirm`,
+  `data-pwe-autosubmit`; událost `pwe:content` po vložení odpovědi AJAXu
+  ([docs/10](../docs/10-ajax.md#atributy-data-pwe-)).
+- **`$WEB->cspStrict($druh)`** a proměnné šablon `csp_strict`, `csp_strict_style`: nedovoluje politika
+  webu skript, resp. styl ve stránce. `templates/href.tmpl` podle ní dává atributy `data-pwe-*`
+  (selektory CSS v `src`/`dst`; výraz `$('#cil')` převede), `templates/niceprice.tmpl` třídu
+  `pwe-currency`; na webu bez takové politiky je výstup obou šablon stejný jako ve verzi 3.1.0.
+- Šablony a skripty enginu jsou bez vloženého skriptu a stylu (`formExamples`, `responsive`,
+  `systemPage`, `DumpData.tmpl`, `ajaxprogress.js`); `AjaxFormAppender` pozná i odeslání tlačítkem
+  `<button type="submit" name=…>`.
+- **`make check`** vypíše místa šablon webu, která politika webu nespustí (`WARN skript vlozeny do
+  stranky: …`, `WARN styl vlozeny do stranky: …`).
+
+**Opravy a doplnění po ověření dokumentace (web postavený jen podle `docs/`):**
+
+- **Varování při startu o akci bez atributu `error` mělo nepravdivý text**: `… pri chybe validace se akce
+  presto zavola` se vypisovalo i s `pwe.strict_validation => 1`, kdy engine odpoví 400 a akci nezavolá.
+  Text teď odpovídá nastavení (`… engine odpovi kodem 400 bez textu chyby (pwe.strict_validation)`)
+  a varování se nevypisuje pro akci `json` (odpoví 400 s chybami podle parametru) a s přísným režimem ani
+  pro akci `cli` (běh skončí kódem 4).
+- **`$USER->saveUploadFile` zapisovala chyby návštěvníka jako `[E]`**: formulář odeslaný bez souboru je
+  teď `[I]`, nepovolený typ, velikost, počet a existující název jdou úrovní `log.validation_level`
+  (výchozí `[W]`) jako chyby validace; `[E]` zůstává chybě aplikace (zápis na disk, název z vlastní
+  funkce `rename`).
+- **Chybová odpověď akce `json` neznala názvy většiny stavů**: `return 409;` dávalo `"message": "Error"`.
+  Engine zná názvy stavů 400–431, 451 a 500–507 (`Conflict`, `Gone`, `Unprocessable Content`, …).
+- **`sitemap.xml` a `robots.txt` s `http.base_url` bez schématu** nesly schéma a host z hlavičky `Host`
+  requestu a šly s `Cache-Control: public` — do sdílené cache se mohla dostat cizí adresa. Taková odpověď
+  jde teď s `Cache-Control: private`; nová metoda `$SITEMAP->fixedBase()` říká, zda je adresa pevná.
+  `make check` u webu se službou `Sitemap` na `http.base_url` bez schématu upozorní a generátor to píše
+  do komentáře `conf/web.conf` i do `README.md` webu.
+- **Odkaz v e-mailu účtu měl s `http.routes` a `http.base_url` bez schématu dvojité lomítko**
+  (`https://www.example.cz//pwe.fcgi?…`): adresa od kořene serveru se teď připojuje přímo za host.
+- **Běh `pwe.fcgi --cli` zakládal při každém spuštění řádek v tabulce `session`** (soubor opts u webu bez
+  databáze), na který už nikdo nenavázal. Běh z příkazové řádky session neukládá: `Services::Session`
+  drží hodnoty jen do konce requestu, opts se nenačítají ani neukládají a cookie se neposílá. Nové metody
+  `$USER->setSessionless($on)` a `isSessionless()`.
+- **Služba `Http`**: server s veřejnou adresou nesmí volání přesměrovat na jiný server s neveřejnou
+  adresou ani bez volby `public_only` (`error => 'denied'`); spojení na cíl přesměrování se váže na
+  ověřené adresy.
+- **`pweConsent`** (`pwe.js`) uděluje souhlas jen kategorii, kterou web nabízí v sekci `consent`, a jen
+  s hodnotou `true` ve stavu — jiný klíč cookie ani zděděná vlastnost objektu odložený skript nespustí.
+- **Stránka `account`**: pole současného hesla se jmenuje `password_old` (dříve `old`) — název, který log
+  maskuje, takže se hodnota při chybě validace nezapíše do logu. Web s vlastní šablonou
+  `Pages/account/password.html` pole přejmenuje.
+- **`make check`**: varování `pole hesla s nazvem, ktery log nemaskuje` pro `<input type="password">`
+  a pole `templates/form_field.html` typu heslo, jehož název neodpovídá maskování logu (`log.mask_params`);
+  úvodní část kontrol se při běhu z hostitele nevypisuje dvakrát.
+- **`make cgi`** (`PWE/tools/pwe-cgi.sh`) čte proměnné `PWE_CONF_*` ze souboru `conf/local.env` webu jako
+  vývojový stack a má volbu `--cli` (běh `pwe.fcgi --cli`: jen tělo odpovědi, návratový kód 0/4/5);
+  `--loglevel` bez hodnoty z příkazové řádky nepřepisuje úroveň z `conf/local.env`.
+- **`make module`**: volba `--site none` založí stránku bez vzhledu (bez `Site_*`, `main.html`
+  a `msg.html`); služba `UserAccount` z `--services` se stránce injektuje do `$USER`, jak to popisuje
+  dokumentace a jak ji má úvodní stránka z `make new`.
+- **`make maintenance … ARGS=status`** přes `make` končí kódem 0 i při vypnuté údržbě (skript sám vrací
+  dál 0 = zapnuto, 1 = vypnuto).
+- **Výkon**: `pwe.fcgi` načítá `CGI.pm` bez importu funkcí (`use CGI ();`) — `CGI::Fast` je před každým
+  requestem znovu nerozepisuje.
+- **Request na neznámou stránku zapisoval do logu třikrát `[E] Unknown page …`** (dotazy na atributy
+  `json`, `cors` a `throttle` stránky, která neexistuje). Dotazy na atributy teď do logu nepíšou;
+  odpověď 404 a jeden řádek o requestu zůstávají.
+- **Akce `--cli`, která spadla nebo vrátila chybový kód až po vytištění hlaviček, končila návratovým
+  kódem 0** — plánovač úlohy selhání nepoznal. Návratový kód procesu teď určuje výsledek akce
+  (5 při pádu, 4 při vráceném kódu 4xx), i když odpověď už nesla stav 200.
+- **Dokumentace** opravená podle ověření: počty kroků migrace nového webu, `make logs` (sleduje log),
+  příklad zdroje adres služby `Sitemap`, tvary a návratová hodnota `is_date`, návrat `$DBI->delete`,
+  názvy sloupců kolidující s metodami DAO, parametry akcí stránky `account`, založení účtu správce,
+  nepovinný nahraný soubor, `http.base_url` se schématem a produkční checklist (fronta e-mailů, svazek
+  `uploadfile/`). Nový oddíl [Provozní stack (docker compose)](../docs/17-nasazeni.md#provozní-stack-docker-compose):
+  úplný ověřený příklad image webu + nginx + databáze + úloha cronu. Proměnná šablon `start_time` bez
+  `APACHE_START_TIME` je čas startu procesu enginu, ne prázdná hodnota.
+
+**Repozitář bez hotového webu, příklady v dokumentaci jako test:**
+
+- **Vzorové weby `example.web` a `example-db.web` mají vlastní repozitář.** Repozitář enginu žádný hotový
+  web neobsahuje a nástroje, testy, vývojový stack ani dokumentace žádný nepředpokládají. Cíle `make`, které
+  pracují s webem (`new`, `module`, `check`, `cgi`, `smtp-test`, `maintenance`, `run`, `restart`, `logs`,
+  `down`), vyžadují `WEB=<web>` — výchozí web není (`Zadej web: make <cíl> WEB=<nazev>.web`);
+  `docker-compose.yml` vyžaduje `PWE_WEBAPP`.
+- **Generátor `make new` nemá volbu `--examples`** a zakládá jen čistý web (z enginu stránky `css`,
+  `errorPage` a `systemPage`, upload vypnutý). Zdroj stránek dokumentace `PWE/tools/templates/examples/`
+  odešel se vzorovými weby. Ukázkové stránky enginu (`ajaxExamples`, `formExamples`, `responsive`, vzhled
+  `Responsive`) zůstávají a zapínají se doplněním do `pwe.core_pages` a `pwe.core_sites`.
+- **Nové kapitoly [`docs/ukazky/`](../docs/ukazky/README.md)**: šestnáct kapitol s úplným kódem dvou webů —
+  `ukazky.web` bez databáze (akce a parametry, validace, šablony a texty, formátování a stránkování,
+  formuláře, AJAX, zprávy, vzhled, služby, hesla a limit pokusů) a `ukazky-db.web` s databází (DAO, entity,
+  stránkovaná tabulka, session v databázi). Každá kapitola má tabulku ověření: request, stav odpovědi
+  a text, který odpověď obsahuje a neobsahuje. Stejné značky má tutoriál `docs/12` (web `ukoly.web`).
+- **`make docs-web [WEB=<web>]`** (`PWE/tools/docs-web.pl`, modul `PWE::DocsWeb`) sestaví web z bloků
+  dokumentace označených komentářem `<!-- pwe-web: <web> | … -->` — příkazy `make new` a `make module`,
+  celé soubory a úpravy vygenerovaných souborů — a projde tabulky ověření enginem v režimu CGI. Bez `WEB`
+  vypíše weby, které dokumentace obsahuje.
+- **`make test-db [DB=mariadb|mysql|postgres]`** pustí testy s dočasnou databází (kontejner a síť, které
+  po běhu smaže; proměnná `PWE_TEST_DB` skriptu `run-tests.sh`): weby s databází sestavené z dokumentace
+  proti ní běží doopravdy.
+
+**Sestavení image, pipeline a Kubernetes:**
+
+- **Publikuje se jen pět závislostních image** — `pwe-base`, `pwe-mariadb`, `pwe-mysql`, `pwe-postgres`
+  a `pwe-debugger`, každý s tagy `<verze>` (obsah `PWE/VERSION`) a `latest`. Image vzorových webů
+  `pwe-example-*` už nevznikají: `docker-bake.hcl` má pět cílů, `make images` a `make images-check` cíl
+  `example-*` odmítnou hláškou `… byl zrusen …`. Co udělat s nasazením, které je používalo:
+  [17 — Přechod z image vzorových webů](../docs/17-nasazeni.md#přechod-z-image-vzorových-webů).
+- **`make images-check`** ověřuje šablonu `Dockerfile` webu sestavením: nad `pwe-base` a `pwe-mariadb`
+  založí generátorem web, sestaví jeho image, zkontroluje ho (řádky `web-static` a `web-mariadb`) a web
+  i image po sobě smaže. Nová volba `--no-web` (jen závislostní image) a proměnná `PWE_SMOKE_BUILDER`.
+- **Vstupní skript image** (`PWE/docker/entrypoint.sh`) už nevypisuje varování o vzorovém webu.
+- **Pipeline**: vstupem image už nejsou vzorové weby ani `LICENSE`. Oba workflow pouštějí weby s databází
+  sestavené z dokumentace proti dočasné databázi (krok *Docs webs with a database* v `pwe-mariadb`);
+  workflow Tests se nově spouští i při změně `docs/**` a `AGENTS.md` a staví vedle `pwe-base` i `pwe-mariadb`.
+- **Kubernetes**: místo vzorových nasazení `example-*` jsou v `kubernetes/` vzory hodnot
+  `values-template-<profil>.yml` a vzory hesel `secrets-template-<profil>.example.yml` — nasazuje se vždy
+  image vlastního webu (`make k8s-image`). S názvem `template-*` jde jen `make k8s-template`; `K8S_REGISTRY`
+  je povinný a výchozí tag image webu je `latest`. Názvy `pwe`, `pwe-static` a `pwe-example-*` jsou jako
+  `generic.pweImage` vyhrazené ([`kubernetes/README.md`](../kubernetes/README.md#přechod-ze-vzorových-nasazení)).
+- **`docker-compose.yml`** vyžaduje `PWE_WEBAPP` (výchozí web není); `make run` ji nastavuje z `WEB`.
+- `.dockerignore` vynechává z kontextu sestavení adresáře `.claude` (pomocná data nástrojů v pracovní
+  kopii) v kterémkoli adresáři — do image enginu ani webu se nedostanou.
+
+**Testy:** nové `PWE/t/39-json.t`, `PWE/t/40-files.t`, `PWE/t/41-format.t`, `PWE/t/42-cache.t`, `PWE/t/43-http-client.t`, `PWE/t/44-images.t`, `PWE/t/45-runtime.t`, `PWE/t/46-forms-log.t`, `PWE/t/47-consent.t`, `PWE/t/48-email.t`, `PWE/t/49-sitemap.t`, `PWE/t/50-routes.t`, `PWE/t/51-accounts.t` (s `PWE_TEST_ACCOUNTS_DB=<profil>:<host>` i nad skutečnou databází), `PWE/t/52-csp.t`, `PWE/t/53-accounts-generator.t`, `PWE/t/54-docs-web.t` (weby sestavené z dokumentace: nástroj, konvence kódu v kapitolách a každý řádek tabulek ověření jako test); `PWE/t/11-smoke-web.t` (web z generátoru přes skutečný engine) nahrazuje `11-smoke-example.t` a `33-example-docs.t` odešel se vzorovými weby; pomocný modul `PWE/t/lib/PWE/TestWeb.pm` (dočasný web testu).
+
+**Ověřeno ve skutečném prohlížeči** (headless Chromium 160, Playwright 1.66) s politikou bez
+`'unsafe-inline'`: vzorové weby `example.web` (26 stránek, 95 kontrol) a `example-db.web` s MariaDB
+(31 stránek, 129 kontrol), web z tutoriálu `docs/12` (47 kontrol, přihlášení, AJAX formulář, řazení
+a stránkování tabulky) a web s účty z generátoru (`--db mariadb --accounts`: registrace, přihlášení,
+zapomenuté heslo, změna hesla, lišta souhlasu s cookies; 35 + 30 kontrol) — žádné porušení CSP, chyba
+JavaScriptu ani skript či styl ve stránce; atributy `data-pwe-confirm` a `data-pwe-autosubmit` fungují.
+Stránky s tokenem z e-mailu (potvrzení adresy, nové heslo) ověřují jen testy `51-accounts.t` na úrovni
+HTTP; skutečné doručení e-mailu přes SMTP ověřeno nebylo.
+
+## 3.1.0 — 2026-12-27
+
+Dvě funkce, které potřebuje většina webů s přihlášením nebo formulářem: **hash hesla** a **limit počtu
+pokusů**. Je to **minor** — jen nové API. Stávající web se nezmění, dokud si službu `Throttle` nezapne
+(`pwe.core_services`); metody hesel fungují hned. Postup pro stávající web: `docs/17-nasazeni.md`, oddíl
+„Přechod na verzi 3.1.0“.
+
+**Hash hesla:**
+
+- `$USER->hashPassword($heslo)` vrací hash bcrypt (`$2b$<cena>$…`, náhodná sůl), `$USER->verifyPassword($heslo,
+  $hash)` ho ověří v konstantním čase (zná i `$2a$`, `$2y$`, `$6$`, `$5$`; pro chybějící hash počítá naprázdno,
+  aby doba odpovědi neprozradila, že účet neexistuje; volba `legacy` ověří vlastní starý formát webu)
+  a `$USER->passwordNeedsRehash($hash)` řekne, že hash neodpovídá dnešnímu nastavení. Hash počítá `crypt()`
+  systému (nový modul `Libs::Password`) — image nepotřebují žádný balíček navíc.
+- Validátor `$VALIDATE->is_password($v, $min)` pro nové heslo: nejméně `pwe.password_min` znaků (10), nejvýš
+  72 bajtů, bez řídicích znaků.
+- Nové klíče `pwe.password_cost` (12) a `pwe.password_min` (10); generátor je zapisuje.
+- Nástroj `make passwd` (`PWE/tools/passwd.pl`): hash hesla do konfigurace; heslo čte bez výpisu nebo ze
+  standardního vstupu, nikdy z argumentu. Kde `crypt()` systému bcrypt neumí (macOS), počítá v kontejneru.
+
+**Limit počtu pokusů:**
+
+- Nová služba `Services::Throttle`: `hit`, `peek`, `reset` a `key` počítají pokusy za časové okno pro dvojici
+  přihrádka + klíč (IP adresa — IPv6 po prefixu /64 —, session, uživatel, hodnota parametru).
+- Nový atribut stránky `$self->{'throttle'}->{<akce>} = {limit => N, window => S, by => …, bucket => …}`:
+  engine volání nad limit odmítne kódem **429** s hlavičkou `Retry-After` a akci nezavolá. Vyhodnocuje se po
+  kontrole metody, práv a tokenu proti CSRF a před validací; volání enginem (`internal`) se nepočítá. Atribut
+  bez služby `Throttle` nebo špatného tvaru končí kódem 500, nikdy „bez limitu“.
+- Úložiště (`throttle.storage`): `file` = soubory v `ramdisk/throttle/` se zámkem (počítadlo jednoho
+  kontejneru), `db` = tabulka `throttle` společná všem kontejnerům webu (jeden příkaz `INSERT … ON DUPLICATE
+  KEY UPDATE` / `ON CONFLICT DO UPDATE`). V úložišti je jen otisk SHA-256 přihrádky a klíče. Výpadek úložiště
+  je v logu jako chyba; pokus pak podle `throttle.fail_open` projde (1, výchozí), nebo se odmítne (0; atribut
+  odpoví 503).
+- Počítadlo v databázi zápis hned potvrzuje na sdíleném spojení; po nepotvrzeném zápisu stránky proto `hit`
+  a `reset` skončí výjimkou, aby cizí zápis nepotvrdily ani nezahodily. K tomu nová metoda
+  `$DBI->inTransaction($dbid)` (stav transakce sdíleného spojení).
+- `Libs::Pages`: `getRejectReason()` vrací nově i `throttle` a `throttle_error`, nová metoda `getRetryAfter()`.
+
+**Generátor, vzorové weby, nástroje:**
+
+- `make new` zapisuje službu `Throttle` do `pwe.core_services`, sekci `throttle` (`storage => "db"` u webu
+  s databází, jinak `"file"`) a krok migrace s tabulkou `throttle` (MariaDB a MySQL krok 2, PostgreSQL kroky
+  2–3). Kroky stránek dokumentace z `--examples` jsou tím o jeden, resp. dva dál (3–5, resp. 4–7).
+- Vzorové weby: `conf/web.conf` z generátoru, `example-db.web` má tabulku `throttle` jako poslední krok
+  migrace (MariaDB a MySQL 10, PostgreSQL 23–24).
+- Nová stránka dokumentace `docLogin` (volba `--examples`, oba vzorové weby): atribut `throttle`, hash hesla
+  a přihlášení, které počítá neúspěšné pokusy.
+- `make check`: `FAIL` na stránku s atributem `throttle` bez služby `Throttle`, na `throttle.storage => "db"`
+  ve webu bez databáze a na neznámé úložiště; `WARN` na `conf/<driver>.dbversion` bez tabulky `throttle`.
+- Tutoriál (`docs/12`) ukládá heslo správce jako hash (`web.admin_password_hash`) a přihlášení má limit.
+
+**Testy:** nové `37-password.t` a `38-throttle.t` (ten s `PWE_TEST_THROTTLE_DB=<profil>:<host>` i proti
+skutečné databázi); `33-example-docs.t` pokrývá stránku `docLogin`. Celá sada má 38 souborů.
+
+**Známá omezení:** okno je pevné (kolem hranice dvou oken může krátce projít až dvojnásobek limitu);
+počítadlo v souborech platí pro jeden kontejner; limit podle IP předpokládá, že webserver předává adresu
+klienta (za proxy `real_ip`); registrace, obnova hesla a ověření e-mailu zůstávají na webu.
+
 ## 3.0.0 — 2026-12-06
 
 Bezpečnostní vydání: opravy nálezů auditu enginu 2.2.2 (části kódu enginu, sdílené moduly, generátor,
@@ -216,6 +699,103 @@ který v konfiguraci webu je — nové klíče si proto starší web musí do `c
   tedy 4 spojení na proces). Viz „Změny chování“; všechna spojení při startu vrací `db_pool_lazy => 0`;
 - upload se kopíruje po 64 kB (dřív po 1 kB); statické soubory bez session (`pwe.static_session => 0`).
 
+**Zjednodušení — společný základ loaderů** (2026-12-13; API enginu ani kontrakt stránek, služeb, vzhledů
+a entit se nemění, popis v `docs/19-engine-internals.md`, oddíl „Loadery“):
+
+- **`Libs::Loader`** (`PWE/Libs/Loader.pm`) je společný předek `Libs::Pages`, `Libs::Sites`, `Libs::Services`
+  a `Libs::Entities`. Drží to, co měly čtyři loadery ve čtyřech kopiích: hledání modulů ve dvou kořenech
+  (`findModules`), kontrolu názvu, načtení souboru a konstruktor (`loadModule`), předání závislostí
+  `Service_X` / `Site_X` (`injectModules`), `autostart`, volání metody s odchycením pádu
+  (`callModuleMethod`), odregistrování a dotazy na registr. Potomek dodává popis typu, argumenty
+  konstruktoru a to, čím se typ liší (stránka se po pádu načítá znovu, entita vzniká přes
+  `createEntityObject` a pro neznámý název vrací `{}`).
+- **Všechny dosavadní metody loaderů zůstaly** pod stejným jménem, se stejnou signaturou a návratovou
+  hodnotou (`loadPage`, `callServiceMethod`, `isExistSite`, `getEntityObject`, …) — jsou to obálky nad
+  obecnými metodami. Texty, úrovně i **balíček** záznamů v logu se nemění (`Libs::Pages:<řádek> :: …`, ne
+  `Libs::Loader`), takže filtry `log.filter_list` a `log.exclude_list` platí jako dřív; liší se jen čísla
+  řádků. Při běžném requestu se dál nic nenačítá ani neprochází.
+- **`Libs::Pages`: společná kostra kontrol `exist`, `validate` a `unique`** — rozklad zápisu parametru
+  a výběr neprázdných hodnot (`filledParam`), zápis chyby a záznam do logu (`invalidParam`), validace
+  metodou sloupce entity (`validateByEntity`) a průchod vnořenými hashi (`checkNested`, i pro `defined`).
+  Klíče chyb, texty logu ani volání entit se nemění.
+- **Čtyři drobné rozdíly proti dřívějšímu chování** (žádný nemění kontrakt):
+  - vzhled dostává závislosti `Service_X` a `Site_X` **v abecedním pořadí** názvů metod (dřív v pořadí
+    hashe, tedy při každém startu jinak; stránky a služby je abecedně dostávaly už dřív);
+  - vnořené hashe atributů `defined`, `exist`, `validate` a `unique` se procházejí **v abecedním pořadí
+    klíčů** (dřív v pořadí hashe) — pořadí klíčů chyb předaných chybové metodě je tak při více vnořených
+    hashích stálé;
+  - vnitřní metody `registerService` a `registerSite` loaderů vracejí 1/0 podle toho, zda modul zůstal
+    načtený (dřív při úspěchu neurčenou hodnotu);
+  - text chyby Perlu při nepodařeném `require` nebo konstruktoru modulu jmenuje soubor `Libs/Loader.pm`
+    (dřív soubor konkrétního loaderu); následující řádek `… failed to load <modul>`, resp.
+    `… failed construction of <modul> [ FAILED ]` je beze změny.
+- Cena: obsluha requestu je v měřené části loaderů (hooky pěti služeb a dvou vzhledů, dispatch
+  s validací) o zhruba 5 µs pomalejší (65 proti 60 µs) — záznam měření času jde přes metodu potomka,
+  aby nesl jeho balíček.
+
+**Oprava — stránka `css` a SCSS s diakritikou** (2026-12-13; nalezeno při zkoušce se skutečnou binárkou
+`sass`, do té doby testovanou jen s náhradním skriptem):
+
+- **Zdroj SCSS s diakritikou (stačil komentář) nešel přeložit.** Proces enginu nemá nastavené locale —
+  image ho nenastavuje a request FastCGI žádné nenese — a Ruby Sass pak čte zdroj jako US-ASCII: překlad
+  končil chybou `Invalid US-ASCII character`, stránka `css` vracela 500, nebo (existoval-li starší výstup)
+  dál posílala neaktuální CSS a změna zdroje se neprojevila; v logu jen `[E] … css: scss compiler failed`.
+  Překladač teď dostává `LC_ALL=C.UTF-8`, když proces locale nemá nebo má `C`/`POSIX`; locale s jinou
+  znakovou sadou se nemění. Platí pro každý příkaz v `css.scss_bin`, `conf/web.conf` se měnit nemusí.
+  Regresní test v `31-web-security.t` pouští i skutečný `/usr/bin/sass` (import, mixin, text s diakritikou).
+
+**Zpevnění — id session, hlavičky CSP a HSTS, uživatel procesu v image** (2026-12-13; všechno se zapíná
+konfigurací nebo novou šablonou — web, který klíče nemá a `Dockerfile` nemění, se chová jako dosud):
+
+- **Přísný režim session `pwe.session_strict`** (engine 0, generátor 1). Engine přijme id session
+  z cookie jen tehdy, když k němu má uložený stav: u webu bez databáze soubor opts, u `Services::Session`
+  řádek tabulky `session`. Id správného tvaru, které nikdy nevydal, nahradí novým — útočník oběti
+  nevnutí vymyšlené id a vymyšlená id nezakládají session. Web bez databáze kvůli tomu zapisuje soubor
+  opts už při odeslání cookie novému návštěvníkovi (`Libs::User::registerSid`, volá ho
+  `printHttpHeader`; odpověď bez cookie soubor nezakládá) — nech zapnuté `pwe.expire_opts_time`.
+  U DB session nepřibyl žádný dotaz. **Po zapnutí na běžícím webu** dostane návštěvník, který nemá
+  uložený stav, jednou nové id; výměnu id po přihlášení (`regenerate`) režim nenahrazuje. Nové metody
+  `Libs::User::strictSession()` a `registerSid()`.
+- **Hlavičky `Content-Security-Policy` a `Strict-Transport-Security` z konfigurace:** `http.csp`,
+  `http.csp_report_only` (politika jen hlásí, hlavička `-Report-Only`) a `http.hsts` (posílá se jen
+  v odpovědi přes HTTPS). Výchozí hodnota enginu je neposílat nic. Generátor zapisuje HSTS na rok
+  a politiku jen pro zdroje z vlastního webu (`'unsafe-inline'` u skriptů a stylů kvůli AJAX odkazům
+  a `AjaxFormAppender`) — **web, který bere skript, styl, písmo, obrázek nebo rámec odjinud, zdroj do
+  politiky doplní** ([`docs/11`](../docs/11-uzivatele-a-prava.md#content-security-policy-a-hsts)).
+  Hlavičku, kterou už nese `http.security_headers` nebo volba `headers`, engine nezdvojuje; jedna akce
+  smí politiku přepsat nebo vypnout (`headers => { 'Content-Security-Policy' => … | undef }`).
+- **Proces image webu neběží jako root.** Šablona `Dockerfile` webu končí instrukcí `USER 10001:10001`
+  a při sestavení tomuto uživateli předá jen `ramdisk`, `sessions`, `uploadfile` a `log`; kód enginu,
+  kód webu ani `conf/` proces přepsat nemůže. Platí i pro image vzorových webů `pwe-example-*`;
+  závislostní image (`pwe-base`, `pwe-<profil>`, `pwe-debugger`) běží dál jako root kvůli vývojovému
+  stacku a nástrojům nad pracovní kopií. **Co zkontrolovat při převzetí nové šablony:** svazek založený
+  dřívějším image patří rootovi (jednou `chown -R 10001:10001`), `tmpfs` přes pracovní adresář potřebuje
+  `uid=10001,gid=10001`, profil už nejde přepnout za běhu (`-e PWE_PROFILE=…` — `conf/` procesu nepatří)
+  a stránka `css` v režimu `scss` neuloží výstup do `static/`
+  ([`docs/17`](../docs/17-nasazeni.md#uživatel-procesu-v-image)). `Dockerfile` ze starší šablony funguje
+  dál jako root a `make check` na to upozorní (`WARN image webu bezi jako root: …`). Vzorové hodnoty
+  Kubernetes mají u kontejnerů z image PWE `runAsNonRoot: true` (image bez `USER` kubelet nespustí).
+- `make images-check`: image vzorového webu musí běžet pod `10001:10001` a nesmět zapsat do kódu enginu,
+  webu ani `conf/`; závislostní image musí běžet jako root; běh s `--read-only` dostává `tmpfs`
+  s vlastníkem `uid=10001,gid=10001`.
+- Testy: nový `36-hardening.t` (přísný režim session se soubory i s DB session, hlavičky CSP a HSTS),
+  rozšířené `14-tools.t` (šablona `Dockerfile`, varování `make check`), `21-image-tools.t` (kouřové
+  kontroly uživatele), `22-k8s-tool.t` (`runAsNonRoot` ve vzorových hodnotách) a `29-tools-security.t`
+  (nové klíče generátoru).
+- **Ověřeno ve skutečném prohlížeči** (headless Chromium 160, Playwright 1.66): vzorové weby `example.web`
+  a `example-db.web` a web z tutoriálu s politikou generátoru — stránky, AJAX odkazy a formuláře
+  `pwe.js` (token v hlavičce i v těle, chybové stavy v messengeru, `AjaxRedirect`), řazení a stránkování
+  tabulek `DBTable` bez načtení stránky, formulář v obsahu vyměněném AJAXem, rámec stránky `responsive`;
+  žádné porušení CSP ani chyba JavaScriptu. Ověřen i úklid staré cookie s atributem `domain`
+  (`http.cookie_legacy_cleanup`) a odmítnutí cizího id session.
+
+**Dokumentace — tutoriál `docs/12`** (2026-12-13): web Úkolníček byl podle textu znovu postaven nad
+enginem 3.0.0 a prošel kroky z kapitoly 9 proti běžícímu stacku s MariaDB i PostgreSQL (75 kontrol,
+v logu žádné `[E]`). Opraveno: akce `default`, `add`, `toggle` a `error` stránky `ukoly` a akce `default`
+úvodní stránky končí příkazem `return` (zlaté pravidlo 10; dosud vracely hodnotu posledního příkazu),
+sekce `web` odpovídá výstupu generátoru (`email_admin` s adresou, která projde `is_email`). V `docs/18`
+opravena poznámka o úrovni validačních chyb v logu (`[W]`, ne `[E]`).
+
 **Nástroje, generátor, vzorové weby, nasazení:**
 
 - **`make new`** zakládá web s bezpečnými výchozími hodnotami: `pwe.development => 0`, upload vypnutý
@@ -414,13 +994,17 @@ v `docs/03-struktura-webu.md`):
 oprav výše, včetně běhu přes skutečný FastCGI socket) a `33-example-docs.t` (stránky dokumentace: shoda
 zdroj = generátor = vzorové weby, konvence, běh stránek; volitelně proti skutečné databázi s
 `PWE_TEST_DOCS_DB=<profil>:<host>`) a `34-resource-bundle-cache.t` (cache resource bundlů);
-`PWE/t/18-pwecreator.t` zrušen. Celá sada má 34 souborů.
+`PWE/t/18-pwecreator.t` zrušen. Společný základ loaderů hlídá `35-loader.t` (dědičnost, nezměněný seznam metod
+a signatur, hledání modulů, záznamy v logu, chování po pádu, kostra kontrol `exist` / `validate` / `unique`),
+zpevnění z 2026-12-13 `36-hardening.t` (přísný režim session, hlavičky CSP a HSTS). Celá sada má 36 souborů.
 
-**Co zůstává** (podrobně `docs/20-faq.md`, „Známá omezení“): engine neposílá `Content-Security-Policy` ani
-`Strict-Transport-Security` (patří do webserveru nebo do `http.security_headers`), nemá omezení počtu pokusů
-(rate limiting) a hlavičku `X-Request-Id` do odpovědi nevrací; session id správného tvaru přijme, i když ho
-nevydal — po přihlášení proto vždy volej `regenerateSid`; image nenastavují neprivilegovaného uživatele
-(`USER`), proces enginu v nich běží jako root, pokud to nasazení nezmění.
+**Co zůstává** (podrobně `docs/20-faq.md`, „Známá omezení“): engine nemá omezení počtu pokusů (rate
+limiting) a hlavičku `X-Request-Id` do odpovědi nevrací. `Content-Security-Policy` a
+`Strict-Transport-Security` posílá jen s klíči `http.csp` a `http.hsts`, cizí id session odmítá jen
+s `pwe.session_strict => 1` a pod neprivilegovaným uživatelem běží jen image webu s `Dockerfile` z nové
+šablony (oddíl „Zpevnění“ výše, 2026-12-13) — web ze starší verze generátoru tyto klíče ani instrukci
+`USER` nemá, dokud si je nedoplní; po přihlášení dál vždy volej `regenerateSid`. Závislostní image
+(`pwe-base`, `pwe-<profil>`, `pwe-debugger`) běží jako root.
 
 ## 2.2.2 — 2026-11-16
 

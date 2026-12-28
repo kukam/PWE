@@ -8,6 +8,9 @@
 /META.json
 /MYMETA.*
 /TODO.txt
+# pracovni poznamky k auditu (otevrene body vcetne zranitelnosti) a mistni pomocne skripty - nikdy do gitu
+/TODO.md
+/audit/
 *.o
 *.pm.tdy
 *.bs
@@ -16,21 +19,6 @@
 # naklonovany do webapps/<web>); verzovane jsou jen vzorove weby a README.
 webapps/*
 !webapps/README.md
-!webapps/.htaccess
-!webapps/example.web/
-!webapps/example-db.web/
-
-# docasna data webu (i ve vzorovych webech)
-webapps/*/ramdisk
-webapps/*/temp
-webapps/*/log
-webapps/*/uploadfile
-webapps/*/sessions
-webapps/*/conf/database.conf
-webapps/*/conf/local.env
-
-# historicke weby - jen ke cteni, mimo git
-webapps-example/
 
 # testy enginu - docasna data fixture aplikaci
 PWE/t/fixtures/app*/ramdisk/

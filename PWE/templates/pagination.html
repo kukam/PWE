@@ -1,0 +1,37 @@
+[%# Strankovani libovolneho seznamu (Bootstrap 5 .pagination).
+    pager = vysledek $WEB->paginate, param = nazev parametru adresy s cislem strany (vychozi "p"),
+    args = ostatni parametry adresy (page, func, filtr), class = dalsi tridy seznamu ("justify-content-center").
+    Texty ovladacich prvku: rb.pagination.nav / prev / next, jinak vestavene v jazyce requestu. %]
+[% IF pager AND pager.pages > 1 %]
+[% SET pg_param = param || 'p' %]
+[% SET pg_args = {} %]
+[% CALL pg_args.import(args) IF args %]
+[% SET pg_class = 'pagination' %]
+[% SET pg_class = pg_class _ ' ' _ class IF class %]
+<nav aria-label="[% rb.pagination.nav || pager.labels.nav | html %]">
+    <ul class="[% pg_class | html %]">
+        [% IF pager.prev %]
+        [% pg_args.$pg_param = pager.prev %]
+        <li class="page-item"><a class="page-link" rel="prev" href="[% pwe.url(pg_args) | html %]" aria-label="[% rb.pagination.prev || pager.labels.prev | html %]">&laquo;</a></li>
+        [% ELSE %]
+        <li class="page-item disabled"><span class="page-link" aria-hidden="true">&laquo;</span></li>
+        [% END %]
+        [% FOREACH pg_n IN pager.list %]
+        [% IF NOT pg_n %]
+        <li class="page-item disabled"><span class="page-link">&hellip;</span></li>
+        [% ELSIF pg_n == pager.page %]
+        <li class="page-item active" aria-current="page"><span class="page-link">[% pg_n | html %]</span></li>
+        [% ELSE %]
+        [% pg_args.$pg_param = pg_n %]
+        <li class="page-item"><a class="page-link" href="[% pwe.url(pg_args) | html %]">[% pg_n | html %]</a></li>
+        [% END %]
+        [% END %]
+        [% IF pager.next %]
+        [% pg_args.$pg_param = pager.next %]
+        <li class="page-item"><a class="page-link" rel="next" href="[% pwe.url(pg_args) | html %]" aria-label="[% rb.pagination.next || pager.labels.next | html %]">&raquo;</a></li>
+        [% ELSE %]
+        <li class="page-item disabled"><span class="page-link" aria-hidden="true">&raquo;</span></li>
+        [% END %]
+    </ul>
+</nav>
+[% END %]

@@ -1,6 +1,6 @@
 #!/usr/bin/env perl
 # Ladici vstup enginu debug.cgi (VS Code debugger + nginx location /debug.cgi) nad fixture webem app2
-# (dva koreny, bez databaze) - nezavisle na vzorovych webech ve webapps/:
+# (dva koreny, bez databaze):
 #   - CGI rezim: stejna stranka jako pres pwe.fcgi, shoda SCRIPT_FILENAME s nazvem skriptu
 #   - spusteni relativni cestou (regrese: do FILE hledalo cestu v @INC a skript skoncil tise s kodem 0)
 #   - chyba pri startu enginu se propise do navratoveho kodu stejne jako u pwe.fcgi

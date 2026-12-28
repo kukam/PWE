@@ -14,11 +14,21 @@ Libs::Log - logovani s urovnemi, filtry podle paketu a merenim casu (delay)
     Metoda sendErrorReport posila e-mailem report o padu modulu (vyuziva Libs::Send
     a conf pwe.smtp_servers) - bez tajnych udaju z prostredi.
 
+    S conf log.format => "json" je kazdy zaznam jeden objekt JSON na radku (pro sberace logu):
+
+      {"ts":"2026-12-27T15:36:01.123+01:00","level":"error","pid":12,"rid":"aB3x","ip":"10.0.0.7",
+       "src":"Pages::kosik::kosik:88","msg":"..."}
+
+    level je error | warning | info | debug | delay | audit; zaznam requestu (metoda request)
+    a auditni zaznam (metoda audit) maji dalsi pole. Text je vzdy platne UTF-8 (neplatne bajty
+    se nahradi znakem U+FFFD).
+
 =cut
 
 use strict;
 use IO::Handle;
 use Time::HiRes;
+use POSIX ();
 
 my ($CONF);
 
@@ -63,6 +73,8 @@ sub new {
         'ip'         => '127.0.0.1',
         'rid'        => '-',
         'sink'       => 'file',
+        'format'     => ((lc($CONF->getValue("log", "format", "text") || '') eq 'json') ? 'json' : 'text'),
+        'uid'        => undef,
     };
 
     if (!$logout) {
@@ -196,6 +208,109 @@ sub debug {
     return $self->_log(4, "[D]", 'debug', $msg);
 }
 
+=head2 B<[Public] setUser($uid)>
+
+    Zapamatuje si id prihlaseneho uzivatele tohoto requestu pro auditni zaznamy a pro log ve
+    formatu JSON (pole uid). Vola Libs::User (setUid, zacatek requestu); undef = neprihlaseny.
+
+=cut
+
+sub setUser {
+    my ($self, $uid) = @_;
+    $self->{'uid'} = ((defined($uid) and !ref($uid) and length($uid)) ? $uid : undef);
+}
+
+=head2 B<[Public] audit($udalost,%pole)>
+
+    Auditni zaznam: kdo, kdy a odkud provedl zmenu, kterou je potreba umet dohledat (prihlaseni,
+    zmena prav, smazani zaznamu, export dat). Zapise se pri kazde urovni logu krome 0 a filtry
+    podle paketu se na nej nevztahuji; conf log.audit => 0 ho vypina.
+
+    $LOG->audit('order.delete', id => $id, reason => $duvod);
+
+    Zaznam: "[A] Paket:radek :: audit event:order.delete uid:5 id:17 reason:\"na zadost\"" - nazev
+    udalosti a nazvy poli jen ze znaku A-Z a-z 0-9 . _ : - (jine se nahradi podtrzitkem), hodnoty
+    na jednom radku, nejvys 120 znaku, tajne (podle nazvu pole, viz mask) jako ***. Pole uid se
+    doplni z prihlaseneho uzivatele, kdyz ho volajici nepreda. Ve formatu JSON jsou pole v objektu
+    "fields". Vraci 1, kdyz se zaznam zapsal.
+
+=cut
+
+sub audit {
+    my ($self, $event, @rest) = @_;
+
+    return 0 if ($self->{'loglevel'} < 1 or $self->{'sink'} eq 'null');
+    return 0 unless ($CONF->getValue("log", "audit", 1));
+
+    my %fields = ((@rest % 2) ? (@rest, undef) : @rest);
+    $fields{'uid'} = $self->{'uid'} if (!exists($fields{'uid'}) and defined($self->{'uid'}));
+
+    $event = '-' unless (defined($event) and !ref($event) and length($event));
+    $event =~ s/[^A-Za-z0-9._:\-]/_/g;
+    $event = substr($event, 0, 64);
+
+    my (%clean, @order);
+    foreach my $name (sort { ($a eq 'uid' ? 0 : 1) <=> ($b eq 'uid' ? 0 : 1) or $a cmp $b } keys %fields) {
+        (my $key = $name) =~ s/[^A-Za-z0-9._:\-]/_/g;
+        next unless (length($key));
+        my $value = $fields{$name};
+        $value = join(',', map { defined($_) ? "$_" : '' } @{$value}) if (ref($value) eq 'ARRAY');
+        $value = '' if (ref($value));
+        next if (exists($clean{$key}));
+        $clean{$key} = $self->mask($key, $value);
+        push(@order, $key);
+    }
+
+    my @caller = caller;
+    my $who    = sprintf("%s:%d", $caller[0], $caller[2]);
+
+    my $text = "audit event:$event";
+    foreach my $key (@order) {
+        my $value = $clean{$key};
+        if ($value eq '' or $value =~ /[\s"']/) {
+            $value =~ s/"/\\"/g;
+            $value = "\"$value\"";
+        }
+        $text .= " $key:$value";
+    }
+
+    $self->write("[A]", "$who :: $text", { 'src' => $who, 'msg' => 'audit', 'event' => $event, 'fields' => \%clean });
+    return 1;
+}
+
+=head2 B<[Public] request(%pole)>
+
+    Zaznam o obslouzenem requestu (uroven info; vola pwe.fcgi na konci requestu): method, page,
+    func, result (text vysledku), script, status (stavovy kod odpovedi) a time (doba v sekundach).
+    Text: "Page printed : PID:.. page:.. func:.. result:'..' script:'..' method:.. status:.. time:..s";
+    ve formatu JSON jsou hodnoty samostatna pole a doba je duration_ms. Vraci 1, kdyz se zapsal.
+
+=cut
+
+sub request {
+    my ($self, %f) = @_;
+
+    return 0 if ($self->{'loglevel'} < 3 or $self->{'sink'} eq 'null');
+
+    my @caller = caller;
+    my $who    = sprintf("%s:%d", $caller[0], $caller[2]);
+    return 0 unless ($self->filterLog('info', $who));
+
+    foreach my $key (qw(page func result script method)) {
+        $f{$key} = (defined($f{$key}) ? $self->mask(undef, $f{$key}) : '-');
+    }
+    my $status = ((defined($f{'status'}) and $f{'status'} =~ /\A[0-9]{3}\z/) ? $f{'status'} + 0 : 0);
+    my $time   = ((defined($f{'time'}) and $f{'time'} =~ /\A[0-9]+(?:\.[0-9]+)?(?:e-?[0-9]+)?\z/i) ? $f{'time'} + 0 : 0);
+
+    my $text = "Page printed : PID:$$ page:$f{'page'} func:$f{'func'} result:'$f{'result'}' script:'$f{'script'}' method:$f{'method'}" . " status:$status time:" . sprintf('%.3f', $time) . "s";
+
+    $self->write("[I]", "$who :: $text", {
+        'src'  => $who, 'msg' => 'request', 'method' => $f{'method'}, 'page' => $f{'page'}, 'func' => $f{'func'},
+        'result' => $f{'result'}, 'script' => $f{'script'}, 'status' => $status, 'duration_ms' => int($time * 1000 + 0.5),
+    });
+    return 1;
+}
+
 =head2 B<[Private] _log($level,$tag,$method,$msg)>
 
     Spolecne telo metod error/warning/info/debug. Nejdriv overi uroven a cil zapisu, teprve potom
@@ -215,7 +330,8 @@ sub _log {
 
     return 0 unless ($self->filterLog($method, $who));
 
-    $self->write($tag, "$who :: " . $self->_maskText(defined($msg) ? $msg : ''));
+    my $text = $self->_maskText(defined($msg) ? $msg : '');
+    $self->write($tag, "$who :: $text", { 'src' => $who, 'msg' => $text });
     return 1;
 }
 
@@ -353,7 +469,10 @@ sub delay {
     my $start = $queue->{$key}->[0];
     my $stop  = Time::HiRes::time();
     my $delay = sprintf "%.5f", ($stop - $start);
-    $self->write("[d]", "$who :: " . $self->_maskText("$key :: $text") . " [ delay : $delay/s ]") if ($self->{'sink'} ne 'null' and $delay >= $CONF->getValue("log", "log_delay_minimum", 0) and $self->filterLog('delay', $who));
+    if ($self->{'sink'} ne 'null' and $delay >= $CONF->getValue("log", "log_delay_minimum", 0) and $self->filterLog('delay', $who)) {
+        my $what = $self->_maskText("$key :: $text");
+        $self->write("[d]", "$who :: $what [ delay : $delay/s ]", { 'src' => $who, 'msg' => $what, 'duration_ms' => int($delay * 1000 + 0.5) });
+    }
     delete $queue->{$key};
     return $delay;
 }
@@ -454,28 +573,35 @@ sub _oneLine {
     return $text;
 }
 
-=head2 B<[Private] write($who,$text)>
+=head2 B<[Private] write($who,$text,$pole)>
 
     Fyzicky zapis jednoho radku "[cas] ip [pid:id requestu] [X] text" na standardni vystup procesu,
     STDERR nebo do souboru (soubor zustava otevreny; po smazani nebo rotaci prejmenovanim se otevre
     znovu). Text se pred zapisem prevede na jeden radek (_oneLine) a zkrati na conf
     log.max_line_length znaku (vychozi 16384, 0 = bez omezeni); tajne hodnoty nahrazuji uz volajici
     metody (_maskText nad textem zpravy, ne nad oznacenim volajiciho).
+    S conf log.format => "json" se misto toho zapise objekt JSON (_jsonLine) z hashe $pole
+    (src, msg a dalsi pole zaznamu); bez $pole je msg cely text.
     Nikdy die: kdyz zapis selze, zaznam jde na STDERR a soubor se zkusi znovu pri dalsim zaznamu.
 
 =cut
 
 sub write {
-    my ($self, $who, $text) = @_;
+    my ($self, $who, $text, $fields) = @_;
 
-    $text = $self->_oneLine("$who " . (defined($text) ? $text : ''));
+    my $line;
+    if ($self->{'format'} eq 'json') {
+        $line = $self->_jsonLine($who, $text, $fields);
+    } else {
+        $text = $self->_oneLine("$who " . (defined($text) ? $text : ''));
 
-    my $max = $CONF->getValue("log", "max_line_length", 16384);
-    if ($max and $max =~ /^\d+$/ and length($text) > $max) {
-        $text = substr($text, 0, $max) . "...[+" . (length($text) - $max) . "]";
+        my $max = $CONF->getValue("log", "max_line_length", 16384);
+        if ($max and $max =~ /^\d+$/ and length($text) > $max) {
+            $text = substr($text, 0, $max) . "...[+" . (length($text) - $max) . "]";
+        }
+
+        $line = "[" . scalar(localtime(time)) . "] $self->{'ip'} [$$:$self->{'rid'}] $text\n";
     }
-
-    my $line = "[" . scalar(localtime(time)) . "] $self->{'ip'} [$$:$self->{'rid'}] $text\n";
     my $sink = $self->{'sink'};
 
     if ($sink eq 'stdout') {
@@ -499,6 +625,91 @@ sub write {
 
     print STDERR $line;
     return 1;
+}
+
+=head2 B<[Private] _jsonLine($tag,$text,$pole)>
+
+    Vraci zaznam jako objekt JSON na jednom radku: ts (cas s milisekundami a posunem pasma), level,
+    pid, rid, ip, uid (jen prihlaseny), src (paket:radek), msg a dalsi pole z $pole (cisla jako
+    cisla, vnoreny hash "fields" jako objekt retezcu). msg se zkrati na conf log.max_line_length.
+
+=cut
+
+sub _jsonLine {
+    my ($self, $tag, $text, $fields) = @_;
+
+    my %level = ('E' => 'error', 'W' => 'warning', 'I' => 'info', 'D' => 'debug', 'd' => 'delay', 'A' => 'audit');
+    my $letter = ((defined($tag) and $tag =~ /\A\[(.)\]\z/) ? $1 : '');
+
+    my %f = ((ref($fields) eq 'HASH') ? %{$fields} : ('msg' => $text));
+    my $msg = (defined($f{'msg'}) ? "$f{'msg'}" : '');
+    my $max = $CONF->getValue("log", "max_line_length", 16384);
+    if ($max and $max =~ /^\d+$/ and length($msg) > $max) {
+        $msg = substr($msg, 0, $max) . "...[+" . (length($msg) - $max) . "]";
+    }
+
+    my $now = Time::HiRes::time();
+    my @lt  = localtime(int($now));
+    my $off = POSIX::strftime('%z', @lt);
+    $off =~ s/\A([+\-][0-9]{2})([0-9]{2})\z/$1:$2/;
+    my $ts = POSIX::strftime('%Y-%m-%dT%H:%M:%S', @lt) . sprintf('.%03d', int(($now - int($now)) * 1000)) . $off;
+
+    my @out = (
+        '"ts":' . $self->_jsonString($ts),
+        '"level":' . $self->_jsonString($level{$letter} || 'info'),
+        '"pid":' . ($$ + 0),
+        '"rid":' . $self->_jsonString($self->{'rid'}),
+        '"ip":' . $self->_jsonString($self->{'ip'}),
+    );
+    push(@out, '"uid":' . $self->_jsonString($self->{'uid'})) if (defined($self->{'uid'}));
+    push(@out, '"src":' . $self->_jsonString($f{'src'}))       if (defined($f{'src'}));
+    push(@out, '"msg":' . $self->_jsonString($msg));
+
+    foreach my $key (sort keys %f) {
+        next if ($key eq 'src' or $key eq 'msg');
+        my $value = $f{$key};
+        if (ref($value) eq 'HASH') {
+            push(@out, $self->_jsonString($key) . ':{' . join(',', map { $self->_jsonString($_) . ':' . $self->_jsonString($value->{$_}) } sort keys %{$value}) . '}');
+        } elsif (defined($value) and !ref($value) and ($key eq 'status' or $key eq 'duration_ms') and $value =~ /\A[0-9]{1,15}\z/) {
+            push(@out, $self->_jsonString($key) . ':' . ($value + 0));
+        } else {
+            push(@out, $self->_jsonString($key) . ':' . $self->_jsonString(ref($value) ? '' : $value));
+        }
+    }
+
+    return '{' . join(',', @out) . "}\n";
+}
+
+=head2 B<[Private] _jsonString($text)>
+
+    Vraci text jako retezec JSON v uvozovkach: ridici znaky jako \uXXXX, platne sekvence UTF-8
+    beze zmeny, neplatne bajty jako U+FFFD. undef dava "".
+
+=cut
+
+sub _jsonString {
+    my ($self, $text) = @_;
+
+    $text = '' unless (defined($text));
+    $text = "$text";
+    utf8::encode($text) if ($text =~ /[^\x00-\xff]/);
+
+    my $out = '';
+    while (length($text)) {
+        if ($text =~ s/\A([\x20\x21\x23-\x5b\x5d-\x7e]+)//) {
+            $out .= $1;
+        } elsif ($text =~ s/\A(["\\])//) {
+            $out .= "\\$1";
+        } elsif ($text =~ s/\A((?:[\xc2-\xdf][\x80-\xbf]|\xe0[\xa0-\xbf][\x80-\xbf]|[\xe1-\xec\xee\xef][\x80-\xbf]{2}|\xed[\x80-\x9f][\x80-\xbf]|\xf0[\x90-\xbf][\x80-\xbf]{2}|[\xf1-\xf3][\x80-\xbf]{3}|\xf4[\x80-\x8f][\x80-\xbf]{2})+)//) {
+            $out .= $1;
+        } elsif ($text =~ s/\A([\x00-\x1f\x7f])//) {
+            $out .= sprintf('\\u%04x', ord($1));
+        } else {
+            substr($text, 0, 1, '');
+            $out .= "\xef\xbf\xbd";
+        }
+    }
+    return "\"$out\"";
 }
 
 =head2 B<[Private] _fileHandle()>

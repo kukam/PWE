@@ -1,8 +1,8 @@
 #!/bin/bash
 # Entrypoint image PWE. Stage base (PWE/docker/Dockerfile) ho instaluje do /usr/local/bin/entrypoint.sh
 # a dedi ho vsechny image z pwe-base odvozene: zavislostni image pwe-mariadb, pwe-mysql, pwe-postgres a
-# pwe-debugger i image webu vcetne image vzorovych webu pwe-example-* (Dockerfile webu ENTRYPOINT
-# nenastavuje a web zadnou vlastni kopii tohoto souboru nema).
+# pwe-debugger i image webu (Dockerfile webu ENTRYPOINT nenastavuje a web zadnou vlastni kopii tohoto
+# souboru nema).
 #
 # V adresari webu (aktualni adresar obsahuje conf/web.conf - WORKDIR image webu, working_dir sluzby
 # v docker-compose.yml) pred spustenim prikazu:
@@ -23,20 +23,6 @@
 #     -e PWE_PROFILE=postgres v image z pwe-mariadb, databazovy profil v image z pwe-base): engine by na to
 #     prisel az pri pripojovani k databazi. Profily mariadb a mysql potrebuji DBD::mysql (pwe-mariadb,
 #     pwe-mysql), postgres DBD::Pg (pwe-postgres); pwe-debugger ma oba, pwe-base zadny.
-# Jedno varovani se profilu netyka:
-#   - jako server (je nastavena FCGI_SOCKET_PATH) se spousti vzorovy web zapeceny v image - image
-#     pwe-example-static | pwe-example-mariadb | pwe-example-mysql | pwe-example-postgres, nebo jiny image
-#     sestaveny Dockerfilem vzoroveho webu. Vzorovy web je ukazka: jeho stranky s priklady (formulare,
-#     nahravani souboru) jsou dostupne komukoli, do verejneho provozu nepatri. Rozpozna se bez zvlastni znacky
-#     v image (image vzorovych webu stavi stejna sablona Dockerfile jako kazdy jiny web):
-#       1. adresar webu se jmenuje example.web nebo example-db.web (jmena vzorovych webu repozitare enginu),
-#       2. engine je zapeceny v image, neni to pracovni kopie repozitare: v koreni enginu (PWE_CONF_pwe_core,
-#          vychozi /PWE/PWE) je pwe.fcgi a NENI tam docker/entrypoint.sh (zdroj tohoto skriptu). Dockerfile
-#          webu adresar PWE/docker do image nekopiruje, pracovni kopie ho ma vzdy - ve vyvojovem stacku
-#          (mount repozitare do /PWE) a v nastrojich se proto nevaruje.
-#     Jednorazovy request v rezimu CGI (bez FCGI_SOCKET_PATH) a jine prikazy (perl -v, sh) varovani take
-#     nevypisuji. Vlastni web pojmenovany example.web nebo example-db.web by varovani dostal take - tato
-#     jmena patri vzorovym webum.
 #
 # Mimo adresar webu (napr. docker run pwe-base perl -v) jen spusti prikaz.
 
@@ -116,25 +102,6 @@ check_database_driver() {
     return 0
 }
 
-# Varuje, kdyz se jako server spousti vzorovy web zapeceny v image (pwe-example-*; rozpoznani viz zahlavi):
-# adresar webu example.web nebo example-db.web, engine v image a ne z pracovni kopie repozitare (v koreni
-# enginu je pwe.fcgi a neni docker/entrypoint.sh) a start serveru (engine je server jen s FCGI_SOCKET_PATH,
-# bez ni obslouzi jeden request a skonci).
-check_sample_web() {
-    local web="${PWD##*/}"
-    local core="${PWE_CONF_pwe_core:-/PWE/PWE}"
-    core="${core%/}"
-    case "${web}" in
-        example.web | example-db.web) ;;
-        *) return 0 ;;
-    esac
-    if [ -z "${FCGI_SOCKET_PATH:-}" ] || [ ! -f "${core}/pwe.fcgi" ] || [ -e "${core}/docker/entrypoint.sh" ]; then
-        return 0
-    fi
-    warn "bezi vzorovy web ${web} zapeceny v image (ukazka: stranky s priklady vcetne nahravani souboru jsou dostupne komukoli) - neni urcen pro verejny provoz; image vlastniho webu stav podle webapps/<web>/Dockerfile"
-    return 0
-}
-
 if [ -f conf/web.conf ]; then
     case "${PWE_PROFILE:-}" in
         mariadb | mysql | postgres)
@@ -155,8 +122,6 @@ if [ -f conf/web.conf ]; then
     for dir in ramdisk/templates sessions uploadfile log; do
         mkdir -p "${dir}" 2>/dev/null || true
     done
-
-    check_sample_web
 fi
 
 exec "$@"

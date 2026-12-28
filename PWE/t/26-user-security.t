@@ -587,7 +587,7 @@ SKIP: {
     my $probe = upload_request(['f', 'probe.txt', 'x']);
     my $pfh   = ($probe ? $probe->param('f') : undef);
     $U->flush();
-    skip('CGI.pm multipart parsovani v tomto prostredi nefunguje', 60) unless (defined($pfh) and ref($pfh));
+    skip('CGI.pm multipart parsovani v tomto prostredi nefunguje', 67) unless (defined($pfh) and ref($pfh));
 
     # --- vychozi chovani bez 5. argumentu ---
     remove_tree($UPDIR);
@@ -683,6 +683,43 @@ SKIP: {
     ok(!defined($err), 'ext: vyslovne povolena pripona html projde') or diag($err);
     ($err, $names) = upload_one('x.php.png', 'x', 1, {ext => ['png']});
     is($err, 'error_file_type', 'ext: spustitelna pripona uprostred jmena je odmitnuta i s povolenou koncovkou');
+
+    # --- chyba navstevnika neni chyba aplikace: v logu ma uroven z log.validation_level, ne [E] ---
+    {
+        my $logf  = "${APP}ramdisk/security.log";
+        my $lines = sub { my $from = shift; return [grep { /SaveUploadFile/ } split(/\n/, substr(slurp($logf), $from))]; };
+        my $from  = length(slurp($logf));
+        remove_tree($UPDIR);
+        upload_one('skript.php', 'x', 1);
+        upload_one('big.txt', 'x' x 2000, 1, {max_size => 1000});
+        upload_one('obr.gif', 'x', 1, {ext => ['jpg']});
+        upload_request(['f', 'a.txt', 'A'], ['f', 'b.txt', 'B']);
+        $U->saveUploadFile('f', $APP, 'ramdisk/upload/', 1, {max_files => 1});
+        $U->flush();
+        upload_one('dup.txt', 'x', 1);
+        upload_one('dup.txt', 'x', 0);
+        my $l = $lines->($from);
+        is(scalar(grep { /\[W\]/ and /not allowed|too big|max_files|file exists/ } @{$l}), 5, 'upload: nepovoleny typ, velikost, pocet a existujici nazev jsou v logu jako varovani') or diag(join("\n", @{$l}));
+        is(scalar(grep { /\[E\]/ } @{$l}), 0, 'upload: chyba navstevnika neni v logu jako [E]') or diag(join("\n", grep { /\[E\]/ } @{$l}));
+        like(join("\n", @{$l}), qr/\[W\] Libs::User:\d+ :: SaveUploadFile, file name or type is not allowed/, 'upload: zaznam nese misto v Libs::User, kde chyba vznikla');
+
+        $from = length(slurp($logf));
+        PWE::TestEnv::request($E, env => {REQUEST_METHOD => 'POST'});
+        my ($eerr) = $U->saveUploadFile('f', $APP, 'ramdisk/upload/', 1);
+        PWE::TestEnv::finish($E);
+        is($eerr, 'error_parameter_is_empty', 'upload: pole bez souboru -> error_parameter_is_empty');
+        $l = $lines->($from);
+        like(join("\n", @{$l}), qr/\[I\] Libs::User:\d+ :: SaveUploadFile, parameter:f is empty/, 'upload: pole bez souboru (nepovinny soubor) je v logu jen jako informace') or diag(join("\n", @{$l}));
+        is(scalar(grep { /\[[EW]\]/ } @{$l}), 0, 'upload: pole bez souboru neni chyba ani varovani');
+
+        {
+            local $E->{'CONF'}->{'log'}->{'validation_level'} = 'error';
+            $from = length(slurp($logf));
+            upload_one('skript.php', 'x', 1);
+            like(join("\n", @{$lines->($from)}), qr/\[E\] Libs::User:\d+ :: SaveUploadFile, file name or type is not allowed/, 'upload: log.validation_level = error vraci uroven [E]');
+        }
+        remove_tree($UPDIR);
+    }
 
     remove_tree($UPDIR);
     ($err, $names) = upload_one('big.txt', 'x' x 2000, 1, {max_size => 1000});
@@ -1043,7 +1080,7 @@ SKIP: {
         local $C->{'pwe'}->{'development'} = 1;
         PWE::TestEnv::request($E);
         $A->newRequest();
-        ok($U->existGroup('admin'),  'pwe.development = 1: skupina admin (chovani vzorovych webu)');
+        ok($U->existGroup('admin'),  'pwe.development = 1: skupina admin (sluzba UserAccount enginu)');
         ok(!$U->existGroup('guest'), '... a bez skupiny guest');
 
         $A->setLanguage('XX' x 30);
@@ -1054,6 +1091,38 @@ SKIP: {
         $A->flush();
         PWE::TestEnv::finish($E);
     }
+}
+
+# G9: request bez ukladane session (uloha z prikazove radky) tabulku session necte ani nemeni
+{
+    my $EN = MockEntities26->new;
+    my $S  = Services::Session::Session->new($C, $LOG, $V, undef, $EN, $U, $W);
+    is($U->isSessionless(),   0, 'isSessionless: vychozi 0');
+    is($U->setSessionless(1), 1, 'setSessionless(1)');
+    PWE::TestEnv::request($E);
+    my $sid = $U->getSid();
+    my $h   = $S->newSession();
+    is($h->{'sid'}, $sid, 'bez ukladane session: newSession vraci data se sid requestu');
+    $S->setValue('messenger', '<p>x</p>');
+    is($S->getValue('messenger'), '<p>x</p>', '... hodnoty plati do konce requestu');
+    my $new = $S->regenerate();
+    isnt($new, $sid, '... regenerate vymeni sid');
+    is($S->getValue('sid'),       $new,       '... i v datech session');
+    is($S->getValue('messenger'), '<p>x</p>', '... a hodnoty zachova');
+    $S->destroySession();
+    is($S->getValue('messenger'), undef, '... destroySession data zahodi');
+    $S->flush();
+    is($EN->{'created'}, 0, '... entita session se nevytvari');
+    is_deeply($EN->{'sql'}, [], '... zadny zapis do tabulky session');
+    is($S->getValue('sid'), undef, '... flush data zahodi');
+    PWE::TestEnv::finish($E);
+
+    is($U->setSessionless(0), 0, 'setSessionless(0)');
+    PWE::TestEnv::request($E);
+    $S->newSession();
+    $S->flush();
+    is(scalar(grep { /^INSERT/ } @{$EN->{'sql'}}), 1, '... session se zase uklada');
+    PWE::TestEnv::finish($E);
 }
 
 # =====================================================================================================

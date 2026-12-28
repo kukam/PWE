@@ -1,0 +1,24 @@
+[% # RESOURCE BUNDLE (CZE) - e-maily sluzby Accounts; mista %{web}, %{email}, %{name}, %{minutes}, %{hours} doplnuje sluzba %]
+[% # %{name} = jmeno uctu; bez jmena a v e-mailu s potvrzenim registrace jeho adresa %]
+
+[% SET rb.accounts.mail_hello = "Dobrý den," %]
+[% SET rb.accounts.mail_signature = "%{web}" %]
+
+[% SET rb.accounts.mail_verify_subject = "Potvrzení e-mailu – %{web}" %]
+[% SET rb.accounts.mail_verify_intro = "na webu %{web} byl pro adresu %{email} založen účet. Registraci dokončíte na této adrese heslem, které jste při ní zvolili:" %]
+[% SET rb.accounts.mail_verify_note = "Odkaz platí %{hours} hodin a lze ho použít jen jednou. Pokud jste se neregistrovali, tento e-mail ignorujte – účet bez potvrzení nelze použít." %]
+
+[% SET rb.accounts.mail_reset_subject = "Nové heslo – %{web}" %]
+[% SET rb.accounts.mail_reset_intro = "pro účet %{email} na webu %{web} byla vyžádána změna hesla. Nové heslo nastavíte na této adrese:" %]
+[% SET rb.accounts.mail_reset_note = "Odkaz platí %{minutes} minut a lze ho použít jen jednou. Pokud jste o změnu hesla nežádali, tento e-mail ignorujte – heslo zůstává stejné." %]
+
+[% SET rb.accounts.mail_invite_subject = "Pozvánka – %{web}" %]
+[% SET rb.accounts.mail_invite_intro = "na webu %{web} pro vás byl založen účet %{email}. Heslo si nastavíte na této adrese:" %]
+[% SET rb.accounts.mail_invite_note = "Odkaz platí %{hours} hodin a lze ho použít jen jednou." %]
+
+[% SET rb.accounts.mail_exists_subject = "Registrace – %{web}" %]
+[% SET rb.accounts.mail_exists_intro = "někdo se pokusil zaregistrovat adresu %{email} na webu %{web}. Tato adresa už účet má, proto se nic nezměnilo. Pokud jste to byli vy a neznáte heslo, nové si vyžádáte na této adrese:" %]
+[% SET rb.accounts.mail_exists_note = "Pokud jste to nebyli vy, tento e-mail ignorujte." %]
+
+[% # POZOR: soubor rb*.tmpl musi koncit prazdnym radkem (bug parseru) %]
+

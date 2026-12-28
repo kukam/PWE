@@ -14,7 +14,7 @@ my ([% variables %]);
 
     Konstruktor stranky (vola ho loader pri startu enginu). Registruje akce
     (?page=[% pagename %]&func=<akce>) a jejich validaci:
-      default - vykresli [% pages_dir %]/[% pagename %]/main.html
+      default - [% IF defsitename %]vykresli [% pages_dir %]/[% pagename %]/main.html[% ELSE %]odpovi prostym textem[% END %]
 
 =cut
 
@@ -50,7 +50,8 @@ sub Site_[% defsitename %] {
 [% END %][% FOREACH s = services %]
 =head2 B<[Private] Service_[% s %]($service)>
 
-    Injektaz sluzby [% s %] (vola loader).
+    Injektaz sluzby [% s %] (vola loader)[% IF s == userservice %] - nahradi $USER objektem se stejnym API jako
+    Libs::User, rozsirenym o ucet a skupiny uzivatele[% END %].
 
 =cut
 
@@ -67,20 +68,20 @@ sub KOMODO {
     require Libs::Validate;
     require Libs::MyDBI;
     require Libs::Entities;
-    require Libs::User;
-    require [% IF defsitename %][% sites_dir %]::[% defsitename %]::[% defsitename %];[% ELSE %]Libs::Web;[% END %][% FOREACH s = services %]
+    require [% IF userservice %][% services_dir %]::[% userservice %]::[% userservice %][% ELSE %]Libs::User[% END %];
+    require [% IF defsitename %][% sites_dir %]::[% defsitename %]::[% defsitename %];[% ELSE %]Libs::Web;[% END %][% FOREACH s = services %][% NEXT IF s == userservice %]
     require [% services_dir %]::[% s %]::[% s %];[% END %]
     $CONF     = new Libs::Config;
     $LOG      = new Libs::Log;
     $VALIDATE = new Libs::Validate;
     $DBI      = new Libs::MyDBI;
     $ENTITIES = new Libs::Entities;
-    $USER     = new Libs::User;
-    $WEB      = new [% IF defsitename %][% sites_dir %]::[% defsitename %]::[% defsitename %];[% ELSE %]Libs::Web;[% END %][% FOREACH s = services %]
+    $USER     = new [% IF userservice %][% services_dir %]::[% userservice %]::[% userservice %][% ELSE %]Libs::User[% END %];
+    $WEB      = new [% IF defsitename %][% sites_dir %]::[% defsitename %]::[% defsitename %];[% ELSE %]Libs::Web;[% END %][% FOREACH s = services %][% NEXT IF s == userservice %]
     [% servicemap.$s %] = new [% services_dir %]::[% s %]::[% s %];[% END %]
 }
 
-=head2 B<[Public] default()>
+[% IF defsitename %]=head2 B<[Public] default()>
 
     Vychozi akce: vykresli [% pages_dir %]/[% pagename %]/main.html v layoutu vzhledu.
 
@@ -110,5 +111,30 @@ sub error {
     return 400 if ($USER->getParam("ajax_request", 0, undef));
     return $self->default();
 }
+[% ELSE %]=head2 B<[Public] default()>
 
+    Vychozi akce: odpovi prostym textem. Stranka nema vzhled ($WEB je Libs::Web) - hodi se pro
+    JSON API ($WEB->printJson, atribut json), ulohu cronu (atribut cli) a volani z ciziho systemu.
+
+=cut
+
+sub default {
+    my $self = shift;
+
+    $WEB->printHttpHeader('type' => 'plain');
+    print "OK\n";
+    return;
+}
+
+=head2 B<[Public] error($error)>
+
+    Chyby validace (pole klicu error_*): akce se nezavola a odpoved je 400.
+
+=cut
+
+sub error {
+    my ($self, $error) = @_;
+    return 400;
+}
+[% END %]
 1;

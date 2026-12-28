@@ -12,7 +12,7 @@ PWE/tools/new-webapp.pl - vytvori kostru noveho webu (webappu) nad enginem PWE
 
     PWE/tools/new-webapp.pl mujweb.web                       # web bez databaze (opts v souborech)
     PWE/tools/new-webapp.pl eshop.web --db mariadb           # web s databazi (Session, DBTable z enginu)
-    PWE/tools/new-webapp.pl mujweb.web --title "Muj web" --lang CZE,EN,DE --examples
+    PWE/tools/new-webapp.pl mujweb.web --title "Muj web" --lang CZE,EN,DE
 
     Volby:
       --db none|mariadb|mysql|postgres   varianta s databazi (vychozi none). Vytvori conf/<driver>.conf
@@ -21,21 +21,12 @@ PWE/tools/new-webapp.pl - vytvori kostru noveho webu (webappu) nad enginem PWE
                                          a entitu Session z enginu (pwe.core_services, pwe.core_entities)
       --title "Nazev webu"               titulek webu (http.title/name), vychozi = nazev webappu
       --lang CZE,EN                      jazyky (http.languages), prvni je vychozi (rb.tmpl)
-      --examples                         povoli ukazkove stranky enginu (ajaxExamples, formExamples,
-                                         responsive) v pwe.core_pages a prida je do menu; kvuli ukazce
-                                         uploadu zapne nahravani souboru (limit 10 MB) a servirovani
-                                         adresare uploadfile/ - jen pro vyvoj, ne pro verejny provoz.
-                                         Prida take stranky dokumentace pro vyvojare (polozka menu
-                                         Dokumentace, stranka docs): kazda vysvetluje jedno tema a ukazuje
-                                         zdrojovy kod vedle ziveho vysledku. Jsou to hotove soubory
-                                         z PWE/tools/templates/examples/ (common = kazdy web: Pages/docs,
-                                         docPage, docValidation, docTemplates, docForms, docAjax,
-                                         docMessages, docSite, docServices a Services/DocSource; db = jen
-                                         web s databazi: Pages/docDao, docEntity, docDBTable, docSession,
-                                         Services/DocNotes, Entities/DocNote a kroky migrace s tabulkami
-                                         doc_peaks a doc_notes); kopiruji se beze zmeny, texty rb.tmpl
-                                         a rb_EN.tmpl se rozdeli podle --lang (cestina pro CZE, jinak
-                                         anglictina)
+      --accounts                         ucty uzivatelu z enginu (jen s --db): stranka account (prihlaseni,
+                                         registrace s potvrzenim e-mailu, zapomenute heslo, zmena hesla),
+                                         sluzby Accounts a Email a entity Account a MailQueue v pwe.core_*,
+                                         sekce accounts v conf/web.conf, kroky migrace s tabulkami
+                                         mailqueue a account a se sloupcem session.uid, sluzba UserAccount
+                                         napojena na prihlaseny ucet a polozka menu Ucet
       --dir <cesta>                      vytvorit webapp v teto ceste misto webapps/<nazev> (cesta
                                          k adresari; relativni se bere od aktualniho adresare)
       --force                            existujici adresar nevadi, generovane soubory se prepisou
@@ -77,8 +68,7 @@ PWE/tools/new-webapp.pl - vytvori kostru noveho webu (webappu) nad enginem PWE
     Sestavuje se proto vzdy z korene repozitare enginu:
       docker build -f webapps/<web>/Dockerfile [--build-arg PWE_IMAGE_TAG=<verze>] -t <nazev> .
     Vlastni entrypoint.sh web nema: image webu dedi ENTRYPOINT ze zakladniho image (zdroj
-    PWE/docker/entrypoint.sh). Stejnou sablonou vznikaji i image vzorovych webu pwe-example-*
-    (docker-bake.hcl je stavi primo z webapps/example.web/Dockerfile a webapps/example-db.web/Dockerfile).
+    PWE/docker/entrypoint.sh).
 
     Existujici web s Dockerfile ze starsi sablony (engine ze zruseneho image pwe nebo ze zakladniho
     image pwe-<profil>, zruseny zaklad pwe-static): PWE/tools/check-webapp.pl (make check) na nej upozorni. Novy
@@ -92,13 +82,12 @@ use warnings;
 use FindBin;
 use lib "$FindBin::Bin/lib";
 use Getopt::Long qw(GetOptions);
-use File::Find ();
 use File::Path qw(make_path);
 use File::Spec;
 use PWE::ToolEnv qw(core_root repo_root resolve_webapp webapp_name write_file symlink_rel profile_image dockerfile_base);
 
 my %opt = ('db' => 'none', 'lang' => 'CZE,EN');
-GetOptions(\%opt, 'db=s', 'title=s', 'lang=s', 'examples', 'dir=s', 'force', 'help|h') or usage(1);
+GetOptions(\%opt, 'db=s', 'title=s', 'lang=s', 'accounts', 'dir=s', 'force', 'help|h') or usage(1);
 usage(0) if ($opt{'help'});
 
 my $name = shift(@ARGV);
@@ -111,6 +100,7 @@ my $REPO  = repo_root();                                                  # kore
 my $APP   = ((defined($opt{'dir'}) and length($opt{'dir'})) ? File::Spec->rel2abs($opt{'dir'}) : "$REPO/webapps/$name");    # --dir je vzdy cesta, ne nazev webu
 $APP =~ s{/+$}{};
 my $DB    = ($opt{'db'} eq 'none' ? undef : $opt{'db'});
+die "Volba --accounts potrebuje databazi (--db mariadb|mysql|postgres): ucty jsou v tabulce account\n" if ($opt{'accounts'} and !$DB);
 my $TITLE = (defined($opt{'title'}) and length($opt{'title'})) ? $opt{'title'} : $name;
 # Jazyky se zapisuji do conf/web.conf (retezce Perlu) a do nazvu souboru rb_<LANG>.tmpl: jen velka pismena,
 # cislice a podtrzitko (napr. CZE, EN, PT_BR) - nic, co by Perl v retezci interpoloval nebo co by zmenilo cestu.
@@ -126,7 +116,6 @@ if (-e $APP and !$opt{'force'}) {
 }
 
 my @created;
-my $EXAMPLES = "$FindBin::Bin/templates/examples";                        # stranky dokumentace pro --examples
 
 # ---------------------------------------------------------------------------------------------
 # CO SI WEB BERE Z ENGINU (zapisuje se do conf/web.conf jako pwe.core_*; zadne symlinky)
@@ -135,20 +124,14 @@ make_path($APP) unless (-d $APP);
 
 my @core_pages    = qw(css errorPage systemPage);               # infrastrukturni stranky enginu
 my @core_sites    = ();                                         # Default je vlastni
-my @core_services = $DB ? qw(DBTable Session) : ();             # UserAccount je vlastni (nize)
+my @core_services = $DB ? qw(DBTable Session Throttle) : qw(Throttle);    # UserAccount je vlastni (nize); Throttle = limit poctu pokusu
 my @core_entities = $DB ? qw(Session) : ();                    # sluzba DBTable entitu nema (nic si neuklada)
-my @menu_examples;
-if ($opt{'examples'}) {
-    push(@core_pages, qw(ajaxExamples formExamples responsive));
-    push(@core_sites, 'Responsive');
-    push(@menu_examples, ['ajaxExamples', 'Ajax'], ['formExamples', 'Forms'], ['responsive', 'Responsive']);
-
-    # stranky dokumentace pro vyvojare: hotove soubory (Pages/docs, Pages/doc*, Services/DocSource, s databazi
-    # navic Pages/docDao az docSession, Services/DocNotes, Entities/DocNote) - kopiruji se beze zmeny
-    put_examples("$EXAMPLES/common");
-    put_examples("$EXAMPLES/db") if ($DB);
+if ($opt{'accounts'}) {
+    # ucty z enginu: stranka account, sluzby Accounts a Email (fronta e-mailu v tabulce mailqueue), entity Account a MailQueue
+    push(@core_pages,    'account');
+    push(@core_services, qw(Email Accounts));
+    push(@core_entities, qw(MailQueue Account));
 }
-
 # vlastni sluzba uctu (bez DB stub nad Libs::User, s DB nad Services::Session z enginu)
 put('Services/UserAccount/UserAccount.pm', ($DB ? gen_useraccount_db() : gen_useraccount_file()));
 put_rb('Services/UserAccount', sub { "" });
@@ -208,8 +191,8 @@ print "  PWE/tools/run-webapp.sh $name" . ($DB ? " $DB" : " static") . "        
 print "  Vzhled: $rel/Sites/Default/layout_*.html, styly: $rel/static/css/site.css\n";
 print "  Co si web bere z enginu, je v $rel/conf/web.conf (pwe.core_pages/core_sites/core_services/core_entities).\n";
 print "  Vyvojovy rezim (vypis dat sablon, skupina admin pro vsechny) je VYPNUTY: zapni ho jen pro vyvoj radkem\n";
-print "  PWE_CONF_pwe_development=1 v $rel/conf/local.env. " . ($opt{'examples'} ? "Ukazkove stranky (--examples) vcetne uploadu pred provozem odeber z pwe.core_pages.\n  Stranky dokumentace: polozka menu Dokumentace (?page=docs); pred provozem smaz Pages/docs, Pages/doc*, Services/Doc*"
-    . ($DB ? ", Entities/DocNote" : "") . "\n  a polozku menu v Sites/Default/layout_body.html.\n" : "Nahravani souboru je vypnute (pwe.cgi_disableupload).\n");
+print "  PWE_CONF_pwe_development=1 v $rel/conf/local.env. Nahravani souboru je vypnute (pwe.cgi_disableupload).\n";
+print "  Ucty (--accounts): stranka ?page=account; pred provozem nastav http.base_url, pwe.smtp_servers a odesilatele\n  (email.from), registraci navstevniku zapina accounts.registration - viz $rel/README.md.\n" if ($opt{'accounts'});
 exit 0;
 
 # =============================================================================================
@@ -220,53 +203,39 @@ sub usage {
     my ($code) = @_;
     print STDERR <<"USAGE";
 Pouziti: PWE/tools/new-webapp.pl <nazev> [--db none|mariadb|mysql|postgres] [--title "Nazev"] [--lang CZE,EN]
-                                  [--examples] [--dir <cesta>] [--force]
+                                  [--accounts] [--dir <cesta>] [--force]
 Vytvori kostru noveho webu ve webapps/<nazev>/ (detaily: perldoc PWE/tools/new-webapp.pl, docs/21-novy-web-podle-zadani.md).
 USAGE
     exit($code);
 }
 
-# Oddil README o strankach dokumentace (--examples): co ukazuji, jak je kod na strance videt a jak je odebrat.
-sub gen_readme_docs {
-    my @topics = (
-        ['docPage',       'stránka a akce (`func`), registrace akcí, návratové kódy, skupiny'],
-        ['docValidation', 'validace vstupu: `defined`, `rules`, `error`, texty chyb'],
-        ['docTemplates',  'šablony a texty: Template Toolkit, `rb.tmpl`, jazyky, escapování (filtry `html`, `uri`, `attr`, `js`, `json`)'],
-        ['docForms',      'formuláře: POST, atribut `method`, token proti CSRF, přesměrování po zápisu'],
-        ['docAjax',       'AJAX: `pwe.js`, `printAjaxLayout`, fragment HTML, formulář odeslaný AJAXem'],
-        ['docMessages',   'zprávy uživateli: `setMessenger`, zpráva po přesměrování, zpráva v odpovědi AJAX'],
-        ['docSite',       'vzhled: modul `Sites/Default`, soubory `layout_*.html`, `setMeta`, jiný layout pro jednu akci'],
-        ['docServices',   'služby: injektor `Service_X`, vlastní služba, `newRequest`, validátor ve službě'],
-    );
-    push(@topics,
-        ['docDao',     'databáze: `$DBI->select` s vázanými hodnotami, `getDAO`'],
-        ['docEntity',  'entity: založení, změna a smazání řádku přes `$ENTITIES`, zápis jen POST'],
-        ['docDBTable', 'stránkovaná tabulka `Services::DBTable`: `ordercolumns`, stránkování, filtr'],
-        ['docSession', 'session v databázi: `Services::Session`, nové ID session, odhlášení'],
-    ) if ($DB);
-    my $rows = join('', map { "| `$_->[0]` | $_->[1] |\n" } @topics);
-    my $dbnote = $DB
-        ? "Stránka `docEntity` zapisuje do tabulky `doc_notes`: každý návštěvník vidí a mění jen své poznámky (podle session),\n"
-        . "nejvýš 5 na návštěvníka a 500 celkem, starší než den se mažou. Ostatní stránky do databáze nezapisují nic\n"
-        . "kromě session, kterou si engine ukládá sám.\n\n"
-        : "Stránky si neukládají nic kromě toho, co engine drží v session návštěvníka (jazyk, zpráva po přesměrování).\n\n";
-    my $remove = $DB
-        ? '`Pages/docs`, `Pages/doc*`, `Services/DocSource`, `Services/DocNotes`, `Entities/DocNote`'
-        : '`Pages/docs`, `Pages/doc*`, `Services/DocSource`';
-    return "## Stránky dokumentace\n\n"
-        . "Položka menu **Dokumentace** (`?page=docs&func=default`) vede na rozcestník stránek, které vysvětlují\n"
-        . "vždy jedno téma a ukazují zdrojový kód vedle živého výsledku:\n\n"
-        . "| Stránka | Téma |\n|---------|------|\n$rows\n"
-        . "Kód na stránce není opsaný do šablony: služba `Services/DocSource` ho čte ze skutečných souborů webu —\n"
-        . "úsek mezi řádky se značkami `# doc:begin nazev` a `# doc:end nazev` (v šabloně `[% # doc:begin nazev %]`)\n"
-        . "— a šablona ho tiskne přes `| html` (`[% INCLUDE Services/DocSource/source.html src=doc.source.nazev %]`).\n"
-        . "Co stránka ukazuje, je tedy kód, který na ní právě běží. Cesty k souborům jsou pevné řetězce v kódu stránky,\n"
-        . "nikdy hodnota z requestu.\n\n"
-        . $dbnote
-        . "Stránky fungují v provozním režimu pro nepřihlášeného návštěvníka. Do vlastního webu nepatří: před provozem\n"
-        . "smaž $remove, položku menu\n"
-        . "v `Sites/Default/layout_body.html` a text `rb.menu_docs` v `Sites/Default/rb*.tmpl`"
-        . ($DB ? " (tabulky `doc_peaks` a `doc_notes`\nz `conf/<profil>.dbversion` pak nikdo nepoužívá)" : "") . ".\n\n";
+# Oddil README o uctech (--accounts): co web z enginu pouziva a co nastavit pred provozem.
+sub gen_readme_accounts {
+    return tpl(<<'MD', NAME => $name, DB => $DB);
+## Účty uživatelů
+
+Přihlášení, registraci, potvrzení e-mailu, zapomenuté heslo, změnu hesla a odhlášení obstarává engine:
+stránka `account` (`?page=account`), služba `Accounts`, entita `Account` (tabulka `account`) a fronta
+e-mailů služby `Email` (tabulka `mailqueue`). Tabulky zakládají kroky migrace v `conf/{{DB}}.dbversion`.
+Popis: [docs/11-uzivatele-a-prava.md](../../docs/11-uzivatele-a-prava.md#účty).
+
+- **Stránka jen pro přihlášené**: `$self->{'func'}->{'<akce>'} = ['user'];` — skupinu `user` má každý
+  přihlášený účet (`accounts.group`), další skupiny jsou ve sloupci `groups` účtu. Přihlášený účet vrací
+  `$USER->getAccount()` (stránka s `Service_UserAccount`).
+- **První účet**: registrace návštěvníků je vypnutá (`accounts.registration => 0`). Účet založí kód webu
+  voláním `$ACCOUNTS->create(email => …, groups => ['admin'], invite => 1)` — uživatel dostane e-mail
+  s odkazem na nastavení hesla —, nebo řádek v tabulce `account` s hashem hesla z `make passwd`.
+- **Před provozem nastav** v `conf/web.conf`: `http.base_url` na skutečnou adresu webu včetně schématu
+  (`https://www.example.cz` — skládají se z ní odkazy v e-mailech), `pwe.smtp_servers` a odesílatele
+  (`email.from` nebo `web.email_admin`). Při vývoji vedou odkazy v e-mailech na adresu z `http.base_url`;
+  aby mířily na vývojový stack, dej do `conf/local.env` řádek `PWE_CONF_http_base_url=http://127.0.0.1:7778`.
+- **Odesílání fronty e-mailů**: e-maily čekají v tabulce `mailqueue`, dokud je neodešle
+  `$EMAIL->sendAllEmail()` — typicky akce stránky s atributem `cli` spouštěná z cronu
+  ([docs/08-sluzby.md](../../docs/08-sluzby.md#email--fronta-e-mailů)).
+- **Vlastní vzhled a texty**: šablonu nebo soubor textů stránky přepíše stejnojmenný soubor
+  v `Pages/account/` webu; texty e-mailů stejně v `Services/Accounts/`.
+
+MD
 }
 
 # zapis souboru do webappu
@@ -274,41 +243,6 @@ sub put {
     my ($file, $content, %o) = @_;
     write_file("$APP/$file", $content, %o);
     push(@created, $file);
-}
-
-# Stranky dokumentace (--examples): zkopiruje strom $src (Pages/..., Services/..., Entities/...) do webu
-# beze zmeny obsahu - zobrazeny zdrojovy kod na strankach je tak presne kod ze sablony. Texty jsou v sablone
-# cesky (rb.tmpl) a anglicky (rb_EN.tmpl); web dostane rb.tmpl pro prvni jazyk a rb_<LANG>.tmpl pro dalsi:
-# cestina z rb.tmpl, kazdy jiny jazyk anglictinu k prekladu (stejne pravidlo jako txt()).
-sub put_examples {
-    my ($src) = @_;
-    die "new-webapp.pl: chybi adresar sablon ukazkovych stranek $src\n" unless (-d $src);
-    my @files;
-    File::Find::find({no_chdir => 1, wanted => sub { push(@files, substr($_, length($src) + 1)) if (-f $_); }}, $src);
-    foreach my $rel (sort @files) {
-        my ($dir, $file) = $rel =~ m{\A(.*/)?([^/]+)\z};
-        $dir = '' unless (defined($dir));
-        next if ($file =~ /\Arb_\w+\.tmpl\z/);    # jazykove verze se rozdeluji u rb.tmpl
-        if ($file eq 'rb.tmpl') {
-            foreach my $lang (@LANGS) {
-                my $from = ($lang eq 'CZE') ? 'rb.tmpl' : 'rb_EN.tmpl';
-                put($dir . (($lang eq $LANGS[0]) ? 'rb.tmpl' : "rb_$lang.tmpl"), read_bytes("$src/$dir$from"));
-            }
-            next;
-        }
-        put($rel, read_bytes("$src/$rel"));
-    }
-}
-
-# obsah souboru jako bajty (beze zmeny koncu radku a kodovani)
-sub read_bytes {
-    my ($path) = @_;
-    open(my $fh, '<', $path) or die "new-webapp.pl: nelze cist $path: $!\n";
-    binmode($fh);
-    local $/;
-    my $data = <$fh>;
-    close($fh);
-    return (defined($data) ? $data : '');
 }
 
 # rb.tmpl (prvni jazyk) + rb_<LANG>.tmpl pro ostatni jazyky; $body->($lang) vraci radky SET
@@ -334,7 +268,7 @@ sub txt {
     my %t = (
         'CZE' => {
             'menu_home'       => 'Domů',
-            'menu_docs'       => 'Dokumentace',
+            'menu_account'    => 'Účet',
             'footer'          => 'Postaveno na PWE (Perl Web Engine).',
             'ok_title'        => 'Hotovo',
             'error_title'     => 'Chyba',
@@ -343,7 +277,7 @@ sub txt {
         },
         'EN' => {
             'menu_home'       => 'Home',
-            'menu_docs'       => 'Docs',
+            'menu_account'    => 'Account',
             'footer'          => 'Powered by PWE (Perl Web Engine).',
             'ok_title'        => 'Done',
             'error_title'     => 'Error',
@@ -367,8 +301,6 @@ sub cookie_name {
 # ---------------------------------------------------------------------------------------------
 sub gen_web_conf {
     my $langs = perl_list(@LANGS);
-    # nahravani souboru jen s --examples (ukazka formExamples): jinak vypnute a telo requestu nejvyse 1 MB
-    my $up = $opt{'examples'} ? 1 : 0;
     my $dbi = $DB
         ? "    dbi => {\n        # Naplni se z conf/database.conf (symlink na mariadb.conf / mysql.conf / postgres.conf,\n        # v kontejneru ho podle PWE_PROFILE nastavuje entrypoint image). Hesla prepisujte pres PWE_CONF_dbi_db1_*.\n    },\n\n"
         : "";
@@ -381,6 +313,9 @@ sub gen_web_conf {
         NAME          => $name,
         LANGS         => $langs,
         SAVE_OPT_TO   => ($DB ? 'db' : 'file'),
+        THROTTLE      => ($DB ? 'db' : 'file'),
+        EMAIL         => ($DB ? 'db' : 'file'),
+        ACCOUNTS      => ($opt{'accounts'} ? gen_accounts_conf() : ''),
         DBI           => $dbi,
         REQUIRE_CORE  => core_version(),
         METHODS       => perl_list(qw(GET HEAD POST OPTIONS)),
@@ -391,13 +326,11 @@ sub gen_web_conf {
         CORE_ENTITIES => perl_list(@core_entities),
         # radky "klic => hodnota,   # komentar" zarovnane jako zbytek souboru
         UPLOAD        => join("\n",
-            conf_line('cgi_disableupload', ($up ? '0' : '1'), '1 = nahravani souboru vypnute (0 zapni, jen kdyz web upload ma)'),
-            conf_line('cgi_maxfilesize', ($up ? '(10 * 1048576)' : '1048576'), 'nejvetsi telo requestu v bajtech: '
-                . ($up ? '10 MB (ukazka uploadu formExamples)' : '1 MB; s uploadem zvys (napr. 10 * 1048576) a stejny limit nastav ve webserveru'))),
+            conf_line('cgi_disableupload', '1', '1 = nahravani souboru vypnute (0 zapni, jen kdyz web upload ma)'),
+            conf_line('cgi_maxfilesize', '1048576', 'nejvetsi telo requestu v bajtech: 1 MB; s uploadem zvys (napr. 10 * 1048576) a stejny limit nastav ve webserveru')),
         ASSETS        => join("\n",
-            conf_line('assets_dir', ($up ? '"assets/, static/, uploadfile/"' : '"assets/, static/"'), 'adresare servirovane pres Pages/systemPage: assets = PWE/assets enginu, static = vlastni'
-                . ($up ? ', uploadfile = nahrane soubory ukazky' : '; adresar s nahranymi soubory sem pridej jen s kontrolou typu souboru')),
-            conf_line('assets_browse_dir', ($up ? '"uploadfile/"' : '""'), 'adresare, jejichz obsah smi kdokoli vypsat (prazdne = zadny)')),
+            conf_line('assets_dir', '"assets/, static/"', 'adresare servirovane pres Pages/systemPage: assets = PWE/assets enginu, static = vlastni; adresar s nahranymi soubory sem pridej jen s kontrolou typu souboru'),
+            conf_line('assets_browse_dir', '""', 'adresare, jejichz obsah smi kdokoli vypsat (prazdne = zadny)')),
     );
     return tpl(<<'CONF', %v);
 {
@@ -418,6 +351,8 @@ sub gen_web_conf {
         smtp_servers      => [],                                      # napr. ["smtp_primary"] (sekce nize), pouziva Services::Email
         enable_opt        => 1,
         save_opt_to       => "{{SAVE_OPT_TO}}",                                   # file = bez databaze, db = Services::Session
+        session_strict    => 1,                                       # 1 = sid z cookie plati jen tehdy, kdyz k nemu engine ma ulozeny stav (soubor opts / radek tabulky
+                                                                      # session) - sid, ktere server nevydal, nahradi novym; 0 = prijmout kazde sid spravneho tvaru
         cgi_script_name   => undef,                                   # doplni engine
 {{UPLOAD}}
         cgi_maxopentries  => 1000,
@@ -434,6 +369,17 @@ sub gen_web_conf {
                                                                       # PWE_CONF_pwe_development=1 v conf/local.env; v provozu vzdy 0 (image webu ho ma zapecene)
         db_ping_interval  => 60,                                      # jak casto (s) overovat DB spojeni pingem; 0 = kazdy request
         rb_cache          => 1,                                       # 1 = soubory rb*.tmpl jen se statickymi texty se vyhodnoti jednou za proces (0 = pri kazdem renderu)
+        password_cost     => 12,                                      # cena hashe hesla ($USER->hashPassword, bcrypt): kazdy krok zdvojnasobi dobu vypoctu i hadani (12 = desetiny sekundy)
+        password_min      => 10,                                      # nejmensi delka noveho hesla ve znacich (validator is_password)
+        json_max          => 65536,                                   # nejvetsi telo JSON v bajtech ($USER->getJsonBody, atribut stranky json); vetsi = 413
+        sendfile_roots    => [],                                      # adresare, ze kterych smi $WEB->sendFile posilat soubory ([] = zadny; napr. ["uploadfile/faktury/"])
+        # accel_prefix    => "/chranene/",                            # vnitrni location nginx: $WEB->sendFile posle jen hlavicku X-Accel-Redirect a soubor vyda webserver
+        request_timeout   => 60,                                      # nejdelsi doba behu akce stranky v sekundach, pak 503 (0 = bez limitu); jednu akci meni atribut timeout
+        maintenance       => 0,                                       # 1 = udrzba: stranky odpovidaji 503 sablonou templates/Maintenance.html (cte se pri startu enginu)
+        maintenance_file  => "ramdisk/maintenance",                   # soubor priznaku: existuje = udrzba bez restartu (make maintenance); "" = nesledovat
+        maintenance_retry => 300,                                     # sekundy v hlavicce Retry-After odpovedi 503
+        maintenance_allow => [],                                      # adresy a site, ktere web behem udrzby vidi normalne (napr. ["10.0.0.0/8"])
+        require_conf      => [],                                      # klice, bez jejichz hodnoty engine nenastartuje (napr. ["dbi.db1.password", "web.api_key"])
 
         # Engine = adresar PWE/ v koreni repozitare (v kontejneru /PWE/PWE); "core" v nazvech klicu znamena engine.
         # Web si z nej bere jen to, co tu vyjmenuje; stejny nazev modulu ve webu ma prednost.
@@ -462,8 +408,89 @@ sub gen_web_conf {
         ssl_ca_file      => "",                                       # soubor s vlastni certifikacni autoritou serveru ("" = systemove autority)
     },
 
+    # E-maily (Services::Email): $EMAIL->sendTemplate(to => ..., template => "Pages/x/email.html", subject => 'x.email_subject')
+    # zaradi e-mail do fronty; frontu odesila $EMAIL->sendAllEmail() z akce cli (cron) pres servery z pwe.smtp_servers.
+    # Sluzbu zapina "Email" v pwe.core_services; fronta v databazi potrebuje i "MailQueue" v pwe.core_entities a tabulku mailqueue.
+    email => {
+        storage       => "{{EMAIL}}",                                       # db = tabulka mailqueue (spolecna pro vsechny kontejnery webu), file = soubory v adresari dir
+        dir           => "sessions/mailqueue/",                       # adresar fronty (storage = file); musi ho videt web i uloha, ktera frontu odesila,
+                                                                      # a nesmi lezet v adresari, ktery web zverejnuje (assets, uploadfile)
+        from          => "",                                          # odesilatel pro sendTemplate ("" = web.email_from, web.company_email, web.email_admin)
+        replyto       => "",                                          # adresa pro odpoved pro sendTemplate ("" = zadna)
+        max_bytes     => 10485760,                                    # storage = file: nejvetsi zprava vcetne priloh v bajtech
+        max_files     => 10000,                                       # storage = file: nejvyssi pocet cekajicich zprav
+        claim_timeout => 900,                                         # storage = file: po kolika sekundach se zprava, kterou odesilatel nedokoncil, vrati do fronty
+        failed_days   => 30,                                          # storage = file: kolik dni zustavaji vyrazene zpravy v <dir>/failed/ (0 = nemazat)
+        soft_bounce   => 0,                                           # 1 = zpravu, kterou server odmitl natrvalo (odpoved 5xx), zkouset dal jako pri docasne chybe
+                                                                      # (ladeni nastaveni SMTP serveru); 0 = vyradit ji hned a poslat hlaseni na web.email_admin
+    },
+{{ACCOUNTS}}
+    # Limit poctu pokusu (Services::Throttle): atribut stranky $self->{'throttle'}->{<akce>} = { limit => 5, window => 600 }
+    # (nad limitem 429 s hlavickou Retry-After) nebo sluzba v kodu ($THROTTLE->hit / peek / reset).
+    throttle => {
+        storage       => "{{THROTTLE}}",                                       # db = tabulka throttle (spolecna pro vsechny kontejnery webu), file = soubory v adresari dir
+                                                                      # (spolecne jen pro procesy jednoho kontejneru - ve vice kontejnerech se limit nasobi jejich poctem)
+        dir           => "ramdisk/throttle/",                         # adresar souboru pocitadla (storage = file)
+        dbid          => "db1",                                       # databaze s tabulkou throttle (storage = db)
+        cleanup_every => 100,                                         # storage = db: vyprsele radky smazat pri kazdem N-tem zapocitanem pokusu procesu (0 = nikdy)
+        max_keys      => 100000,                                      # storage = file: nejvyssi pocet soucasne sledovanych klicu (pri prekroceni se zahodi ty s nejblizsim koncem okna)
+        fail_open     => 1,                                           # 1 = pri selhani uloziste pokus projde (v logu [E]); 0 = odmitne se (atribut stranky odpovi 503)
+    },
+
+    # Cache dat (Services::Cache): $CACHE->fetch($klic, $ttl, sub { ... }). Sluzbu zapina "Cache" v pwe.core_services.
+    cache => {
+        storage       => "file",                                      # file = soubory v dir a pamet procesu (spolecne pro procesy jednoho kontejneru), memory = jen pamet procesu
+        dir           => "ramdisk/cache/",                            # adresar souboru cache
+        ttl           => 300,                                         # vychozi platnost polozky v sekundach
+        max_bytes     => 1048576,                                     # nejvetsi ulozena hodnota v bajtech
+        max_items     => 1000,                                        # nejvyssi pocet polozek v pameti jednoho procesu
+        max_files     => 10000,                                       # storage = file: nejvyssi pocet souboru
+        cleanup_every => 200,                                         # uklid vyprselych polozek pri kazdem N-tem ulozeni procesu (0 = nikdy)
+    },
+
+    # Klient HTTP pro cizi API (Services::Http): $HTTP->get / post / postJson. Sluzbu zapina "Http" v pwe.core_services.
+    http_client => {
+        timeout      => 10,                                           # nejdelsi doba celeho volani v sekundach (vcetne presmerovani)
+        max_size     => 5242880,                                      # nejvetsi telo odpovedi v bajtech
+        max_redirect => 5,                                            # nejvyssi pocet presmerovani jednoho volani (0 = nesledovat)
+        agent        => "PWE",                                        # hlavicka User-Agent
+        public_only  => 0,                                            # 1 = volani jen na verejne adresy (adresu, kterou zadava navstevnik, volej vzdy s public_only)
+        verify_ssl   => 1,                                            # 1 = overovat certifikat serveru (0 jen pro testovaci server)
+        ssl_ca_file  => "",                                           # soubor s vlastni certifikacni autoritou ("" = systemove autority)
+    },
+
+    # Miniatury obrazku (Services::Images): $IMAGES->thumbnail($soubor, w => 300, h => 200). Sluzbu zapina "Images" v pwe.core_services.
+    images => {
+        dir          => "uploadfile/thumbs/",                         # adresar miniatur (musi ho vydavat webserver)
+        roots        => [],                                           # dalsi adresare, ze kterych smi byt zdroj obrazku (mimo adresar webu)
+        max_bytes    => 20971520,                                     # nejvetsi zdrojovy soubor v bajtech
+        max_pixels   => 40000000,                                     # nejvetsi zdroj v pixelech (sirka x vyska)
+        max_size     => 4000,                                         # nejvetsi sirka a vyska miniatury v pixelech
+        quality      => 85,                                           # vychozi kvalita jpeg a webp (1 az 100)
+        cleanup_days => 30,                                           # $IMAGES->cleanup() maze miniatury nepouzite dele nez tolik dni
+    },
+
+    # Souhlas s cookies (lista templates/cookie_consent.html v paticce vzhledu, $WEB->hasConsent, promenna sablon consent).
+    consent => {
+        categories => [],                                             # kategorie, ke kterym web potrebuje souhlas (napr. ["analytics", "marketing"]); [] = web se nepta
+        cookie     => "pwe_consent",                                  # nazev cookie s volbou navstevnika
+        days       => 180,                                            # platnost volby ve dnech
+        version    => 1,                                              # po zvyseni se web zepta kazdeho navstevnika znovu (nova kategorie, zmena zpracovatele)
+    },
+
+    # sitemap.xml a robots.txt (Services::Sitemap + stranka sitemap z enginu: "Sitemap" v pwe.core_services, "sitemap" v pwe.core_pages,
+    # adresy /sitemap.xml a /robots.txt v http.routes; soubor robots.txt v koreni webu pak smaz - ma pred cestou prednost).
+    # Adresy v sitemap.xml se skladaji z http.base_url: nastav ho se schematem ("https://www.example.cz").
+    sitemap => {
+        pages        => ["default"],                                  # stranky bez parametru: nazev, nebo { page => "cenik", priority => 0.8 }; adresy z dat dodavaji sluzby webu
+        max_urls     => 50000,                                        # nejvyssi pocet adres v souboru (limit protokolu)
+        cache        => 3600,                                         # kolik sekund smi prohlizec a proxy odpoved drzet (0 = neukladat)
+        disallow     => [],                                           # cesty, ktere robots.txt zakazuje vsem robotum (napr. ["/pwe.fcgi?page=kosik"])
+        disallow_all => 0,                                            # 1 = robots.txt zakaze cely web (zkusebni prostredi: PWE_CONF_sitemap_disallow_all=1)
+    },
+
     css => {
-        src_css    => "static",                                       # static = soubor static_css, scss = preklad scss_src pri kazdem requestu
+        src_css    => "static",                                       # static = soubor static_css, scss = preklad scss_src (jen po zmene zdroje)
         scss_src   => "/static/scss/site.scss",
         scss_out   => "/static/css/site.css",
         scss_bin   => "/usr/bin/sass -C --scss --style=compressed",
@@ -475,6 +502,9 @@ sub gen_web_conf {
         layout_error_header => "templates/LayoutErrorHeader.html",
         layout_error_body   => "templates/LayoutErrorBody.html",
         languages           => [{{LANGS}}],                            # prvni jazyk = vychozi (rb.tmpl), dalsi = rb_<LANG>.tmpl
+        detect_language     => 1,                                     # 1 = navstevnik bez zvoleneho jazyka dostane jazyk podle hlavicky Accept-Language
+        # currency          => "CZK",                                 # vychozi mena filtru money a $WEB->formatMoney
+        # locale            => { CZE => { decimal => ",", thousands => " " } },    # zvyklosti formatovani podle jazyka (doplnuji vestavene cs, sk, en, de)
         name                => {{TITLE}},
         title               => {{TITLE}},
         keywords            => '',
@@ -490,13 +520,27 @@ sub gen_web_conf {
                                                                       # (INCLUDE templates/csrf.html ve formulari) nebo hlavicku X-CSRF-Token (pwe.js); vyjimka
                                                                       # pro webhook: $self->{'csrf'}->{<akce>} = 0
         allowed_methods     => [{{METHODS}}],     # metody HTTP, ktere web prijima (jina = 405); pro REST API pridej "PUT", "PATCH", "DELETE"
+        # cors              => { origins => ["https://app.example.cz"] },         # vychozi nastaveni atributu stranky cors (odpoved pro skript z jine adresy)
+        request_id_header   => 1,                                     # 1 = kazda odpoved nese hlavicku X-Request-Id s id requestu z logu
+        routes              => [],                                    # hezke adresy: { path => "/clanek/:slug", page => "clanek", func => "detail" }
+        routes_redirect     => 0,                                     # 1 = adresa ?page=..&func=.., kterou pokryva hezka adresa, se presmeruje na ni (301)
         security_headers    => {                                      # hlavicky kazde odpovedi (hash nahrazuje vychozi sadu enginu, {} = zadne; z prostredi prepsat nejde)
             'X-Content-Type-Options' => 'nosniff',
             'X-Frame-Options'        => 'SAMEORIGIN',
             'Referrer-Policy'        => 'strict-origin-when-cross-origin',
         },
-        base_url            => '{{NAME}}',                            # host webu pro odkazy mimo HTTP request (cron, e-maily) a povoleny cil presmerovani; adresa se
-                                                                      # schematem ("https://www.example.cz") je pro absolutni odkazy ($WEB->absUrl) zavazna i behem requestu
+        hsts                => "max-age=31536000",                    # Strict-Transport-Security; posila se jen v odpovedi pres HTTPS ("" = neposilat). Prohlizec pak
+                                                                      # na tento host rok nepujde pres HTTP; "; includeSubDomains" pridej, jen kdyz HTTPS umi i vsechny subdomeny
+        csp                 => "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'",
+                                                                      # Content-Security-Policy ("" = neposilat): vse jen z vlastniho hostu; skripty a styly z cizi adresy (CDN,
+                                                                      # mapy, analytika) sem dopis (script-src ... https://cdn.example.com). Skript a styl napsany primo
+                                                                      # v sablone (<script> bez src, onclick, style="") prohlizec nespusti: chovani zapinej atributy data-pwe-*
+                                                                      # (pwe.js), vlastni kod dej do static/js/ a static/css/. Jedna stranka muze politiku zmenit volbou headers
+                                                                      # v printHttpHeader
+        csp_report_only     => 0,                                     # 1 = politiku jen hlasit do konzole prohlizece (Content-Security-Policy-Report-Only), nic neblokovat
+        base_url            => '{{NAME}}',                            # adresa webu pro absolutni odkazy ($WEB->absUrl, e-maily, sitemap) a povoleny cil presmerovani. V provozu
+                                                                      # ji nastav se schematem ("https://www.example.cz"): jen tak je zavazna i behem requestu - s holym hostem
+                                                                      # se schema a host absolutnich odkazu v requestu berou z hlavicky Host
         base_scheme         => "https",                               # schema absolutnich odkazu mimo request, kdyz base_url schema nema
 {{DBTABLE}}    },
 
@@ -537,8 +581,37 @@ sub gen_web_conf {
         max_line_length      => 16384,                                # nejdelsi zaznam logu ve znacich (0 = bez omezeni)
         sql_values           => 0,                                    # 1 = zaznamy o SQL obsahuji i vazane hodnoty (jen ladeni; 0 = jen jejich pocet)
         validation_level     => "warning",                            # uroven zaznamu o chybe vstupu navstevnika (validace): warning | error | info | debug
+        format               => "text",                               # text = radek "[cas] ip [pid:id] [E] ...", json = objekt JSON na radek (sber logu)
+        audit                => 1,                                    # 1 = $LOG->audit(...) zapisuje auditni zaznamy [A] pri kazde urovni logu krome 0
     },
 };
+CONF
+}
+
+# sekce accounts konfigurace webu (jen s volbou --accounts): text za sekci email, zacina prazdnym radkem
+sub gen_accounts_conf {
+    return <<'CONF';
+
+    # Ucty (Services::Accounts, stranka account a entita Account z enginu): prihlaseni e-mailem a heslem, registrace
+    # s potvrzenim e-mailu, zapomenute heslo, zmena hesla. Odkazy v e-mailech se skladaji z http.base_url.
+    accounts => {
+        registration    => 0,                                         # 1 = navstevnik si smi zalozit ucet sam (?page=account&form=register); 0 = ucty zaklada jen kod webu ($ACCOUNTS->create)
+        verify_email    => 1,                                         # 1 = ucet z registrace se prihlasi az po potvrzeni e-mailu (odkaz z e-mailu + heslo z registrace)
+        reset_minutes   => 60,                                        # platnost odkazu na nastaveni noveho hesla v minutach
+        verify_hours    => 48,                                        # platnost odkazu na potvrzeni e-mailu a pozvanky v hodinach
+        login_limit     => 5,                                         # neuspesna prihlaseni na dvojici e-mail + adresa klienta za login_window sekund, pak 429
+        login_window    => 900,
+        login_ip_limit  => 20,                                        # neuspesna prihlaseni z jedne adresy klienta pres vsechny ucty za login_ip_window sekund
+        login_ip_window => 900,
+        reset_limit     => 3,                                         # zadosti o odkaz na nove heslo pro jednu adresu za reset_window sekund (okno nejvys reset_minutes; odmitnuti je stejne pro znamou i neznamou adresu)
+        reset_window    => 3600,
+        register_limit  => 5,                                         # registrace z jedne adresy klienta za register_window sekund
+        register_window => 3600,
+        group           => "user",                                    # skupina kazdeho prihlaseneho uctu ($self->{'func'}->{<akce>} = ['user']); "" = zadna
+        page            => "account",                                 # stranka, na kterou vedou odkazy v e-mailech
+        home            => "default",                                 # stranka, na kterou stranka account presmeruje po prihlaseni
+        email_from      => "",                                        # odesilatel e-mailu uctu ("" = email.from, web.email_from, web.company_email, web.email_admin)
+    },
 CONF
 }
 
@@ -609,10 +682,20 @@ CONF
 sub gen_dbversion {
     my ($drv) = @_;
 
-    # Jedinou tabulkou enginu je session (krok 1). Sluzba DBTable si od verze 3.0.0 nic neuklada,
-    # tabulka dbtable se nezaklada.
+    # Tabulky enginu: session (krok 1) a throttle - pocitadlo sluzby Throttle (PostgreSQL kroky 2 a 3, MySQL
+    # a MariaDB krok 2; text kroku vraci throttle_db_steps), s volbou --accounts za nimi kroky uctu
+    # (accounts_db_steps). Sluzba DBTable si nic neuklada, tabulka dbtable se nezaklada.
+    my @throttle = throttle_db_steps($drv);
+    my @accounts = ($opt{'accounts'} ? accounts_db_steps($drv) : ());
+    my $first    = 2 + scalar(@throttle) + scalar(@accounts);    # prvni volne cislo kroku za tabulkami enginu
+    my $throttle = join('', map { "    " . (2 + $_) . " => \"" . $throttle[$_] . "\",\n" } (0 .. $#throttle));
+    my $accounts = '';
+    if (@accounts) {
+        $accounts = "    # Ucty (--accounts): fronta e-mailu (mailqueue), ucty (account) a prihlaseny ucet v radku session (sloupec uid).\n"
+            . join('', map { "    " . (2 + scalar(@throttle) + $_) . " => \"" . $accounts[$_] . "\",\n" } (0 .. $#accounts));
+    }
     if ($drv eq 'postgres') {
-        return tpl(<<'SQL', NEXT => ($opt{'examples'} ? 6 : 2), NEXT2 => ($opt{'examples'} ? 7 : 3), EXAMPLES => ($opt{'examples'} ? gen_dbversion_examples($drv, 2) : ''));
+        return tpl(<<'SQL', NEXT => $first, NEXT2 => $first + 1, THROTTLE => $throttle, ACCOUNTS => $accounts);
 {
     # Migrace schematu: engine aplikuje klice vetsi nez aktualni verze (tabulka dbversion), kazdy klic = jeden
     # prikaz SQL. Hotove kroky uz nemente - dalsi zmeny pridavejte jako {{NEXT}} => "CREATE TABLE ...", {{NEXT2}} => "ALTER TABLE ...".
@@ -629,10 +712,10 @@ sub gen_dbversion {
             created     TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
         );
     ",
-{{EXAMPLES}}};
+{{THROTTLE}}{{ACCOUNTS}}};
 SQL
     }
-    return tpl(<<'SQL', NEXT => ($opt{'examples'} ? 5 : 2), NEXT2 => ($opt{'examples'} ? 6 : 3), EXAMPLES => ($opt{'examples'} ? gen_dbversion_examples($drv, 2) : ''));
+    return tpl(<<'SQL', NEXT => $first, NEXT2 => $first + 1, THROTTLE => $throttle, ACCOUNTS => $accounts);
 {
     # Migrace schematu: engine aplikuje klice vetsi nez aktualni verze (tabulka dbversion), kazdy klic = jeden
     # prikaz SQL. Hotove kroky uz nemente - dalsi zmeny pridavejte jako {{NEXT}} => "CREATE TABLE ...", {{NEXT2}} => "ALTER TABLE ...".
@@ -650,82 +733,138 @@ SQL
           PRIMARY KEY (`sid`)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb3 COLLATE=utf8mb3_czech_ci;
     ",
-{{EXAMPLES}}};
+{{THROTTLE}}{{ACCOUNTS}}};
 SQL
 }
 
-# Kroky migrace pro stranky dokumentace (--examples s databazi): tabulka doc_peaks s daty (stranky docDao
-# a docDBTable z ni jen ctou) a tabulka doc_notes (poznamky navstevniku, stranka docEntity). $first = cislo
-# prvniho kroku; kazdy krok je jeden prikaz SQL. Stejne kroky ma vzorovy web webapps/example-db.web (s cisly
-# navazujicimi na jeho starsi kroky) - hlida to PWE/t/33-example-docs.t.
-sub gen_dbversion_examples {
-    my ($drv, $first) = @_;
-    my @steps = example_db_steps($drv);
-    my $out = "    # Stranky dokumentace (--examples): ukazkova data a poznamky navstevniku. Web, ktery stranky doc* nema,\n"
-            . "    # tyto tabulky nepotrebuje.\n";
-    foreach my $i (0 .. $#steps) {
-        $out .= "    " . ($first + $i) . " => \"" . $steps[$i] . "\",\n";
-    }
-    return $out;
-}
-
-# prikazy SQL kroku migrace stranek dokumentace pro ovladac $drv (text mezi uvozovkami hodnoty kroku)
-sub example_db_steps {
+# Prikazy SQL kroku migrace uctu (volba --accounts) pro ovladac $drv - text mezi uvozovkami hodnoty kroku: fronta
+# e-mailu (tabulka mailqueue, Services::Email), ucty (tabulka account, Services::Accounts) a sloupec uid tabulky
+# session (prihlaseny ucet).
+sub accounts_db_steps {
     my ($drv) = @_;
-    my $peaks = join(",\n", map { "          ('$_->[0]', '$_->[1]', $_->[2], $_->[3])" } (
-        ['Mount Everest', 'Himalaya', 8849, 1953], ['K2', 'Karakoram', 8611, 1954], ['Kangchenjunga', 'Himalaya', 8586, 1955],
-        ['Lhotse', 'Himalaya', 8516, 1956], ['Makalu', 'Himalaya', 8485, 1955], ['Cho Oyu', 'Himalaya', 8188, 1954],
-        ['Dhaulagiri', 'Himalaya', 8167, 1960], ['Manaslu', 'Himalaya', 8163, 1956], ['Nanga Parbat', 'Himalaya', 8126, 1953],
-        ['Annapurna', 'Himalaya', 8091, 1950], ['Gasherbrum I', 'Karakoram', 8080, 1958], ['Broad Peak', 'Karakoram', 8051, 1957],
-        ['Gasherbrum II', 'Karakoram', 8035, 1956], ['Shishapangma', 'Himalaya', 8027, 1964],
-    ));
-    my $seed = "\n        INSERT INTO doc_peaks (name, range_name, height, first_ascent) VALUES\n$peaks;\n    ";
     if ($drv eq 'postgres') {
         return (
             "
-        CREATE TABLE doc_peaks (
-            id           SERIAL        NOT NULL PRIMARY KEY,
-            name         VARCHAR(64)   NOT NULL,
-            range_name   VARCHAR(64)   NOT NULL,
-            height       INTEGER       NOT NULL,
-            first_ascent INTEGER       NOT NULL
+        CREATE TABLE mailqueue (
+            mid         SERIAL        NOT NULL PRIMARY KEY,
+            mailfrom    VARCHAR(256)  NOT NULL,
+            mailto      TEXT          NOT NULL,
+            cc          TEXT          NULL,
+            bcc         TEXT          NULL,
+            replyto     VARCHAR(256)  NULL,
+            returnpath  VARCHAR(256)  NULL,
+            errorto     VARCHAR(256)  NULL,
+            subject     TEXT          NOT NULL,
+            text        TEXT          NOT NULL,
+            textalt     TEXT          NULL,
+            attachment  BYTEA         NULL,
+            sendstatus  VARCHAR(1)    NOT NULL DEFAULT 'N',
+            started     TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+            updated     TIMESTAMP WITH TIME ZONE NULL,
+            created     TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
         );
     ",
-            $seed,
             "
-        CREATE TABLE doc_notes (
-            id          SERIAL        NOT NULL PRIMARY KEY,
-            owner       VARCHAR(64)   NOT NULL,
-            title       VARCHAR(80)   NOT NULL,
-            done        INTEGER       NOT NULL DEFAULT 0,
-            created_at  INTEGER       NOT NULL
+        CREATE TABLE account (
+            uid             SERIAL        NOT NULL PRIMARY KEY,
+            email           VARCHAR(254)  NOT NULL,
+            password_hash   VARCHAR(255)  NULL,
+            name            VARCHAR(120)  NULL,
+            groups          VARCHAR(255)  NULL,
+            active          BOOLEAN       NOT NULL DEFAULT TRUE,
+            email_verified  TIMESTAMP     NULL,
+            token_hash      CHAR(64)      NULL,
+            token_type      VARCHAR(16)   NULL,
+            token_expire    TIMESTAMP     NULL,
+            lang            VARCHAR(32)   NULL,
+            last_login      TIMESTAMP     NULL,
+            updated         TIMESTAMP WITH TIME ZONE NULL,
+            created         TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+            CONSTRAINT account_email_key UNIQUE (email)
         );
     ",
-            "CREATE INDEX doc_notes_owner ON doc_notes (owner);",
+            "CREATE INDEX account_token_hash_idx ON account (token_hash);",
+            "ALTER TABLE session ADD COLUMN uid INT NULL;",
+            "CREATE INDEX session_uid_idx ON session (uid);",
         );
     }
     return (
         "
-        CREATE TABLE `doc_peaks` (
-          `id` int(8) unsigned NOT NULL AUTO_INCREMENT,
-          `name` varchar(64) NOT NULL,
-          `range_name` varchar(64) NOT NULL,
-          `height` int(11) NOT NULL,
-          `first_ascent` int(11) NOT NULL,
-          PRIMARY KEY (`id`)
+        CREATE TABLE `mailqueue` (
+          `mid` int unsigned NOT NULL AUTO_INCREMENT,
+          `mailfrom` varchar(256) NOT NULL,
+          `mailto` text NOT NULL,
+          `cc` text DEFAULT NULL,
+          `bcc` text DEFAULT NULL,
+          `replyto` text DEFAULT NULL,
+          `returnpath` varchar(256) DEFAULT NULL,
+          `errorto` varchar(256) DEFAULT NULL,
+          `subject` text NOT NULL,
+          `text` mediumtext NOT NULL,
+          `textalt` mediumtext DEFAULT NULL,
+          `attachment` mediumblob DEFAULT NULL,
+          `sendstatus` enum ('Y', 'N', 'E') NOT NULL DEFAULT 'N',
+          `started` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          `updated` timestamp NULL DEFAULT NULL ON UPDATE CURRENT_TIMESTAMP,
+          `created` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          PRIMARY KEY (`mid`),
+          KEY `sendstatus` (`sendstatus`)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb3 COLLATE=utf8mb3_czech_ci;
     ",
-        $seed,
         "
-        CREATE TABLE `doc_notes` (
-          `id` int(8) unsigned NOT NULL AUTO_INCREMENT,
-          `owner` varchar(64) NOT NULL,
-          `title` varchar(80) NOT NULL,
-          `done` int(11) NOT NULL DEFAULT 0,
-          `created_at` int(11) NOT NULL,
-          PRIMARY KEY (`id`),
-          KEY `owner` (`owner`)
+        CREATE TABLE `account` (
+          `uid` int unsigned NOT NULL AUTO_INCREMENT,
+          `email` varchar(254) NOT NULL,
+          `password_hash` varchar(255) DEFAULT NULL,
+          `name` varchar(120) DEFAULT NULL,
+          `groups` varchar(255) DEFAULT NULL,
+          `active` tinyint(1) NOT NULL DEFAULT 1,
+          `email_verified` datetime DEFAULT NULL,
+          `token_hash` char(64) DEFAULT NULL,
+          `token_type` varchar(16) DEFAULT NULL,
+          `token_expire` datetime DEFAULT NULL,
+          `lang` varchar(32) DEFAULT NULL,
+          `last_login` datetime DEFAULT NULL,
+          `updated` timestamp NULL DEFAULT NULL ON UPDATE CURRENT_TIMESTAMP,
+          `created` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          PRIMARY KEY (`uid`),
+          UNIQUE KEY `email` (`email`),
+          KEY `token_hash` (`token_hash`)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb3 COLLATE=utf8mb3_czech_ci;
+    ",
+        "ALTER TABLE `session` ADD COLUMN `uid` int unsigned DEFAULT NULL, ADD KEY `uid` (`uid`);",
+    );
+}
+
+# Prikazy SQL kroku migrace s tabulkou throttle (pocitadlo Services::Throttle pri throttle.storage = db) pro
+# ovladac $drv - text mezi uvozovkami hodnoty kroku. V tabulce je jen otisk klice (SHA-256), ne IP ani e-mail.
+sub throttle_db_steps {
+    my ($drv) = @_;
+    if ($drv eq 'postgres') {
+        return (
+            "
+        CREATE TABLE throttle (
+            keyhash      CHAR(64)     NOT NULL PRIMARY KEY,
+            bucket       VARCHAR(64)  NOT NULL,
+            window_start BIGINT       NOT NULL,
+            expire       BIGINT       NOT NULL,
+            hits         INTEGER      NOT NULL DEFAULT 0
+        );
+    ",
+            "CREATE INDEX throttle_expire ON throttle (expire);",
+        );
+    }
+    return (
+        "
+        CREATE TABLE `throttle` (
+          `keyhash` char(64) NOT NULL,
+          `bucket` varchar(64) NOT NULL,
+          `window_start` bigint NOT NULL,
+          `expire` bigint NOT NULL,
+          `hits` int NOT NULL DEFAULT 0,
+          PRIMARY KEY (`keyhash`),
+          KEY `throttle_expire` (`expire`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=ascii COLLATE=ascii_bin;
     ",
     );
 }
@@ -1177,28 +1316,28 @@ sub gen_layout_header {
     [% # popis, klicova slova, robots a canonical ($WEB->setMeta, jinak conf http.description / http.keywords) a token csrf-token pro pwe.js %]
     [% INCLUDE templates/meta.html %]
     [% # Bootstrap 5.3, Font Awesome 6, jQuery 4 a pwe.js se serviruji z enginu (PWE/assets) %]
-    <link rel="stylesheet" href="assets/css/bootstrap-5.3.8/bootstrap.min.css" />
-    <link rel="stylesheet" href="assets/css/fontawesome-free-6.4.2/all.min.css" />
+    [% # web_root = koren webu ("/"): odkazy na soubory plati i ze stranky s hezkou adresou (/clanek/abc) %]
+    <link rel="stylesheet" href="[% web_root | html %]assets/css/bootstrap-5.3.8/bootstrap.min.css" />
+    <link rel="stylesheet" href="[% web_root | html %]assets/css/fontawesome-free-6.4.2/all.min.css" />
     [% IF css == "static" %]
-    <link rel="stylesheet" href="static/css/site.css?v=[% start_time | uri | html %]" />
+    <link rel="stylesheet" href="[% web_root | html %]static/css/site.css?v=[% start_time | uri | html %]" />
     [% ELSE %]
     <link rel="stylesheet" href="[% script_name | html %]?page=css&amp;func=default&amp;random=[% random_number | uri | html %]" />
     [% END %]
-    <script src="assets/javascript/jquery-4.0.0/jquery-4.0.0.min.js"></script>
-    <script src="assets/javascript/bootstrap-5.3.8/bootstrap.bundle.min.js"></script>
-    <script src="assets/javascript/ajaxprogress.js"></script>
-    <script src="assets/javascript/pwe.js"></script>
+    <script src="[% web_root | html %]assets/javascript/jquery-4.0.0/jquery-4.0.0.min.js"></script>
+    <script src="[% web_root | html %]assets/javascript/bootstrap-5.3.8/bootstrap.bundle.min.js"></script>
+    <script src="[% web_root | html %]assets/javascript/ajaxprogress.js?v=[% start_time | uri | html %]"></script>
+    <script src="[% web_root | html %]assets/javascript/pwe.js?v=[% start_time | uri | html %]"></script>
   </head>
 HTML
 }
 
 sub gen_layout_body {
-    my $menu = join("\n", map { my ($p, $t) = @{$_};
-        "        <li class=\"nav-item\"><a class=\"nav-link[% IF idp == \"$p\" %] active[% END %]\" href=\"[% script_name | html %]?page=$p&amp;func=default\">$t</a></li>" } @menu_examples);
-    # rozcestnik dokumentace (Pages/docs) je pred ukazkami enginu; aktivni je i na strankach temat (doc*)
-    $menu = "        <li class=\"nav-item\"><a class=\"nav-link[% IF idp.match('^doc') %] active[% END %]\" href=\"[% script_name | html %]?page=docs&amp;func=default\">[% rb.menu_docs %]</a></li>\n$menu" if ($opt{'examples'});
-    $menu = "\n$menu" if ($menu);
-    return tpl(<<'HTML', MENU_EXAMPLES => $menu);
+    # ucty (--accounts): stranka account - prihlaseni, pro prihlaseneho prehled uctu a odhlaseni
+    my $account = $opt{'accounts'}
+        ? "        <li class=\"nav-item\"><a class=\"nav-link[% IF idp == \"account\" %] active[% END %]\" href=\"[% pwe.url(page='account') | html %]\">[% rb.menu_account %]</a></li>\n"
+        : '';
+    return tpl(<<'HTML', MENU_ACCOUNT => $account);
 <body>
 [% PROCESS templates/resource_bundle.tmpl %]
 <nav class="navbar navbar-expand-lg bg-body-tertiary border-bottom mb-4">
@@ -1209,10 +1348,10 @@ sub gen_layout_body {
     </button>
     <div class="collapse navbar-collapse" id="pwe-navbar">
       <ul class="navbar-nav me-auto">
-        <li class="nav-item"><a class="nav-link[% IF idp == "default" %] active[% END %]" href="[% script_name | html %]?page=default&amp;func=default">[% rb.menu_home %]</a></li>{{MENU_EXAMPLES}}
+        <li class="nav-item"><a class="nav-link[% IF idp == "default" %] active[% END %]" href="[% script_name | html %]?page=default&amp;func=default">[% rb.menu_home %]</a></li>
       </ul>
       <ul class="navbar-nav ms-auto">
-        [% IF languages.size > 1 %][% FOREACH l IN languages %]<li class="nav-item"><a class="nav-link[% IF use_language == l %] active fw-bold[% END %]" href="[% script_name | html %]?page=default&amp;func=setlanguage&amp;lang=[% l | uri | html %]">[% l | html %]</a></li>[% END %][% END %]
+{{MENU_ACCOUNT}}        [% IF languages.size > 1 %][% FOREACH l IN languages %]<li class="nav-item"><a class="nav-link[% IF use_language == l %] active fw-bold[% END %]" href="[% script_name | html %]?page=default&amp;func=setlanguage&amp;lang=[% l | uri | html %]">[% l | html %]</a></li>[% END %][% END %]
         [% IF conf_development %]<li class="nav-item"><a class="nav-link" href="#" data-bs-toggle="modal" data-bs-target="#DumpData">DataDump</a></li>[% END %]
       </ul>
     </div>
@@ -1234,8 +1373,10 @@ sub gen_layout_footer {
     return <<'HTML';
 <footer class="container py-4 text-body-secondary small pwe-footer">
   <hr />
-  <p class="mb-0">[% rb.footer_text %]</p>
+  <p class="mb-0">[% rb.footer_text %][% IF consent.enabled %] &middot; <a href="#" data-pwe-consent-action="open">[% rb.consent.open || consent.labels.open %]</a>[% END %]</p>
 </footer>
+[% # lista souhlasu s cookies; bez kategorii v sekci consent konfigurace nevypise nic %]
+[% INCLUDE templates/cookie_consent.html %]
 [% IF conf_development %]
 <!-- Vypis dat sablony (jen pwe.development = 1) -->
 <div class="modal fade" id="DumpData" tabindex="-1" aria-labelledby="DumpDataLabel" aria-hidden="true">
@@ -1263,7 +1404,7 @@ sub gen_rb_site {
     return join("",
         "[% SET rb.site_brand = " . tt_str($TITLE) . " %]\n",
         "[% SET rb.menu_home = " . tt_str(txt($lang, 'menu_home')) . " %]\n",
-        ($opt{'examples'} ? "[% SET rb.menu_docs = " . tt_str(txt($lang, 'menu_docs')) . " %]\n" : ()),
+        ($opt{'accounts'} ? "[% SET rb.menu_account = " . tt_str(txt($lang, 'menu_account')) . " %]\n" : ()),
         "[% SET rb.footer_text = " . tt_str(txt($lang, 'footer')) . " %]\n",
         "\n",
         "[% # titulky flash zprav (templates/messenger.html) %]\n",
@@ -1280,6 +1421,9 @@ sub gen_site_css {
 body { padding-bottom: 2rem; }
 
 #messenger .alert { margin-top: 1rem; }
+
+/* mena za cenou z templates/niceprice.tmpl si drzi velikost pismen i v nadpisu s text-transform */
+.pwe-currency { text-transform: none !important; }
 
 .pwe-footer { font-size: 90%; }
 CSS
@@ -1431,7 +1575,74 @@ PERL
 }
 
 sub gen_useraccount_db {
-    return tpl(<<'PERL', NAME => $name);
+    my $acc = $opt{'accounts'};
+
+    # texty, kterymi se sluzba s ucty (--accounts) lisi od sluzby, do ktere si web prihlaseni doplni sam
+    my %v = (
+        NAME       => $name,
+        ACC_VAR    => ($acc ? ', $ACCOUNTS' : ''),
+        ACC_KOMODO_REQUIRE => ($acc ? "    require Services::Accounts::Accounts;\n" : ''),
+        ACC_KOMODO_NEW     => ($acc ? "    \$ACCOUNTS = new Services::Accounts::Accounts;\n" : ''),
+    );
+    $v{'POD_NEW'} = $acc ? <<'POD' : <<'POD';
+    Sluzba uzivatelskeho uctu nad Services::Session (tabulka session v DB) a Services::Accounts
+    (tabulka account). V kazdem requestu nacte session, prihlaseny ucet a jeho skupiny. Do stranek
+    se injektuje metodou Service_UserAccount a nahrazuje $USER (nezname metody deleguje na
+    Session -> Libs::User).
+
+    POZOR: ve vyvojovem rezimu (conf pwe.development = 1, vychozi 0) dostane KAZDY navstevnik
+    skupinu 'admin'. V provozu musi byt pwe.development 0 (image webu ho ma zapecene).
+POD
+    Sluzba uzivatelskeho uctu nad Services::Session (tabulka session v DB). V kazdem requestu
+    nacte session, ucet a skupiny uzivatele. Do stranek se injektuje metodou
+    Service_UserAccount a nahrazuje $USER (nezname metody deleguje na Session -> Libs::User).
+
+    POZOR: ve vyvojovem rezimu (conf pwe.development = 1, vychozi 0) dostane KAZDY navstevnik
+    skupinu 'admin' - zkratka pro vyvoj stranek s pravy, nez web dostane prihlaseni. V provozu
+    musi byt pwe.development 0 (image webu ho ma zapecene). Skutecne prihlaseni doplnte do
+    newRequest a zkratku pak odstrante.
+POD
+    $v{'ACC_INJECT'} = $acc ? <<'PERL' : '';
+
+=head2 B<[Private] Service_Accounts($service)>
+
+    Injektaz sluzby Accounts (vola loader): prihlaseny ucet.
+
+=cut
+
+sub Service_Accounts {
+    my ($self, $input) = @_;
+    $ACCOUNTS = $input;
+}
+PERL
+    $v{'POD_NEWREQUEST'} = $acc ? <<'POD' : <<'POD';
+    Zacatek requestu (vola Libs::Services): nacte/zalozi session (Services::Session::newSession),
+    prevezme prihlaseny ucet a jeho skupiny ze sluzby Accounts; ve vyvojovem rezimu
+    (pwe.development = 1) navic skupina admin.
+POD
+    Zacatek requestu (vola Libs::Services): nacte/zalozi session (Services::Session::newSession),
+    vynuluje ucet a nastavi skupiny - jen ve vyvojovem rezimu (pwe.development = 1) admin,
+    jinak zustava guest.
+POD
+    $v{'LOGIN'} = $acc ? <<'PERL' : <<'PERL';
+    # prihlaseny ucet: Services::Accounts ho nacte podle sloupce uid session a nastavi $USER uid a skupiny
+    my $account = $ACCOUNTS->current();
+    if ($account) {
+        $self->{'account'} = $account;
+        $self->{'group'}->{$_} = 1 foreach (grep { length($_) } ($ACCOUNTS->conf('group'), @{$account->{'groups'}}));
+    }
+PERL
+    # TODO prihlaseni: podle hodnoty v session (napr. $SESSION->getValue('uid')) nacist ucet
+    #      z vlastni entity a nastavit skupiny ($USER->addGroup('user')).
+    #      Akce prihlaseni: jen POST ($self->{'method'}->{'login'} = ['POST']), formular s tokenem
+    #      (INCLUDE templates/csrf.html) a po overeni hesla $USER->regenerateSid() - nove session id.
+    #      Akce odhlaseni: take jen POST a v ni $USER->destroySession() (zahodi radek session i jeji id).
+PERL
+    $v{'POD_GETACCOUNT'} = $acc
+        ? "    Vraci hash uctu prihlaseneho uzivatele (uid, email, name, groups, ...), prazdny hash, kdyz\n    nikdo prihlasen neni.\n"
+        : "    Vraci hash dat uctu prihlaseneho uzivatele (prazdny, dokud neni implementovano prihlaseni).\n";
+
+    return tpl(<<'PERL', %v);
 package Services::UserAccount::UserAccount;
 
 =head1 NAME
@@ -1443,19 +1654,11 @@ Services::UserAccount::UserAccount - ucet a skupiny uzivatele webu {{NAME}} nad 
 use strict;
 our ($AUTOLOAD);
 
-my ($CONF, $LOG, $VALIDATE, $DBI, $ENTITIES, $USER, $WEB, $SESSION);
+my ($CONF, $LOG, $VALIDATE, $DBI, $ENTITIES, $USER, $WEB, $SESSION{{ACC_VAR}});
 
 =head2 B<[Public] new($conf,$log,$validate,$dbi,$entities,$user,$web)>
 
-    Sluzba uzivatelskeho uctu nad Services::Session (tabulka session v DB). V kazdem requestu
-    nacte session, ucet a skupiny uzivatele. Do stranek se injektuje metodou
-    Service_UserAccount a nahrazuje $USER (nezname metody deleguje na Session -> Libs::User).
-
-    POZOR: ve vyvojovem rezimu (conf pwe.development = 1, vychozi 0) dostane KAZDY navstevnik
-    skupinu 'admin' - zkratka pro vyvoj stranek s pravy, nez web dostane prihlaseni. V provozu
-    musi byt pwe.development 0 (image webu ho ma zapecene). Skutecne prihlaseni doplnte do
-    newRequest a zkratku pak odstrante.
-
+{{POD_NEW}}
 =cut
 
 sub new {
@@ -1485,13 +1688,10 @@ sub Service_Session {
     my ($self, $input) = @_;
     $SESSION = $input;
 }
-
+{{ACC_INJECT}}
 =head2 B<[Public] newRequest()>
 
-    Zacatek requestu (vola Libs::Services): nacte/zalozi session (Services::Session::newSession),
-    vynuluje ucet a nastavi skupiny - jen ve vyvojovem rezimu (pwe.development = 1) admin,
-    jinak zustava guest.
-
+{{POD_NEWREQUEST}}
 =cut
 
 sub newRequest {
@@ -1501,12 +1701,7 @@ sub newRequest {
     $self->{'account'} = {};
     $self->{'group'}   = {};
 
-    # TODO prihlaseni: podle hodnoty v session (napr. $SESSION->getValue('uid')) nacist ucet
-    #      z vlastni entity a nastavit skupiny ($USER->addGroup('user')).
-    #      Akce prihlaseni: jen POST ($self->{'method'}->{'login'} = ['POST']), formular s tokenem
-    #      (INCLUDE templates/csrf.html) a po overeni hesla $USER->regenerateSid() - nove session id.
-    #      Akce odhlaseni: take jen POST a v ni $USER->destroySession() (zahodi radek session i jeji id).
-
+{{LOGIN}}
     # jen vyvojovy rezim: skupina admin pro vsechny (Libs::Config hodnotu cte prisne - 1/true/yes/on)
     if ($CONF->getValue("pwe", "development", 0)) {
         $self->{'group'}->{'admin'} = 1;
@@ -1540,8 +1735,7 @@ sub getSession {
 
 =head2 B<[Public] getAccount()>
 
-    Vraci hash dat uctu prihlaseneho uzivatele (prazdny, dokud neni implementovano prihlaseni).
-
+{{POD_GETACCOUNT}}
 =cut
 
 sub getAccount {
@@ -1599,7 +1793,7 @@ sub KOMODO {
     require Libs::User;
     require Libs::Web;
     require Services::Session::Session;
-    $CONF     = new Libs::Config;
+{{ACC_KOMODO_REQUIRE}}    $CONF     = new Libs::Config;
     $LOG      = new Libs::Log;
     $VALIDATE = new Libs::Validate;
     $DBI      = new Libs::MyDBI;
@@ -1607,7 +1801,7 @@ sub KOMODO {
     $USER     = new Libs::User;
     $WEB      = new Libs::Web;
     $SESSION  = new Services::Session::Session;
-}
+{{ACC_KOMODO_NEW}}}
 
 1;
 PERL
@@ -1623,7 +1817,7 @@ PERL
 #   - engine se kopiruje z kontextu sestaveni (koren repozitare): LICENSE a vsechny polozky adresare PWE/
 #     krome PWE::ToolEnv::engine_image_excludes() (t, docker, tools). Vycet COPY je zamerne vyslovny (zadne mazani
 #     v image, zadny COPY --from jineho image); PWE/t/14-tools.t hlida, ze pokryva kazdou polozku PWE/ - nova
-#     polozka enginu = doplnit ji sem a znovu vygenerovat Dockerfile vzorovych webu,
+#     polozka enginu = doplnit ji sem,
 #   - web z webapps/<web>.
 # ENTRYPOINT sablona nenastavuje a web zadny entrypoint.sh nema: image webu ho dedi ze zakladniho image
 # (zdroj PWE/docker/entrypoint.sh).
@@ -1729,11 +1923,24 @@ WORKDIR /PWE/webapps/{{NAME}}
 # tyto ctyri adresare pak musi byt zapisovatelne (tmpfs nebo volume pres adresare z image); bez
 # zapisovatelneho ramdisk neobslouzi ani jeden request. Entrypoint dela totez pri startu - kvuli prepsani
 # PWE_PROFILE a mountum pres adresar webu.
+# Ctyri pracovni adresare patri uzivateli, pod kterym engine bezi (viz USER nize) - nic jineho v image ne.
 RUN set -eu; \
     mkdir -p ramdisk/templates sessions uploadfile log; \
     if [ -f "conf/${PWE_PROFILE}.conf" ] && { [ -L conf/database.conf ] || [ ! -e conf/database.conf ]; }; then \
         ln -sfn "${PWE_PROFILE}.conf" conf/database.conf; \
-    fi
+    fi; \
+    chown -R 10001:10001 ramdisk sessions uploadfile log
+
+# Engine nebezi jako root, ale pod neprivilegovanym uid 10001 (cislo, ne jmeno: Kubernetes s runAsNonRoot
+# overuje cislo; ucet v /etc/passwd byt nemusi). Proces tak smi zapisovat jen do ramdisk, sessions,
+# uploadfile a log - kod enginu, kod webu ani conf/ prepsat nemuze. Dusledky:
+#   - svazek pripojeny pres pracovni adresar musi byt pro uid 10001 zapisovatelny (novy pojmenovany svazek
+#     Dockeru prevezme vlastnika z image; existujici svazek z drivejsiho image patri rootovi: jednou
+#     "chown -R 10001:10001"; tmpfs: --tmpfs <adresar>:uid=10001,gid=10001; Kubernetes: emptyDir nebo fsGroup 10001),
+#   - PWE_PROFILE jde za behu prepsat jen na profil, na ktery conf/database.conf uz ukazuje (conf/ patri rootovi),
+#   - stranka css v rezimu scss neulozi prelozeny styl do static/ (preklada pri kazdem requestu): nasmeruj
+#     css.scss_out do ramdisk/, nebo styl preloz pri sestaveni.
+USER 10001:10001
 
 # ENTRYPOINT se dedi ze zakladniho image (/usr/local/bin/entrypoint.sh z pwe-base), web vlastni nema.
 CMD ["perl", "/PWE/PWE/pwe.fcgi"]
@@ -1816,18 +2023,16 @@ sub gen_readme {
     my $profile    = $DB ? $DB : 'static';
     my $drivertext = $DB ? ' a ovladač databáze' : '';
     my $baseimage  = profile_image($profile);    # pwe-base (bez databaze) | pwe-<profil>
-    my $uploadtext = $opt{'examples'}
-        ? 'nahrávání souborů zapnuté jen kvůli ukázce `formExamples` (`pwe.cgi_disableupload => 0`, tělo requestu nejvýše 10 MB — bez ukázek vrať `1` a 1 MB)'
-        : 'nahrávání souborů vypnuté (`pwe.cgi_disableupload => 1`), tělo requestu nejvýše 1 MB (`pwe.cgi_maxfilesize`)';
+    my $uploadtext = 'nahrávání souborů vypnuté (`pwe.cgi_disableupload => 1`), tělo requestu nejvýše 1 MB (`pwe.cgi_maxfilesize`)';
     my $healthtext = $DB ? '; ověří i spojení s databází (při výpadku 503)' : '';
-    my ($docrows, $doctext) = ('', '');
-    if ($opt{'examples'}) {
-        $docrows = "| `Pages/docs/`, `Pages/doc*/` | stránky dokumentace pro vývojáře (`--examples`): rozcestník `?page=docs` a jedno téma na stránku, zdrojový kód vedle živého výsledku |\n"
-            . "| `Services/DocSource/` | služba stránek dokumentace: seznam témat a úseky zdrojového kódu čtené ze souborů webu (značky `doc:begin` / `doc:end`) |\n"
-            . ($DB ? "| `Services/DocNotes/`, `Entities/DocNote/` | služba a entita stránky `docEntity` (tabulka `doc_notes`); tabulku `doc_peaks` s ukázkovými daty čtou stránky `docDao` a `docDBTable` |\n" : '');
-        $doctext = gen_readme_docs();
-    }
-    return tpl(<<'MD', DOCROWS => $docrows, DOCTEXT => $doctext, NAME => $name, TITLE => $TITLE, DBTEXT => $dbtext, PROFILE => $profile, BASEIMAGE => $baseimage, DRIVERTEXT => $drivertext, LANGS => join(", ", @LANGS), UPLOADTEXT => $uploadtext, HEALTHTEXT => $healthtext);
+    my $throttletext = $DB
+        ? 'v tabulce `throttle`, společné všem kontejnerům webu'
+        : 'v souborech `ramdisk/throttle/` — každý kontejner webu má vlastní';
+    my $accountrow = $opt{'accounts'}
+        ? 'účet a skupiny uživatele: přihlášený účet a jeho skupiny bere ze služby `Accounts` enginu (ve vývojovém režimu `pwe.development = 1` má navíc každý návštěvník skupinu `admin`)'
+        : 'účet a skupiny uživatele; přihlášení doplň do `newRequest` (jen ve vývojovém režimu `pwe.development = 1` má každý návštěvník skupinu `admin`)';
+    my $accounttext = $opt{'accounts'} ? gen_readme_accounts() : '';
+    return tpl(<<'MD', ACCOUNTROW => $accountrow, ACCOUNTTEXT => $accounttext, NAME => $name, TITLE => $TITLE, DBTEXT => $dbtext, PROFILE => $profile, BASEIMAGE => $baseimage, DRIVERTEXT => $drivertext, LANGS => join(", ", @LANGS), UPLOADTEXT => $uploadtext, HEALTHTEXT => $healthtext, THROTTLETEXT => $throttletext);
 # {{TITLE}}
 
 Web postavený nad enginem [PWE](../../docs/README.md), varianta {{DBTEXT}}.
@@ -1856,8 +2061,8 @@ bere, říká `conf/web.conf` (`pwe.core_pages`, `core_sites`, `core_services`, 
 |-------|----------|
 | `Pages/default/` | úvodní stránka (`default.pm`, `main.html`, `msg.html`, `rb*.tmpl`) |
 | `Sites/Default/` | vzhled webu: `Default.pm`, `layout_header.html`, `layout_body.html` (menu), `layout_footer.html` |
-| `Services/UserAccount/` | účet a skupiny uživatele; přihlášení doplň do `newRequest` (jen ve vývojovém režimu `pwe.development = 1` má každý návštěvník skupinu `admin`) |
-{{DOCROWS}}| `static/css/site.css` | vlastní styly a obrázky (Bootstrap, jQuery a `pwe.js` se servírují z enginu, `PWE/assets`) |
+| `Services/UserAccount/` | {{ACCOUNTROW}} |
+| `static/css/site.css` | vlastní styly a obrázky (Bootstrap, jQuery a `pwe.js` se servírují z enginu, `PWE/assets`) |
 | `conf/web.conf` | konfigurace webu včetně toho, co se bere z enginu |
 | `Dockerfile` | image webu = závislostní image + engine + web: `FROM ghcr.io/kukam/{{BASEIMAGE}}:<tag>` (jen knihovny enginu{{DRIVERTEXT}}, bez kódu enginu; tag = verze enginu nebo `latest`, argument `PWE_IMAGE_TAG`), engine se kopíruje z adresáře `PWE/` repozitáře do `/PWE/PWE` a web do `/PWE/webapps/{{NAME}}`; `CMD perl /PWE/PWE/pwe.fcgi`. Sestavuje se z kořene repozitáře: `docker build -f webapps/{{NAME}}/Dockerfile .` (podrobnosti v záhlaví souboru). Vstupní skript (entrypoint) se dědí ze základního image — podle `PWE_PROFILE` nasměruje `conf/database.conf` a založí dočasné adresáře; web vlastní `entrypoint.sh` nemá |
 
@@ -1873,6 +2078,10 @@ ochrana proti CSRF zapnutá (`http.csrf_check => 1`), cookie session `HttpOnly`,
   dokumentu (`[% INCLUDE templates/meta.html %]` v `Sites/Default/layout_header.html`). Akci, která mění data,
   omez na POST: `$self->{'method'}->{'<akce>'} = ['POST'];` (jiná metoda = 405). Hodnoty z requestu, databáze
   a konfigurace tiskni v šablonách přes `| html`.
+- **Hesla a limit pokusů**: heslo ukládej jen jako `$USER->hashPassword($heslo)` a ověřuj
+  `$USER->verifyPassword($heslo, $hash)`; hash pro konfiguraci vypíše `make passwd`. Akci, kterou jde zkoušet
+  opakovaně (přihlášení, kontaktní formulář), dej limit `$self->{'throttle'}->{'<akce>'} = {limit => 10, window => 600};`
+  (volání nad limit = 429). Počítadlo služby `Throttle` je {{THROTTLETEXT}} (`throttle.storage`).
 - **Sondy**: `GET /healthz` (`pwe.health_path`) odpoví `ok` bez session{{HEALTHTEXT}}.
 - **Vývojový režim** (výpis dat šablon `DataDump`, skupina `admin` pro každého návštěvníka) zapni jen
   na svém stroji: řádek `PWE_CONF_pwe_development=1` v souboru `conf/local.env` (čte ho `make run`,
@@ -1882,7 +2091,7 @@ ochrana proti CSRF zapnutá (`http.csrf_check => 1`), cookie session `HttpOnly`,
 - **Vlastní repozitář webu** má připravený `.gitignore` (dočasná data, `conf/local.env`, soukromé klíče).
 - Před nasazením projdi [produkční checklist](../../docs/17-nasazeni.md#produkční-checklist).
 
-{{DOCTEXT}}## Nová stránka
+{{ACCOUNTTEXT}}## Nová stránka
 
 ```bash
 make module TYPE=page WEB={{NAME}} NAME=mojeStranka ARGS='--site Default --services UserAccount'

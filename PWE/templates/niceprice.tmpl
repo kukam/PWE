@@ -1,3 +1,4 @@
 [%# Cena s oddelenymi tisici a menou: INCLUDE templates/niceprice.tmpl price=1234.5 round=2 currency="Kc" point=" "
-    round = pocet desetinnych mist (0 = zakonceni ",-"), point = oddelovac tisicu (vychozi mezera), currency se vypisuje jako HTML. -%]
-[% price | niceprice(round, point) %] <span style="text-transform: none !important;">[% currency %]</span>
+    round = pocet desetinnych mist (0 = zakonceni ",-"), point = oddelovac tisicu (vychozi mezera), currency se vypisuje jako HTML.
+    S politikou CSP, ktera styl ve strance nedovoluje, ma mena misto atributu style tridu pwe-currency (styl webu). -%]
+[% price | niceprice(round, point) %] <span[% IF csp_strict_style %] class="pwe-currency"[% ELSE %] style="text-transform: none !important;"[% END %]>[% currency %]</span>

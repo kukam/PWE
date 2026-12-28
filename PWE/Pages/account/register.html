@@ -1,0 +1,13 @@
+[% PROCESS templates/resource_bundle.tmpl %]
+<h1 class="h3 mb-4">[% rb.account.title_register | html %]</h1>
+<form action="[% script_name | html %]" method="POST">
+  [% INCLUDE templates/csrf.html %]
+  <input type="hidden" name="page" value="account" />
+  <input type="hidden" name="func" value="register" />
+  [% INCLUDE templates/form_field.html field={ name='email' type='email' label=rb.account.email required=1 maxlength=254 autocomplete='username' } %]
+  [% INCLUDE templates/form_field.html field={ name='name' label=rb.account.name maxlength=120 autocomplete='name' } %]
+  [% INCLUDE templates/form_field.html field={ name='password' type='password' label=rb.account.password required=1 maxlength=72 autocomplete='new-password' help=password_help } %]
+  [% INCLUDE templates/form_field.html field={ name='password2' type='password' label=rb.account.password_again required=1 maxlength=72 autocomplete='new-password' } %]
+  <button type="submit" class="btn btn-primary">[% rb.account.register_submit | html %]</button>
+</form>
+<p class="mt-4 mb-0"><a href="[% pwe.url(page='account', func='default') | html %]">[% rb.account.link_login | html %]</a></p>

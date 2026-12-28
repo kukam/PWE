@@ -6,6 +6,9 @@ nad render vrstvou enginu `Libs::Web`: drží cesty k layoutům, doplňuje vých
 do každé šablony a rozhoduje, kam se ukládá messenger. **Každý web má vlastní `Sites/Default`**
 — engine má v `PWE/Sites/Default` jen průchozí fasádu bez layoutů.
 
+Úpravu vzhledu, metadata dokumentu a jiný layout pro jednu akci na úplné stránce ukazuje
+[Ukázky 08 — Vzhled](ukazky/08-vzhled.md), menu webu [Ukázky 00 — Založení webu](ukazky/00-zalozeni-webu.md).
+
 ## Soubory vzhledu
 
 ```text
@@ -608,17 +611,18 @@ i značku `csrf-token` pro `pwe.js` vkládá `[% INCLUDE templates/meta.html %]`
     [% # popis, klicova slova, robots a canonical ($WEB->setMeta, jinak conf http.description / http.keywords) a token csrf-token pro pwe.js %]
     [% INCLUDE templates/meta.html %]
     [% # Bootstrap 5.3, Font Awesome 6, jQuery 4 a pwe.js se serviruji z enginu (PWE/assets) %]
-    <link rel="stylesheet" href="assets/css/bootstrap-5.3.8/bootstrap.min.css" />
-    <link rel="stylesheet" href="assets/css/fontawesome-free-6.4.2/all.min.css" />
+    [% # web_root = koren webu ("/"): odkazy na soubory plati i ze stranky s hezkou adresou (/clanek/abc) %]
+    <link rel="stylesheet" href="[% web_root | html %]assets/css/bootstrap-5.3.8/bootstrap.min.css" />
+    <link rel="stylesheet" href="[% web_root | html %]assets/css/fontawesome-free-6.4.2/all.min.css" />
     [% IF css == "static" %]
-    <link rel="stylesheet" href="static/css/site.css?v=[% start_time | uri | html %]" />
+    <link rel="stylesheet" href="[% web_root | html %]static/css/site.css?v=[% start_time | uri | html %]" />
     [% ELSE %]
     <link rel="stylesheet" href="[% script_name | html %]?page=css&amp;func=default&amp;random=[% random_number | uri | html %]" />
     [% END %]
-    <script src="assets/javascript/jquery-4.0.0/jquery-4.0.0.min.js"></script>
-    <script src="assets/javascript/bootstrap-5.3.8/bootstrap.bundle.min.js"></script>
-    <script src="assets/javascript/ajaxprogress.js"></script>
-    <script src="assets/javascript/pwe.js"></script>
+    <script src="[% web_root | html %]assets/javascript/jquery-4.0.0/jquery-4.0.0.min.js"></script>
+    <script src="[% web_root | html %]assets/javascript/bootstrap-5.3.8/bootstrap.bundle.min.js"></script>
+    <script src="[% web_root | html %]assets/javascript/ajaxprogress.js?v=[% start_time | uri | html %]"></script>
+    <script src="[% web_root | html %]assets/javascript/pwe.js?v=[% start_time | uri | html %]"></script>
   </head>
 ```
 
@@ -676,9 +680,18 @@ z requestu a konfigurace vždy přes `| html`, v adrese `| uri | html`), aktivn�
 je to formulář odesílaný metodou POST s tokenem (`templates/csrf.html`), ne odkaz — akce `logout` má
 `$self->{'method'}->{'logout'} = ['POST']` ([11 — Uživatelé a práva](11-uzivatele-a-prava.md#csrf)).
 
-`layout_footer.html` obsahuje patičku (text z `rb.footer_text`) a ve vývojovém režimu
-(`pwe.development = 1`, výchozí 0) modal `DumpData` (`[% INCLUDE templates/DumpData.tmpl %]`), který
-vypíše všechny proměnné šablony. Jméno serveru (`hostname`) do patičky veřejného webu nepatří.
+`layout_footer.html` obsahuje patičku (text z `rb.footer_text`), lištu souhlasu s cookies
+(`[% INCLUDE templates/cookie_consent.html %]` a odkaz „Nastavení cookies“ — obojí se vypíše, jen když
+sekce `consent` konfigurace vyjmenuje kategorie, [06](06-sablony-a-i18n.md#souhlas-s-cookies-templatescookie_consenthtml))
+a ve vývojovém režimu (`pwe.development = 1`, výchozí 0) modal `DumpData`
+(`[% INCLUDE templates/DumpData.tmpl %]`), který vypíše všechny proměnné šablony. Jméno serveru
+(`hostname`) do patičky veřejného webu nepatří.
+
+Soubory (styly, skripty, obrázky) odkazuje layout od kořene webu přes proměnnou `web_root`
+(`href="[% web_root | html %]static/css/site.css"`), aby odkaz platil i ze stránky s
+[hezkou adresou](04-stranky.md#hezké-adresy-httproutes). Layout neobsahuje žádný skript ani styl
+napsaný přímo v šabloně — politika `http.csp` z generátoru je nedovoluje
+([11](11-uzivatele-a-prava.md#content-security-policy-a-hsts)).
 
 ## CSS a statika
 
@@ -687,13 +700,17 @@ vypíše všechny proměnné šablony. Jméno serveru (`hostname`) do patičky v
 | statický soubor | `css.src_css => "static"`, odkaz `static/css/site.css?v=[% start_time %]` | výchozí; soubor servíruje nginx (compose) nebo engine přes `pwe.assets_dir` |
 | SCSS překlad | `css.src_css => "scss"`, `scss_src`, `scss_out`, `scss_bin` | vývoj se SCSS; stránka enginu `?page=css&func=default` ho přeloží při každém requestu a uloží do `scss_out` |
 
-Vše ve `static/` (CSS, obrázky, fonty webu) se adresuje relativně (`static/images/logo.png`).
+Vše ve `static/` (CSS, obrázky, fonty, skripty webu) se adresuje od kořene webu
+(`[% web_root | html %]static/images/logo.png`) — adresa pak platí i ze stránky s hezkou adresou.
 Sdílené knihovny jsou v enginu pod `assets/` a web je **nekopíruje** — do `Dockerfile`
 ani do gitu webu nepatří. Vlastní favicon dej do kořene webu (`pwe.assets_file`).
 
 Pravidla pro markup: Bootstrap **5.3.8** (`row/col-md-*`, `navbar-expand-lg`, `btn-primary`,
 `data-bs-*`, `btn-close`, `form-select`, `text-bg-*` odznaky), ikony Font Awesome 6
-(`<i class="fa-solid fa-check"></i>`), inline skripty spouštěj `$(function(){ … })`.
+(`<i class="fa-solid fa-check"></i>`). Skript ani styl se nepíše přímo do stránky (politika `http.csp`
+webu z generátoru je nedovoluje): chování zapínají atributy `data-pwe-*`, vlastní kód je v souboru
+`static/js/` a spouští se `$(function(){ … })`
+([11](11-uzivatele-a-prava.md#stránka-bez-vloženého-skriptu-a-stylu)).
 Knihovny v `PWE/assets` jsou cizí kód — neupravují se.
 
 ## Více vzhledů

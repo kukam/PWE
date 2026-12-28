@@ -2,7 +2,7 @@
    # nevypise nic, ani kdyz ji web vklada bez podminky nebo ji preda promennou conf_development: rozhoduje
    # konfigurace enginu (Libs::Web::isDevelopment), ne promenna sablony. %]
 [% IF conf_development %]
-<pre id='DATA_DUMPER' style='text-align: left;'>
+<pre id='DATA_DUMPER' class='text-start'>
     [% PERL %]
         # POZOR: $stash je zivy objekt Template Toolkitu - nesmi se menit (smazani _PARENT by rozbilo lokalizaci
         # promennych a data by pretekala mezi requesty, protoze engine drzi objekt Template v cache). Proto se

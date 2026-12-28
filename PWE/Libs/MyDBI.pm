@@ -1380,6 +1380,21 @@ sub rollback {
     return $result;
 }
 
+=head2 B<[Public] inTransaction($dbid)>
+
+    Vraci stav transakce na sdilenem spojeni pool 0 databaze $dbid: 0 = zadna, 1 = otevrena ctenim
+    (jen PostgreSQL), 2 = obsahuje zapis, ktery jeste nebyl potvrzen ani vracen. Ovladac, ktery
+    stav nevede, vraci 0; nezname dbid konci vyjimkou.
+
+=cut
+
+sub inTransaction {
+    my ($self, $dbid) = @_;
+    my $DBC = $self->pool0($dbid);
+    return 0 unless ($DBC->can('inTransaction'));
+    return ($DBC->inTransaction() || 0);
+}
+
 =head2 B<[Public] getError($dbid)>
 
     Vraci hash { err, errstr, state } s chybou posledni operace na spojeni pool 0 databaze $dbid

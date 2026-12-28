@@ -1,0 +1,16 @@
+[%# Jedna zprava uzivateli ($WEB->addMessage): level = success | info | warning | danger,
+    items = pole hotovych textu v HTML, title = titulek (text). Web ji prepise vlastnim souborem
+    templates/message.html. %]
+<div class="alert alert-[% level | html %] alert-dismissible fade show pwe-message" role="[% IF level == 'danger' OR level == 'warning' %]alert[% ELSE %]status[% END %]">
+  [% IF title.length %]<strong>[% title | html %]</strong>[% END %]
+  [% IF items.size == 1 %]
+  <span>[% items.0 %]</span>
+  [% ELSE %]
+  <ul class="mb-0">
+    [% FOREACH item IN items %]
+    <li>[% item %]</li>
+    [% END %]
+  </ul>
+  [% END %]
+  <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+</div>

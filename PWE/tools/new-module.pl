@@ -8,7 +8,7 @@ PWE/tools/new-module.pl - vytvori kostru stranky / sluzby / vzhledu / entity ve 
 
     Spousti se z korene repozitare (PWE/ je adresar enginu), nebo pres make module TYPE=... WEB=... NAME=... ARGS='...':
 
-    PWE/tools/new-module.pl page    <webapp> <Nazev> [--site Default] [--services UserAccount,DBTable]
+    PWE/tools/new-module.pl page    <webapp> <Nazev> [--site Default|none] [--services UserAccount,DBTable]
     PWE/tools/new-module.pl service <webapp> <Nazev> [--services Session]
     PWE/tools/new-module.pl site    <webapp> <Nazev> [--parent Default] [--services Session]
     PWE/tools/new-module.pl entity  <webapp> <Nazev> --table <db_tabulka> [--dbid db1]
@@ -18,7 +18,9 @@ PWE/tools/new-module.pl - vytvori kostru stranky / sluzby / vzhledu / entity ve 
 
     <webapp> je nazev adresare ve webapps/ (nebo cesta s lomitkem). Vygenerovane soubory:
 
-      page    Pages/<Nazev>/<Nazev>.pm + main.html + msg.html + rb.tmpl, rb_<LANG>.tmpl
+      page    Pages/<Nazev>/<Nazev>.pm + main.html + msg.html + rb.tmpl, rb_<LANG>.tmpl; s --site none
+              stranka bez vzhledu (API, uloha cronu): bez injektoru Site_* a bez main.html a msg.html.
+              Sluzba UserAccount z --services se strance injektuje do \$USER
       service Services/<Nazev>/<Nazev>.pm + rb*.tmpl
       site    Sites/<Nazev>/<Nazev>.pm + rb*.tmpl (proxy metody podle rodicovskeho vzhledu / Libs::Web)
       entity  Entities/<Nazev>/<Nazev>.pm + rb*.tmpl (nad tabulkou --table, dbid db1)
@@ -91,6 +93,7 @@ if (-e "$moddir/$name.pm" and !$opt{'force'}) {
 
 # vzhled stranky / rodic vzhledu
 my $site     = ($type eq 'page') ? (defined($opt{'site'}) ? $opt{'site'} : 'Default') : undef;
+$site = '' if (defined($site) and $site eq 'none');    # stranka bez vzhledu (API, uloha cronu)
 my $parent   = ($type eq 'site') ? $opt{'parent'} : undef;
 
 # modul je k dispozici, kdyz ho ma web, nebo ho ma engine a web ho povoluje v pwe.core_<typ>
@@ -109,15 +112,18 @@ foreach my $s (@services) {
 warn "VAROVANI: vzhled $site ve webappu neexistuje ($dir{'sites'}/$site/$site.pm) ani neni povolen v pwe.core_sites.\n" if (defined($site) and length($site) and !has_module('sites', $site));
 warn "VAROVANI: rodicovsky vzhled $parent ve webappu neexistuje ani neni povolen v pwe.core_sites.\n" if (defined($parent) and !has_module('sites', $parent));
 
-# promenne modulu: sluzba X dostane promennou $X; koliduje-li s promennou enginu ($LOG, $USER, ...), dostane $CX
+# promenne modulu: sluzba X dostane promennou $X; koliduje-li s promennou enginu ($LOG, $USER, ...), dostane $CX.
+# Sluzba uctu UserAccount ve strance nahrazuje $USER: ma stejne API jako Libs::User, rozsirene o ucet a skupiny.
 my @def_vars = ('$CONF', '$LOG', '$VALIDATE', '$DBI', '$ENTITIES', '$USER', '$WEB');
+my $userservice = (($type eq 'page' and grep { $_ eq 'UserAccount' } @services) ? 'UserAccount' : '');
 my %servicemap;
 foreach my $s (@services) {
     my $var = '$' . uc($s);
     $var = '$' . uc("C$s") if (grep { $_ eq $var } @def_vars);
+    $var = '$USER' if ($s eq $userservice);
     $servicemap{$s} = $var;
 }
-my $variables = join(", ", @def_vars, map { $servicemap{$_} } @services);
+my $variables = join(", ", @def_vars, map { $servicemap{$_} } grep { $_ ne $userservice } @services);
 
 # Template Toolkit nad sablonami koster (PWE/tools/templates/ - vedle tohoto skriptu)
 my $TEMPLATES = "$FindBin::Bin/templates";
@@ -126,6 +132,7 @@ my $tt = Template->new({INCLUDE_PATH => [$TEMPLATES], ABSOLUTE => 0, RELATIVE =>
 my %vars = (
     'servicemap'   => \%servicemap,
     'services'     => \@services,
+    'userservice'  => $userservice,
     'variables'    => $variables,
     'pages_dir'    => $dir{'pages'},
     'sites_dir'    => $dir{'sites'},
@@ -156,7 +163,8 @@ make_path($moddir) unless (-d $moddir);
 my @created;
 put("$name.pm", $code);
 
-if ($type eq 'page') {
+my $layout = ($type eq 'page' and length($site)) ? 1 : 0;    # stranka se vzhledem ma sablony main.html a msg.html
+if ($layout) {
     put('main.html', "[% PROCESS templates/resource_bundle.tmpl %]\n<h1>[% rb.${name}_title %]</h1>\n");
     put('msg.html',  "[% PROCESS templates/resource_bundle.tmpl %]\n\n[% INCLUDE templates/messenger.html %]\n");
 }
@@ -164,7 +172,7 @@ if ($type eq 'page') {
 foreach my $lang (@langs) {
     my $file = ($lang eq $langs[0]) ? 'rb.tmpl' : "rb_$lang.tmpl";
     my $body = "[% # RESOURCE BUNDLE ($lang) %]\n\n";
-    $body .= "[% SET rb.${name}_title = \"$name\" %]\n\n" if ($type eq 'page');
+    $body .= "[% SET rb.${name}_title = \"$name\" %]\n\n" if ($layout);
     $body .= "[% # POZOR: soubor rb*.tmpl musi koncit prazdnym radkem (bug parseru) %]\n\n";
     put($file, $body);
 }
@@ -177,7 +185,9 @@ print "\nDalsi kroky:\n";
 if ($type eq 'page') {
     print "  - akce registruj v new(): \$self->{'func'}->{'nazev'} = [];  (prava: ['admin'])\n";
     print "  - validaci vstupu pis deklarativne (defined/rules/error), viz docs/05-validace.md\n";
-    print "  - URL: ?page=$name&func=default ; texty do rb*.tmpl, HTML do main.html\n";
+    print "  - URL: ?page=$name&func=default ; texty do rb*.tmpl, HTML do main.html\n" if ($layout);
+    print "  - URL: ?page=$name&func=default ; stranka nema vzhled: odpovida primo (\$WEB->printHttpHeader('type' => 'plain'), \$WEB->printJson)\n" unless ($layout);
+    print "  - JSON API: \$self->{'json'}->{'nazev'} = 1; uloha cronu: \$self->{'cli'}->{'nazev'} = 1 (docs/04-stranky.md)\n" unless ($layout);
 } elsif ($type eq 'service') {
     print "  - do stranky ji injektuj metodou Service_$name (PWE/tools/new-module.pl page ... --services $name)\n";
 } elsif ($type eq 'site') {
@@ -195,7 +205,7 @@ sub usage {
     my ($code) = @_;
     print STDERR <<"USAGE";
 Pouziti: PWE/tools/new-module.pl page|service|site|entity <webapp> <Nazev> [volby]
-  page    --site <Vzhled>      (vychozi Default)   --services A,B
+  page    --site <Vzhled>      (vychozi Default; none = stranka bez vzhledu)   --services A,B
   service --services A,B
   site    --parent <Vzhled>    (jinak proxy na Libs::Web)   --services A,B
   entity  --table <tabulka>    [--dbid db1]

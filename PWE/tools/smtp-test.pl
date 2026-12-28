@@ -18,7 +18,7 @@ PWE/tools/smtp-test.pl - odesle jeden testovaci e-mail pres SMTP server z konfig
     bez sifrovani). --dry-run jen vypise nastaveni a nic neposila. --debug zapne vypis SMTP
     dialogu (Net::SMTP Debug) na STDERR - pozor, obsahuje AUTH.
 
-    Odesilatel: --from, jinak web.email_from, web.company_email, web.email_admin.
+    Odesilatel: --from, jinak email.from, web.email_from, web.company_email, web.email_admin.
     Prijemce:   --to, jinak web.email_admin.
 
     Navratovy kod 0 = odeslano (nebo dry-run), 1 = chyba (konfigurace, pripojeni, odmitnuti).
@@ -82,13 +82,13 @@ die "Sekce '$opt{'server'}' v conf/web.conf neexistuje (pwe.smtp_servers = [" . 
 print "---- web: " . webapp_name($APP) . ", SMTP sekce: $opt{'server'}" . ((grep { $_ eq $opt{'server'} } @{$servers}) ? '' : " (POZOR: neni v pwe.smtp_servers, fronta Services::Email ji nepouzije)") . "\n";
 
 my $from = $opt{'from'};
-foreach my $key (qw(email_from company_email email_admin)) {
-    last if (defined($from) and length($from));
-    $from = $CONF->getValue('web', $key, undef);
+foreach my $where (['email', 'from'], ['web', 'email_from'], ['web', 'company_email'], ['web', 'email_admin']) {
+    last if (defined($from) and !ref($from) and length($from));
+    $from = $CONF->getValue($where->[0], $where->[1], undef);
 }
 my $to = (defined($opt{'to'}) ? $opt{'to'} : $CONF->getValue('web', 'email_admin', undef));
 die "Chybi adresa prijemce (--to nebo web.email_admin)\n" unless (defined($to) and length($to));
-die "Chybi adresa odesilatele (--from nebo web.email_from / company_email / email_admin)\n" unless (defined($from) and length($from));
+die "Chybi adresa odesilatele (--from, email.from nebo web.email_from / company_email / email_admin)\n" unless (defined($from) and !ref($from) and length($from));
 
 foreach my $key (qw(host port ssl starttls authid authpw auth_require_tls ssl_verify ssl_ca_file timeout hello debug)) {
     my $v = $smtp->{$key};

@@ -1,31 +1,24 @@
 #!/bin/bash
-# Sestavi image PWE podle docker-bake.hcl: zavislostni image (stage v PWE/docker/Dockerfile) a image vzorovych
-# webu (Dockerfile vzoroveho webu webapps/example.web/Dockerfile a webapps/example-db.web/Dockerfile).
+# Sestavi image PWE podle docker-bake.hcl: zavislostni image (stage v PWE/docker/Dockerfile).
 #
 #   PWE/tools/build-images.sh [volby] [cil...]                      (make images [ARGS='base debugger'])
 #
-#   PWE/tools/build-images.sh                          # vsech 9 image, nacte je do lokalniho Dockeru
+#   PWE/tools/build-images.sh                          # vsech 5 image, nacte je do lokalniho Dockeru
 #   PWE/tools/build-images.sh base debugger            # jen vybrane cile
 #   PWE/tools/build-images.sh --no-cache base          # bez cache (napr. kvuli aktualizacim balicku)
 #   PWE/tools/build-images.sh --print                  # jen vypise cile a tagy, nic nestavi
-#   PWE/tools/build-images.sh --platform linux/amd64 base example-static   # zkusebni build pro jinou platformu
+#   PWE/tools/build-images.sh --platform linux/amd64 base mariadb          # zkusebni build pro jinou platformu
 #   PWE/tools/build-images.sh --push                   # sestavi a publikuje (linux/amd64 i linux/arm64)
 #
-# Cile (bez cile = vsechny; lze psat i jmenem image: pwe-base, pwe-example-static...):
+# Cile (bez cile = vsechny; lze psat i jmenem image: pwe-base, pwe-debugger...):
 #   base mariadb mysql postgres debugger
 #                   zavislostni image pwe-base, pwe-mariadb, pwe-mysql, pwe-postgres, pwe-debugger: jen knihovny,
-#                   zadny kod enginu a zadny web
-#   example-static example-mariadb example-mysql example-postgres
-#                   image vzorovych webu pwe-example-*: zavislostni image + engine + vzorovy web (example.web nad
-#                   pwe-base, example-db.web nad pwe-mariadb / pwe-mysql / pwe-postgres). Vzorovy cil si svuj
-#                   zaklad sestavi sam (zavislost v docker-bake.hcl) - nestavi se nad image z registru ani nad
-#                   starsim lokalnim. Do lokalniho Dockeru (s --push do registru) se ale zaklad dostane jen
-#                   tehdy, kdyz je take mezi cili: po zmene zakladu proto stav oba (nebo vse).
+#                   zadny kod enginu a zadny web. Image webu stavi Dockerfile webu (webapps/<web>/Dockerfile).
 #
 # Tagy: kazdy image dostane prave dva - <verze> (obsah PWE/VERSION, napr. 2.2.1) a latest. Tagy podle vetve
 # gitu neexistuji a na vetvi sestaveni nezavisi. Kazde sestaveni (a kazda publikace) oba tagy prepise;
-# presny kod urcuje jen digest nebo popisek org.opencontainers.image.revision image vzorovych webu. Novou verzi
-# vyda zvyseni PWE/VERSION. PWE_IMAGE_TAG (vyber image pro nastroje) se pri sestaveni nepouziva.
+# presny obsah urcuje jen digest. Novou verzi vyda zvyseni PWE/VERSION. PWE_IMAGE_TAG (vyber image pro
+# nastroje) se pri sestaveni nepouziva.
 #
 # Volby:
 #   --push          publikuje do registru (vyzaduje docker login); bez ni se image jen nactou do lokalniho Dockeru.
@@ -37,13 +30,12 @@
 #                   repozitare PUBLISH_BRANCHES) - bezne publikuje ona; rucni --push je vyslovne rozhodnuti
 #                   toho, kdo ma do registru pravo zapisu. Co se chystas publikovat, ukaze --push --print.
 #                   Pojistka (kod 2, nic se nestavi): pracovni kopie nesmi mit necommitnute zmeny (publikoval
-#                   by se kod, ktery neni v zadnem commitu, a image vzorovych webu by nemely popisek revision).
-#                   Obejiti: --allow-dirty.
+#                   by se obsah, ktery neni v zadnem commitu). Obejiti: --allow-dirty. Bez gitu se pojistka
+#                   neuplatni.
 #                   Bez --platform se publikuji platformy linux/amd64,linux/arm64 (jen platforma stroje by
 #                   prepsala vicearchitekturni tag z CI); vice platforem najednou potrebuje builder s ovladacem
 #                   docker-container nebo Docker s containerd uloznym prostorem.
-#                   Bez gitu se publikuje s varovanim: popisek revision image vzorovych webu bude prazdny.
-#   --allow-dirty   povoli --push z pracovni kopie s necommitnutymi zmenami (popisek revision zustane prazdny)
+#   --allow-dirty   povoli --push z pracovni kopie s necommitnutymi zmenami
 #   --platform P    cilova platforma nebo seznam (linux/amd64,linux/arm64); vychozi = platforma stroje, s --push
 #                   linux/amd64,linux/arm64.
 #                   Bez --push se vysledek NENACITA (build jen overi, ze image pro platformu jde sestavit):
@@ -58,15 +50,12 @@
 #   PWE_IMAGE_REGISTRY     registr a jmenny prostor (vychozi ghcr.io/kukam)
 #   PWE_IMAGE_REGISTRIES   carkou oddeleny seznam registru, kdyz se ma publikovat do vice (ma prednost).
 #                          Mezery, prazdne polozky a koncova lomitka se odstrani; neplatny registr = kod 2.
-#                          Image vzorovych webu berou zaklad z prvniho registru seznamu.
 #   PWE_IMAGE_SOURCE       adresa repozitare do popisku image (vychozi https://github.com/kukam/PWE)
 # Verze: obsah PWE/VERSION ve tvaru X.Y.Z (pwe_image_version); jiny obsah = kod 2, nic se nestavi.
 #
 # Vsechny cile se stavi jednim volanim bake, takze spolecny stage base se sestavi jen jednou a ostatni na nej
-# navazuji; image vzorovych webu dostanou svuj zaklad z tehoz volani (contexts v docker-bake.hcl), takze je
-# sestavi i builder, ktery lokalni image nevidi (docker-container). --load funguje s builderem "docker"
-# i "docker-container"; vice platforem najednou umi nacist jen Docker s containerd uloznym prostorem
-# (image store).
+# navazuji. --load funguje s builderem "docker" i "docker-container"; vice platforem najednou umi nacist jen
+# Docker s containerd uloznym prostorem (image store).
 set -e
 # shellcheck disable=SC1007   # "CDPATH= cd": prazdny CDPATH jen pro tento prikaz (jinak cd vypisuje cil na stdout)
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
@@ -142,10 +131,11 @@ while [ $# -gt 0 ]; do
             case " $ALL_TARGETS " in
                 *" $target "*) TARGETS+=("$target") ;;
                 *)
-                    # cile zrusene pri prestavbe image: rekni, co je nahrazuje
+                    # zrusene cile: rekni, co je nahrazuje
                     case "$1" in
                         pwe) fail "Cil pwe (image pwe = jen engine) byl zrusen: engine se do image webu kopiruje z repozitare (webapps/<web>/Dockerfile). Cile: $ALL_TARGETS" ;;
-                        static | pwe-static) fail "Cil static (image pwe-static) byl zrusen: web bez databaze bezi nad pwe-base (cil base), vzorovy web bez databaze je cil example-static. Cile: $ALL_TARGETS" ;;
+                        static | pwe-static) fail "Cil static (image pwe-static) byl zrusen: web bez databaze bezi nad pwe-base (cil base). Cile: $ALL_TARGETS" ;;
+                        example-* | pwe-example-*) fail "Cil $target (image pwe-$target) byl zrusen: image webu se stavi Dockerfilem webu (webapps/<web>/Dockerfile) nad zavislostnim image. Cile: $ALL_TARGETS" ;;
                     esac
                     fail "Neznamy cil $1 (cile: $ALL_TARGETS)"
                     ;;
@@ -191,32 +181,15 @@ if [ -n "${PWE_IMAGE_TAG:-}" ] && [ "$PWE_IMAGE_TAG" != "$VERSION" ] && [ "$PWE_
     echo "[build-images] PWE_IMAGE_TAG=$PWE_IMAGE_TAG se pri sestaveni nepouziva: image dostanou tagy $VERSION (PWE/VERSION) a latest" >&2
 fi
 
-# Popisky image: cas buildu a commit. Commit jen z cisteho stromu - s neulozenymi zmenami by mu image neodpovidal.
-CREATED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-REVISION=""
-TREE="clean"
-if pwe_image_git_repo; then
-    if [ -z "$(git -C "$ROOT" status --porcelain 2>/dev/null || echo x)" ]; then
-        REVISION="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || true)"
-    else
-        TREE="dirty"
-    fi
-else
-    TREE="nogit"
-fi
 if [ "$PUSH" = 1 ]; then
-    case "$TREE" in
-        dirty)
-            if [ "$ALLOW_DIRTY" = 1 ]; then
-                warn "pracovni kopie ma necommitnute zmeny (--allow-dirty): publikovany kod neodpovida zadnemu commitu a image vzorovych webu nebudou mit popisek revision"
-            else
-                push_refuse "Pracovni kopie ma necommitnute zmeny (git status) - publikoval by se kod, ktery neni v zadnem commitu, bez popisku revision. Commitni je, nebo pridej --allow-dirty."
-            fi
-            ;;
-        nogit)
-            warn "bez gitu nelze zjistit commit - popisek org.opencontainers.image.revision image vzorovych webu bude prazdny"
-            ;;
-    esac
+    # Pojistka --push: necommitnute zmeny v pracovni kopii (jen kdyz je koren repozitare pracovni kopii gitu).
+    if pwe_image_git_repo && [ -n "$(git -C "$ROOT" status --porcelain 2>/dev/null || echo x)" ]; then
+        if [ "$ALLOW_DIRTY" = 1 ]; then
+            warn "pracovni kopie ma necommitnute zmeny (--allow-dirty): publikovany obsah neodpovida zadnemu commitu"
+        else
+            push_refuse "Pracovni kopie ma necommitnute zmeny (git status) - publikoval by se obsah, ktery neni v zadnem commitu. Commitni je, nebo pridej --allow-dirty."
+        fi
+    fi
     if [ -z "$PLATFORM" ]; then
         PLATFORM="$PUSH_PLATFORMS"
         echo "[build-images] --push bez --platform: publikuji vychozi platformy $PLATFORM (jinou vyber volbou --platform)" >&2
@@ -224,7 +197,7 @@ if [ "$PUSH" = 1 ]; then
 fi
 
 # Promenne pro docker-bake.hcl (bake je cte z prostredi).
-export REGISTRIES VERSION CREATED REVISION
+export REGISTRIES VERSION
 if [ -n "${PWE_IMAGE_SOURCE:-}" ]; then export SOURCE="$PWE_IMAGE_SOURCE"; else unset SOURCE; fi
 
 CMD=(docker buildx bake -f docker-bake.hcl)
@@ -251,24 +224,6 @@ fi
 CMD+=("${TARGETS[@]}")
 
 echo "[build-images] registr=$REGISTRIES tagy=$VERSION,latest platforma=${PLATFORM:-stroje} cile=${TARGETS[*]:-vsechny} -> $MODE" >&2
-
-# Vzorovy cil bez sveho zakladu mezi cili: zaklad se sestavi (zavislost v docker-bake.hcl), ale nikam se
-# neulozi - v lokalnim Dockeru (v registru) zustane dosavadni image zakladu, ktery muze byt starsi.
-# Upozorneni jen tehdy, kdyz se vysledek uklada (nacteni do lokalniho Dockeru, publikace).
-if [ "$LOADED" = 1 ] || { [ "$PUSH" = 1 ] && [ "$PRINT" != 1 ]; }; then
-    SELECTED=" ${TARGETS[*]:-} "
-    for target in "${TARGETS[@]}"; do
-        case "$target" in
-            example-static) base=base ;;
-            example-*)      base="${target#example-}" ;;
-            *)              continue ;;
-        esac
-        case "$SELECTED" in
-            *" $base "*) ;;
-            *) echo "[build-images] cil $target: zaklad pwe-$base se sestavi z pracovni kopie, ale neulozi se (neni mezi cili) - mistni pwe-$base:$VERSION zustava beze zmeny; oba: $0 $base $target" >&2 ;;
-        esac
-    done
-fi
 
 # Kontext buildu i cesta k Dockerfile v docker-bake.hcl jsou relativni ke koreni repozitare.
 cd "$ROOT"

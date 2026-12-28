@@ -1,0 +1,11 @@
+[% PROCESS templates/resource_bundle.tmpl %]
+<h1 class="h3 mb-4">[% rb.account.title_confirm | html %]</h1>
+<p>[% rb.account.confirm_text | html %]</p>
+<form action="[% script_name | html %]" method="POST">
+  [% INCLUDE templates/csrf.html %]
+  <input type="hidden" name="page" value="account" />
+  <input type="hidden" name="func" value="confirm" />
+  <input type="hidden" name="token" value="[% token | html %]" />
+  [% INCLUDE templates/form_field.html field={ name='password' type='password' label=rb.account.password required=1 maxlength=72 autocomplete='current-password' } %]
+  <button type="submit" class="btn btn-primary">[% rb.account.confirm_submit | html %]</button>
+</form>

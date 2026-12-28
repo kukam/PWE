@@ -2,8 +2,10 @@
 #
 #   PWE/tools/run-webapp.sh <web> [profil]                           # bezny zpusob (make run WEB=... PROFILE=...): nastavi
 #                                                                    # PWE_WEBAPP, COMPOSE_PROFILES, image sluzby fcgi i tag (verze z PWE/VERSION)
-#   COMPOSE_PROFILES=mariadb docker compose up                       # vzorovy web s DB (webapps/example-db.web)
-#   PWE_WEBAPP=example.web COMPOSE_PROFILES=static PWE_FCGI_IMAGE=pwe-base docker compose up   # vzorovy web bez DB
+#   PWE_WEBAPP=mujweb.web COMPOSE_PROFILES=mariadb docker compose up # primo: web s DB (webapps/mujweb.web)
+#   PWE_WEBAPP=mujweb.web COMPOSE_PROFILES=static PWE_FCGI_IMAGE=pwe-base docker compose up   # primo: web bez DB
+#
+# PWE_WEBAPP (nazev adresare webu ve webapps/) je povinna - vychozi web stack nema.
 #
 # Koren repozitare je namountovan do /PWE: engine (adresar PWE/ v koreni repozitare) bezi z /PWE/PWE
 # (pracovni kopie), web z /PWE/webapps/${PWE_WEBAPP}. PWE_CONF_pwe_core = koren enginu, tedy /PWE/PWE.
@@ -99,22 +101,22 @@ services:
       - postgres
     stdin_open: true
     tty: true
-    working_dir: /PWE/webapps/${PWE_WEBAPP:-example-db.web}
+    working_dir: /PWE/webapps/${PWE_WEBAPP:?zadej web - PWE_WEBAPP=<adresar ve webapps/>}
     command: ["perl", "/PWE/PWE/pwe.fcgi"]
     environment:
       PWE_PROFILE: ${COMPOSE_PROFILES:-mariadb}
-      PWE_CONF_pwe_home: /PWE/webapps/${PWE_WEBAPP:-example-db.web}
+      PWE_CONF_pwe_home: /PWE/webapps/${PWE_WEBAPP:?zadej web - PWE_WEBAPP=<adresar ve webapps/>}
       PWE_CONF_pwe_core: /PWE/PWE
     env_file:
       - ./docker-compose/docker-compose_common.env
       - ./docker-compose/docker-compose_${COMPOSE_PROFILES:-mariadb}.env
       # volitelne lokalni promenne webu (SMTP ucet, hesla, PWE_CONF_*): webapps/<web>/conf/local.env, neni v gitu
-      - path: ./webapps/${PWE_WEBAPP:-example-db.web}/conf/local.env
+      - path: ./webapps/${PWE_WEBAPP:?zadej web - PWE_WEBAPP=<adresar ve webapps/>}/conf/local.env
         required: false
     volumes:
       - .:/PWE # Devel PWE (engine i weby z pracovni kopie)
-      - uploadfile:/PWE/webapps/${PWE_WEBAPP:-example-db.web}/uploadfile
-      - sessions:/PWE/webapps/${PWE_WEBAPP:-example-db.web}/sessions
+      - uploadfile:/PWE/webapps/${PWE_WEBAPP:?zadej web - PWE_WEBAPP=<adresar ve webapps/>}/uploadfile
+      - sessions:/PWE/webapps/${PWE_WEBAPP:?zadej web - PWE_WEBAPP=<adresar ve webapps/>}/sessions
       # casove pasmo hostitele i pro requesty: FastCGI pri kazdem requestu nahradi %ENV promennymi
       # od nginx, takze promenna TZ by platila jen pri startu enginu, ne pro casy v requestu
       - /etc/localtime:/etc/localtime:ro
@@ -137,7 +139,7 @@ services:
         mode: 640
     environment:
       COMPOSE_PROFILES: ${COMPOSE_PROFILES:-mariadb}
-      PWE_WEBAPP: ${PWE_WEBAPP:-example-db.web}
+      PWE_WEBAPP: ${PWE_WEBAPP:?zadej web - PWE_WEBAPP=<adresar ve webapps/>}
       # nejvetsi telo requestu, ktere nginx pusti k enginu (vlastni limit webu: pwe.cgi_maxfilesize)
       PWE_MAX_BODY: ${PWE_MAX_BODY:-10m}
     # Sablonu konfigurace rozbali bash (promenne ${PWE_WEBAPP}, ${PWE_MAX_BODY}, ${PWE_START_TIME}); v sablone
@@ -149,7 +151,7 @@ services:
     volumes:
       - ./PWE/assets:/PWE/PWE/assets:ro        # statika enginu (PWE/assets) primo z nginx
       - ./webapps:/PWE/webapps:ro              # static/ a assets/ webu primo z nginx
-      - uploadfile:/PWE/webapps/${PWE_WEBAPP:-example-db.web}/uploadfile:ro   # nahrane soubory (obrazky produktu) primo z nginx
+      - uploadfile:/PWE/webapps/${PWE_WEBAPP:?zadej web - PWE_WEBAPP=<adresar ve webapps/>}/uploadfile:ro   # nahrane soubory (obrazky produktu) primo z nginx
       - /etc/localtime:/etc/localtime:ro
 
   mailpit:
@@ -179,22 +181,22 @@ services:
       - mysql
       - mariadb
       - postgres
-    working_dir: /PWE/webapps/${PWE_WEBAPP:-example-db.web}
+    working_dir: /PWE/webapps/${PWE_WEBAPP:?zadej web - PWE_WEBAPP=<adresar ve webapps/>}
     environment:
       COMPOSE_PROFILES: ${COMPOSE_PROFILES:-mariadb}
       PWE_PROFILE: ${COMPOSE_PROFILES:-mariadb}
-      PWE_CONF_pwe_home: /PWE/webapps/${PWE_WEBAPP:-example-db.web}
+      PWE_CONF_pwe_home: /PWE/webapps/${PWE_WEBAPP:?zadej web - PWE_WEBAPP=<adresar ve webapps/>}
       PWE_CONF_pwe_core: /PWE/PWE
     env_file:
       - ./docker-compose/docker-compose_common.env
       - ./docker-compose/docker-compose_${COMPOSE_PROFILES:-mariadb}.env
       # stejne lokalni promenne webu jako sluzba fcgi, aby ladeny proces bezel se stejnou konfiguraci
-      - path: ./webapps/${PWE_WEBAPP:-example-db.web}/conf/local.env
+      - path: ./webapps/${PWE_WEBAPP:?zadej web - PWE_WEBAPP=<adresar ve webapps/>}/conf/local.env
         required: false
     volumes:
       - .:/PWE # Devel PWE
-      - uploadfile:/PWE/webapps/${PWE_WEBAPP:-example-db.web}/uploadfile
-      - sessions:/PWE/webapps/${PWE_WEBAPP:-example-db.web}/sessions
+      - uploadfile:/PWE/webapps/${PWE_WEBAPP:?zadej web - PWE_WEBAPP=<adresar ve webapps/>}/uploadfile
+      - sessions:/PWE/webapps/${PWE_WEBAPP:?zadej web - PWE_WEBAPP=<adresar ve webapps/>}/sessions
       # casove pasmo hostitele i pro requesty: FastCGI pri kazdem requestu nahradi %ENV promennymi
       # od nginx, takze promenna TZ by platila jen pri startu enginu, ne pro casy v requestu
       - /etc/localtime:/etc/localtime:ro
@@ -203,15 +205,15 @@ services:
 # prepnuti na jiny web (make run WEB=...) tedy nesdili data. Smazani: make down WEB=... ARGS=-v
 volumes:
   uploadfile:
-    name: pwe_uploadfile_${PWE_WEBAPP:-example-db.web}
+    name: pwe_uploadfile_${PWE_WEBAPP:?zadej web - PWE_WEBAPP=<adresar ve webapps/>}
   sessions:
-    name: pwe_sessions_${PWE_WEBAPP:-example-db.web}
+    name: pwe_sessions_${PWE_WEBAPP:?zadej web - PWE_WEBAPP=<adresar ve webapps/>}
   mysql:
-    name: pwe_mysql_${PWE_WEBAPP:-example-db.web}
+    name: pwe_mysql_${PWE_WEBAPP:?zadej web - PWE_WEBAPP=<adresar ve webapps/>}
   mariadb:
-    name: pwe_mariadb_${PWE_WEBAPP:-example-db.web}
+    name: pwe_mariadb_${PWE_WEBAPP:?zadej web - PWE_WEBAPP=<adresar ve webapps/>}
   postgres:
-    name: pwe_postgres_${PWE_WEBAPP:-example-db.web}
+    name: pwe_postgres_${PWE_WEBAPP:?zadej web - PWE_WEBAPP=<adresar ve webapps/>}
 
 configs:
   nginx_config:

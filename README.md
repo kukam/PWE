@@ -10,7 +10,10 @@ Konkrétní web se píše **nad enginem** jako samostatný adresář `webapps/<n
 gitem — obsahuje jen vlastní stránky, vzhled, služby, entity, konfiguraci a statiku; engine
 (adresář [`PWE/`](PWE/README.md) v kořeni repozitáře) najde přes proměnné prostředí a v konfiguraci
 vyjmenuje, které sdílené moduly používá.
-Dokumentace je psána tak, aby podle ní **vývojář i AI asistent napsali web od nuly**.
+Dokumentace je psána tak, aby podle ní **vývojář i AI asistent napsali web od nuly**, a její příklady
+jsou zároveň testem: z kapitol [`docs/ukazky/`](docs/ukazky/README.md) a z tutoriálu se sestaví běžící
+weby a každý ukázaný request se ověří (`make docs-web`, `make test`). Hotový web tento repozitář
+neobsahuje.
 
 > **English summary.** PWE is a lightweight Perl FastCGI web engine (routing, Template Toolkit,
 > i18n, declarative input validation, DB layer with table entities and schema migrations,
@@ -18,16 +21,17 @@ Dokumentace je psána tak, aby podle ní **vývojář i AI asistent napsali web 
 > directory of this repository; web applications live in `webapps/<name>/` without any
 > engine code and are versioned separately. Container images are built by GitHub Actions and
 > published to `ghcr.io/kukam`, each tagged with the engine version (`PWE/VERSION`) and `latest`:
-> dependency images without engine code — `pwe-base` (runtime libraries only), `pwe-mariadb`,
-> `pwe-mysql`, `pwe-postgres` (base + DB driver) and `pwe-debugger` (debugging tools) — and sample
-> web application images `pwe-example-static`, `pwe-example-mariadb`, `pwe-example-mysql`,
-> `pwe-example-postgres` (dependency image + engine + a sample web application; demos, not meant
-> for public deployment). The image of your own web application is built from the repository
+> five dependency images without engine code and without any web application — `pwe-base` (runtime
+> libraries only), `pwe-mariadb`, `pwe-mysql`, `pwe-postgres` (base + DB driver) and `pwe-debugger`
+> (debugging tools). The repository ships no ready-made web application and no web application
+> images. The image of your own web application is built from the repository
 > root by `webapps/<name>/Dockerfile`: dependency image + engine copied from `PWE/` + the web
 > application. Build the images locally with `make images`. Documentation (Czech) is in
 > [`docs/`](docs/README.md);
 > start with [`docs/02-rychly-start.md`](docs/02-rychly-start.md) and the complete tutorial
-> [`docs/12-tutorial-ukolnicek.md`](docs/12-tutorial-ukolnicek.md). License: Apache 2.0.
+> [`docs/12-tutorial-ukolnicek.md`](docs/12-tutorial-ukolnicek.md). The examples in
+> [`docs/ukazky/`](docs/ukazky/README.md) are executable: `make docs-web WEB=ukazky.web` builds a
+> running web application from them and verifies every documented request. License: Apache 2.0.
 
 ## Rychlý start
 
@@ -46,6 +50,7 @@ make run WEB=mujweb.web PROFILE=mariadb                                       # 
 make module TYPE=page WEB=mujweb.web NAME=kontakt ARGS='--site Default --services UserAccount'
 make check WEB=mujweb.web                                                     # konvence, perl -c, smoke requesty
 make test && make compile                                                     # testy a kompilace enginu
+make docs-web WEB=ukazky.web && make run WEB=ukazky.web PROFILE=static        # web ukázek sestavený z dokumentace
 ```
 
 Podrobně: [`docs/02-rychly-start.md`](docs/02-rychly-start.md).
@@ -59,6 +64,7 @@ Podrobně: [`docs/02-rychly-start.md`](docs/02-rychly-start.md).
 | znát soubory webu a konfiguraci | [03 — Struktura webu a konfigurace](docs/03-struktura-webu.md) |
 | napsat stránku, validaci, šablony, vzhled, službu, entitu | [04](docs/04-stranky.md) · [05](docs/05-validace.md) · [06](docs/06-sablony-a-i18n.md) · [07](docs/07-vzhled-site.md) · [08](docs/08-sluzby.md) · [09](docs/09-databaze-a-entity.md) · [10 AJAX](docs/10-ajax.md) · [11 uživatelé a práva](docs/11-uzivatele-a-prava.md) |
 | vidět celý web pohromadě | [12 — Tutoriál: Úkolníček](docs/12-tutorial-ukolnicek.md) |
+| vyzkoušet každou funkci enginu na běžícím webu | [Ukázky](docs/ukazky/README.md) — kapitoly s úplným kódem a ověřenými requesty, `make docs-web` z nich sestaví web |
 | hotové recepty a přesné API | [13 — Cookbook](docs/13-cookbook.md) · [14 — API reference](docs/14-api-reference.md) · [15 — Vestavěné moduly](docs/15-vestavene-moduly.md) |
 | nástroje, nasazení, testy | [16 — Nástroje a ladění](docs/16-nastroje.md) · [17 — Nasazení](docs/17-nasazeni.md) · [18 — Testy](docs/18-testy.md) |
 | vnitřnosti enginu, problémy | [19 — Vnitřní fungování](docs/19-engine-internals.md) · [20 — Časté problémy](docs/20-faq.md) |
@@ -71,11 +77,11 @@ Rozcestník všech kapitol: [`docs/README.md`](docs/README.md).
 | Adresář | Co to je |
 | --- | --- |
 | [`PWE/`](PWE/README.md) | **engine**: `pwe.fcgi` (+ `debug.cgi` — tentýž engine pro ladění ve VS Code přes nginx `/debug.cgi`), `Libs/`, `templates/`, `assets/`, sdílené `Pages/ Sites/ Services/ Entities/`, `tools/`, `t/`, `VERSION`, `CHANGELOG.md` |
-| [`webapps/`](webapps/README.md) | weby postavené nad enginem (vlastní weby jsou mimo tento git: `.gitignore webapps/*`) |
-| [`docs/`](docs/README.md) | dokumentace |
+| [`webapps/`](webapps/README.md) | místo pro weby postavené nad enginem — každý má vlastní git, v tomto repozitáři žádný není (`.gitignore webapps/*`) |
+| [`docs/`](docs/README.md) | dokumentace; [`docs/ukazky/`](docs/ukazky/README.md) jsou příklady, ze kterých se sestavují a ověřují běžící weby |
 | `Makefile`, `docker-compose.yml`, `docker-compose/` | vývojový stack: nginx + 3× engine + databáze (`make run`); v adresáři `docker-compose/` je konfigurace nginx (`docker-compose_nginx.conf`) a proměnné prostředí služeb (`docker-compose_*.env`) |
-| [`kubernetes/`](kubernetes/README.md) | nasazení do Kubernetes chartem `nxs-universal-chart` (`make k8s-*`, skript `PWE/tools/k8s.sh`): hodnoty `values-example-static.yml` (image `pwe-example-static` se vzorovým webem `example.web`) a `values-example-mariadb.yml` (image `pwe-example-mariadb` s `example-db.web` + MariaDB) — vzorová nasazení berou hotové image vzorových webů, nic se nestaví; vzory `secrets-example-mariadb.example.yml` a `local.env.example`; cílový cluster jen přes povinný `KUBE_CONTEXT` ([17 — Nasazení](docs/17-nasazeni.md#kubernetes)) |
-| `PWE/docker/`, `docker-bake.hcl` | sestavení image: jeden vícestupňový `Dockerfile` závislostních image + `entrypoint.sh` (vstupní skript všech image, i image webu), cíle a tagy všech devíti image pro `docker buildx bake` (`make images`, kouřové kontroly `make images-check`); image vzorových webů staví `Dockerfile` vzorového webu |
+| [`kubernetes/`](kubernetes/README.md) | nasazení do Kubernetes chartem `nxs-universal-chart` (`make k8s-*`, skript `PWE/tools/k8s.sh`): vzory hodnot `values-template-static.yml` (web bez databáze) a `values-template-mariadb.yml`, `values-template-mysql.yml`, `values-template-postgres.yml` (web + databáze), vzory hesel `secrets-template-*.example.yml` a `local.env.example`; nasazuje se image vlastního webu (`make k8s-image`), cílový cluster jen přes povinný `KUBE_CONTEXT` ([17 — Nasazení](docs/17-nasazeni.md#kubernetes)) |
+| `PWE/docker/`, `docker-bake.hcl` | sestavení image: jeden vícestupňový `Dockerfile` závislostních image + `entrypoint.sh` (vstupní skript všech image, i image webu), cíle a tagy pěti image pro `docker buildx bake` (`make images`, kouřové kontroly `make images-check`) |
 | `.github/` | GitHub Actions: `workflows/images.yml` (testy enginu, sestavení, kouřové kontroly a publikace image do `ghcr.io/kukam` — publikuje jen výchozí větev a větve z proměnné repozitáře `PUBLISH_BRANCHES`), `workflows/tests.yml` (jen testy pro změny compose, `kubernetes/` a `Makefile`), `dependabot.yml` (týdenní aktualizace akcí připnutých na SHA) |
 | [`AGENTS.md`](AGENTS.md) | závazná pravidla pro AI asistenty |
 
@@ -90,25 +96,20 @@ přes `pwe.require_core`. Slovo `core` v názvech konfigurace a API (`pwe.core_p
 
 ## Image a nasazení
 
-PWE se dodává jako devět image v registru `ghcr.io/kukam`. Pět **závislostních image** nese jen
-závislosti — kód enginu ani web v nich není; čtyři **image vzorových webů** jsou spustitelné ukázky:
+PWE se dodává jako pět **závislostních image** v registru `ghcr.io/kukam`. Nesou jen závislosti — kód
+enginu ani web v nich není:
 
 | Image | Obsah |
 | --- | --- |
 | `pwe-base` | jen běhové knihovny enginu (Perl, moduly, `sass`, ImageMagick, `tzdata`) — bez DB ovladačů; základ image webu bez databáze |
 | `pwe-mariadb`, `pwe-mysql`, `pwe-postgres` | `pwe-base` + DB ovladač profilu; základ image webu s databází |
 | `pwe-debugger` | `pwe-base` + všechny DB ovladače + ladicí nástroje (`Perl::LanguageServer`, `Perl::Critic`, klienti DB, …); image nástrojů (`make test`, `check`, `cgi`, …) |
-| `pwe-example-static` | `pwe-base` + engine + vzorový web `example.web` |
-| `pwe-example-mariadb`, `pwe-example-mysql`, `pwe-example-postgres` | `pwe-<profil>` + engine + vzorový web `example-db.web` |
 
-Image `pwe-example-*` jsou **ukázka a nejsou určené pro veřejný provoz**: stránky s příklady
-vzorového webu (formuláře, zakládání záznamů) jsou dostupné komukoli; nahrávat soubory smí v ukázce
-jen přihlášený uživatel (ve vývojovém režimu kdokoli).
-
-Každý image má právě dva tagy: **verzi enginu** (obsah `PWE/VERSION`, např. `3.0.0`) a **`latest`**;
+Každý image má právě dva tagy: **verzi enginu** (obsah `PWE/VERSION`, např. `3.2.0`) a **`latest`**;
 tagy podle větve gitu neexistují a nástroje berou tag z `PWE/VERSION`. Image staví pipeline GitHub
-Actions (`.github/workflows/images.yml`) při každém `push`, který mění engine (`PWE/`), vzorové weby
-nebo definici image: v čerstvém `pwe-base` spustí testy enginu a kouřové kontroly všech image.
+Actions (`.github/workflows/images.yml`) při každém `push`, který mění engine (`PWE/`) nebo definici
+image: v čerstvém `pwe-base` spustí testy enginu a kouřové kontroly všech image i image webu založeného
+generátorem. Hotový web ani jeho image pipeline nepublikuje.
 **Publikuje jen běh nad výchozí větví repozitáře a nad větvemi z proměnné repozitáře
 `PUBLISH_BRANCHES`** (po kontrolách `linux/amd64` i `linux/arm64`, jen nad hlavou větve); ostatní
 větve a pull requesty image jen sestaví a otestují.
@@ -127,7 +128,7 @@ Engine na `SIGTERM` pořádaně skončí (rozpracovaný request doběhne) a posl
 `FCGI_SOCKET_PATH` — TCP (`:7779`, `127.0.0.1:7779`) nebo unix socket. Image běží v UTC; časové pásmo
 pro požadavky předává webserver (`fastcgi_param TZ`) nebo `/etc/localtime` kontejneru — samotná
 proměnná `TZ` nestačí. Podrobnosti, nginx, proměnné prostředí, Kubernetes a produkční checklist:
-[`docs/17-nasazeni.md`](docs/17-nasazeni.md); nasazení do Kubernetes (`make k8s-deploy K8S=example-static`,
+[`docs/17-nasazeni.md`](docs/17-nasazeni.md); nasazení do Kubernetes (`make k8s-deploy K8S=mujweb`,
 vždy s výslovným `KUBE_CONTEXT`): [`kubernetes/README.md`](kubernetes/README.md).
 Ladění ve VS Code: [`docs/16-nastroje.md`](docs/16-nastroje.md).
 

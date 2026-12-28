@@ -17,10 +17,21 @@
  * <meta name="csrf-token" content="..."> (vklada ho templates/meta.html), jinak ze skryteho
  * pole csrf_token na strance (templates/csrf.html).
  *
+ * Stranka nepotrebuje zadny skript ani atribut onclick (politika CSP bez 'unsafe-inline') - chovani
+ * se zapina atributy data-pwe-*, ktere obsluhuje tento soubor:
+ *   data-pwe-ajax="json | html"   odkaz nebo tlacitko: replaceHTML / replaceHTMLSimple s adresou
+ *                                 z data-pwe-href (jinak href); data-pwe-src = selektor prvku
+ *                                 s indikatorem prubehu, data-pwe-dst = selektor cile odpovedi
+ *                                 ("none" = zadny prvek, bez atributu prvek sam)
+ *   data-pwe-ajaxform             formular odesilany AJAXem (jako AjaxFormAppender)
+ *   data-pwe-confirm="text"       dotaz pred kliknutim na prvek nebo pred odeslanim formulare
+ *   data-pwe-autosubmit           pole, jehoz zmena odesle formular
+ * Po vlozeni odpovedi do prvku se na nem vyvola udalost "pwe:content" (probubla na dokument).
+ *
  * Odkazy v sablonach generuje templates/href.tmpl:
  *   [% INCLUDE templates/href.tmpl href="$script_name?page=x&func=y" ajaxjson=1 %]   -> replaceHTML(...)
- *   [% INCLUDE templates/href.tmpl href="..." ajaxhtml=1 dst="$('#cil')" %]          -> replaceHTMLSimple(...)
- * Formulare: <script>$(function() { AjaxFormAppender($("#idformulare")); });</script>
+ *   [% INCLUDE templates/href.tmpl href="..." ajaxhtml=1 dst="#cil" %]               -> replaceHTMLSimple(...)
+ * Formulare: <form id="idformulare" data-pwe-ajaxform ...>
  *
  * Nastaveni requestu se predava primo do $.ajax() - globalni nastaveni jQuery (ajaxSetup) se nemeni,
  * aby data jednoho formulare nezustala vychozi hodnotou pro dalsi requesty.
@@ -94,7 +105,7 @@ function pweAjaxHeaders(url) {
  *   src - jQuery element, na kterem se zobrazi indikator prubehu (typicky $(this) = kliknuty odkaz)
  *   dst - jQuery element, do ktereho se vlozi odpoved
  *
- *   <a href="" onclick="replaceHTMLSimple('pwe.fcgi?page=x&func=y', $(this), $('#replacediv')); return false;">ajax</a>
+ *   <a href="" data-pwe-href="pwe.fcgi?page=x&func=y" data-pwe-ajax="html" data-pwe-dst="#replacediv">ajax</a>
  *   <div id="replacediv"></div>
  */
 
@@ -121,7 +132,7 @@ function replaceHTMLSimple(url,src,dst) {
  *   src - jQuery element s indikatorem prubehu (typicky $(this))
  *   dst - nepouziva se (cile urcuje JSON), ponechano kvuli stejne signature jako replaceHTMLSimple
  *
- *   <a href="" onclick="replaceHTML('pwe.fcgi?page=x&func=y', $(this)); return false;">ajax</a>
+ *   <a href="" data-pwe-href="pwe.fcgi?page=x&func=y" data-pwe-ajax="json">ajax</a>
  *   <div id="messenger"></div>
  *   <div id="replacediv2"></div>
  */
@@ -202,6 +213,7 @@ function getAjaxAppender(src,dst) {
             if (/^text\/html/i.test(contentType)) {
                 if (dst && dst.html) {
                     dst.html(response);
+                    pweContentChanged(dst);
                 }
                 $("#DATA_DUMPER").text(response);
             } else if (/^(?:text\/xml|application\/json)/i.test(contentType)) {
@@ -209,7 +221,7 @@ function getAjaxAppender(src,dst) {
                 var removeMessenger = 1;
                 var disable_scrollToMessenger = 0;
                 for (var i = 0; i < replace.length; i++) {
-                    $(document.getElementById(replace[i].ID)).html(replace[i].HTML);
+                    pweContentChanged($(document.getElementById(replace[i].ID)).html(replace[i].HTML));
                     if (replace[i].ID == "messenger") {
                         removeMessenger = 0;
                         // <span id="disablescrolltomessenger"> v messengeru = neodrolovavat (setMessenger(..., disable_scrolltomessenger => 1))
@@ -249,8 +261,10 @@ function getAjaxAppender(src,dst) {
  * Formular musi mit atribut id (indikator prubehu) a POST formulare musi posilat page a func
  * ve skrytych polich (CGI na POST ignoruje query string). Pouziti:
  *
- *   <form id="mujform" action="pwe.fcgi?page=x&func=form" method="POST">...</form>
- *   <script>$(function() { AjaxFormAppender($("#mujform")); });</script>
+ *   <form id="mujform" action="pwe.fcgi?page=x&func=form" method="POST" data-pwe-ajaxform>...</form>
+ *
+ * Formular s atributem data-pwe-ajaxform se prepne sam (i kdyz ho do stranky vlozi az odpoved AJAXu);
+ * volani AjaxFormAppender($("#mujform")) je potreba jen pro formular bez atributu.
  *
  *   form - jQuery objekt formulare
  */
@@ -258,81 +272,202 @@ function getAjaxAppender(src,dst) {
 function AjaxFormAppender(form) {
 
     form.on("submit", function(event) {
-
         event.preventDefault();
-
-        // tlacitko, kterym byl formular odeslan (pri odeslani klavesou Enter zadne byt nemusi)
-        var btn = (event.originalEvent && event.originalEvent.submitter) ? $(event.originalEvent.submitter) : $(this).find("input[type=submit]:focus, button[type=submit]:focus");
-        var btnName = btn.length ? btn.attr("name") : null;
-        var btnValue = btn.length ? (btn.val() || "") : "";
-
-        var action = $(this).attr("action") || window.location.href;
-        var method = ($(this).attr("method") || "GET").toUpperCase();
-        var enctype = $(this).attr("enctype");
-        var token = pweIsLocalUrl(action) ? pweCsrfToken() : '';
-
-        var data = null;
-        var processData = true;
-        var contentType = "application/x-www-form-urlencoded; charset=utf-8";
-
-        if (enctype === "multipart/form-data") {
-            data = new FormData(this);
-            data.append("ajax_request", 1);
-            if (btnName) {
-                data.append(btnName, btnValue);
-            }
-            if (token && !data.has("csrf_token")) {
-                data.append("csrf_token", token);
-            }
-            method = "POST";
-            processData = false;
-            contentType = false;
-        } else {
-            data = $(this).serialize();
-            data += (data ? "&" : "") + "ajax_request=1";
-            if (btnName) {
-                data += "&" + encodeURIComponent(btnName) + "=" + encodeURIComponent(btnValue);
-            }
-            // formular GET posila data v adrese - token jde jen hlavickou
-            if (token && method !== "GET" && !$(this).find('[name="csrf_token"]').length) {
-                data += "&csrf_token=" + encodeURIComponent(token);
-            }
-            if (enctype === "text/plain") {
-                contentType = "text/plain; charset=utf-8";
-            }
-        }
-
-        $.ajax($.extend(getAjaxAppender(form,form), {
-            url: action,
-            headers: pweAjaxHeaders(action),
-            global: false,
-            type: method,
-            data: data,
-            dataType: "json",
-            processData: processData,
-            contentType: contentType,
-            xhr: function() {
-                var xhr = new window.XMLHttpRequest();
-                //Upload progress
-                xhr.upload.addEventListener("progress", function(evt) {
-                    if (evt.lengthComputable) {
-                        addpercent_progress(form, ((evt.loaded / evt.total) * 100).toFixed(0));
-                    }
-                }, false);
-                //Download progress
-                xhr.addEventListener("progress", function(evt) {
-                    if (evt.lengthComputable) {
-                        addpercent_progress(form, ((evt.loaded / evt.total) * 100).toFixed(0));
-                    }
-                }, false);
-                return xhr;
-            }
-        })).done(function(response, status, xmlHttp) {
-            // scroll ridi success handler podle messengeru v odpovedi (disable_scrolltomessenger)
-            $(form)[0].reset();
-        });
+        pweAjaxSubmit($(this), event);
     });
 }
+
+/*
+ * pweAjaxSubmit(form, event)
+ *
+ * Odesle formular AJAXem (viz AjaxFormAppender) a odpoved zpracuje jako replaceHTML.
+ *
+ *   form  - jQuery objekt jednoho formulare
+ *   event - udalost submit (podle ni se pozna tlacitko, kterym byl formular odeslan)
+ */
+
+function pweAjaxSubmit(form, event) {
+
+    var node = form[0];
+
+    // tlacitko, kterym byl formular odeslan (pri odeslani klavesou Enter zadne byt nemusi)
+    var btn = (event && event.originalEvent && event.originalEvent.submitter) ? $(event.originalEvent.submitter) : form.find("input[type=submit]:focus, button[type=submit]:focus");
+    var btnName = btn.length ? btn.attr("name") : null;
+    var btnValue = btn.length ? (btn.val() || "") : "";
+
+    var action = form.attr("action") || window.location.href;
+    var method = (form.attr("method") || "GET").toUpperCase();
+    var enctype = form.attr("enctype");
+    var token = pweIsLocalUrl(action) ? pweCsrfToken() : '';
+
+    var data = null;
+    var processData = true;
+    var contentType = "application/x-www-form-urlencoded; charset=utf-8";
+
+    if (enctype === "multipart/form-data") {
+        data = new FormData(node);
+        data.append("ajax_request", 1);
+        if (btnName) {
+            data.append(btnName, btnValue);
+        }
+        if (token && !data.has("csrf_token")) {
+            data.append("csrf_token", token);
+        }
+        method = "POST";
+        processData = false;
+        contentType = false;
+    } else {
+        data = form.serialize();
+        data += (data ? "&" : "") + "ajax_request=1";
+        if (btnName) {
+            data += "&" + encodeURIComponent(btnName) + "=" + encodeURIComponent(btnValue);
+        }
+        // formular GET posila data v adrese - token jde jen hlavickou
+        if (token && method !== "GET" && !form.find('[name="csrf_token"]').length) {
+            data += "&csrf_token=" + encodeURIComponent(token);
+        }
+        if (enctype === "text/plain") {
+            contentType = "text/plain; charset=utf-8";
+        }
+    }
+
+    $.ajax($.extend(getAjaxAppender(form,form), {
+        url: action,
+        headers: pweAjaxHeaders(action),
+        global: false,
+        type: method,
+        data: data,
+        dataType: "json",
+        processData: processData,
+        contentType: contentType,
+        xhr: function() {
+            var xhr = new window.XMLHttpRequest();
+            //Upload progress
+            xhr.upload.addEventListener("progress", function(evt) {
+                if (evt.lengthComputable) {
+                    addpercent_progress(form, ((evt.loaded / evt.total) * 100).toFixed(0));
+                }
+            }, false);
+            //Download progress
+            xhr.addEventListener("progress", function(evt) {
+                if (evt.lengthComputable) {
+                    addpercent_progress(form, ((evt.loaded / evt.total) * 100).toFixed(0));
+                }
+            }, false);
+            return xhr;
+        }
+    })).done(function(response, status, xmlHttp) {
+        // scroll ridi success handler podle messengeru v odpovedi (disable_scrolltomessenger)
+        node.reset();
+    });
+}
+
+/*
+ * pweTarget(el, name)
+ *
+ * Prvek, na ktery ukazuje atribut data-pwe-src / data-pwe-dst prvku el: bez atributu prvek sam,
+ * "none" (nebo prazdna hodnota) zadny prvek (null), jinak prvky stranky podle selektoru CSS.
+ * Hodnota se bere jen jako selektor - HTML se z ni nikdy nevytvari.
+ */
+
+function pweTarget(el, name) {
+    var value = el.attr(name);
+    if (value === undefined) {
+        return el;
+    }
+    if (value === '' || value === 'none') {
+        return null;
+    }
+    try {
+        return $(document).find(value);
+    } catch (e) {
+        return null;
+    }
+}
+
+/*
+ * pweContentChanged(el)
+ *
+ * Na prvcich, do kterych se vlozila odpoved AJAXu, vyvola udalost "pwe:content" (probubla na
+ * dokument). Web na ni navesi inicializaci vlastnich prvku misto skriptu uvnitr odpovedi:
+ *
+ *   document.addEventListener('pwe:content', function (e) { mujWidget(e.target); });
+ */
+
+function pweContentChanged(el) {
+    if (!el || !el.each || typeof window.CustomEvent !== 'function') {
+        return;
+    }
+    el.each(function() {
+        this.dispatchEvent(new CustomEvent('pwe:content', { bubbles: true }));
+    });
+}
+
+/*
+ * Obsluha atributu data-pwe-* (viz hlavicka souboru). Dotaz data-pwe-confirm bezi ve fazi
+ * zachyceni: po odmitnuti se udalost k dalsi obsluze (AJAX odkaz, odeslani formulare) nedostane.
+ */
+
+(function() {
+    function refused(node) {
+        var text = node.getAttribute('data-pwe-confirm');
+        return (text && !window.confirm(text)) ? true : false;
+    }
+
+    function stop(event) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+    }
+
+    document.addEventListener('click', function(event) {
+        var node = (event.target && event.target.closest) ? event.target.closest('[data-pwe-confirm]') : null;
+        if (node && node.tagName !== 'FORM' && refused(node)) {
+            stop(event);
+        }
+    }, true);
+
+    document.addEventListener('submit', function(event) {
+        var form = event.target;
+        if (form && form.hasAttribute && form.hasAttribute('data-pwe-confirm') && refused(form)) {
+            stop(event);
+        }
+    }, true);
+
+    $(document).on('click', '[data-pwe-ajax]', function(event) {
+        var el = $(this);
+        var url = el.attr('data-pwe-href') || el.attr('href');
+        event.preventDefault();
+        if (!url) {
+            return;
+        }
+        if (el.attr('data-pwe-ajax') === 'html') {
+            replaceHTMLSimple(url, pweTarget(el, 'data-pwe-src'), pweTarget(el, 'data-pwe-dst'));
+        } else {
+            replaceHTML(url, pweTarget(el, 'data-pwe-src'));
+        }
+    });
+
+    // formular, ktery uz obslouzil AjaxFormAppender, ma vychozi akci zrusenou
+    $(document).on('submit', 'form[data-pwe-ajaxform]', function(event) {
+        if (event.isDefaultPrevented()) {
+            return;
+        }
+        event.preventDefault();
+        pweAjaxSubmit($(this), event);
+    });
+
+    $(document).on('change', '[data-pwe-autosubmit]', function() {
+        var form = this.form;
+        if (!form) {
+            return;
+        }
+        if (typeof form.requestSubmit === 'function') {
+            form.requestSubmit();
+        } else {
+            form.submit();
+        }
+    });
+})();
 
 /*
  * scrollToMessenger()
@@ -350,3 +485,174 @@ function scrollToMessenger() {
         scrollTop: (messenger.offset().top - 10)
     }, 'slow');
 }
+
+/*
+ * pweConsent - souhlas s cookies
+ *
+ * Pracuje s listou z templates/cookie_consent.html (#pwe-consent), ktera nese nastaveni ze sekce
+ * consent konfigurace v atributech data-*. Volba se uklada do cookie ve tvaru
+ * "v<verze>:<kategorie>.<kategorie>" (stejny tvar cte server: $WEB->hasConsent, promenna consent).
+ *
+ *   pweConsent.get()              -> { decided: true, version: 1, analytics: true, marketing: false }
+ *   pweConsent.has('analytics')   -> true / false ('necessary' je true vzdy)
+ *   pweConsent.set(['analytics']) -> ulozi volbu; take set({analytics: true}), set(true) = vse, set(false) = nic
+ *   pweConsent.open()             -> zobrazi listu s podrobnym vyberem
+ *
+ * Po ulozeni volby se na dokumentu vyvola udalost "pwe:consent" (stav je v event.detail) a spusti se
+ * skripty odlozene do souhlasu: <script type="text/plain" data-pwe-consent="analytics" src="..."></script>.
+ * Ovladaci prvky: data-pwe-consent-action="all | necessary | settings | save | open".
+ */
+
+var pweConsent = (function() {
+    var NAME = /^[a-z][a-z0-9_]{0,31}$/;
+
+    function config() {
+        var box = $('#pwe-consent');
+        if (!box.length) {
+            return null;
+        }
+        return {
+            cookie: box.attr('data-cookie') || 'pwe_consent',
+            days: parseInt(box.attr('data-days'), 10) || 180,
+            version: parseInt(box.attr('data-version'), 10) || 1,
+            path: box.attr('data-path') || '/',
+            categories: (box.attr('data-categories') || '').split(' ').filter(function(name) {
+                return NAME.test(name) && name !== 'decided' && name !== 'version';
+            })
+        };
+    }
+
+    function read(cfg) {
+        var state = { decided: false, version: cfg ? cfg.version : 0 };
+        if (!cfg) {
+            return state;
+        }
+        $.each(cfg.categories, function(i, name) {
+            state[name] = false;
+        });
+        var cookies = document.cookie ? document.cookie.split(/;\s*/) : [];
+        for (var i = 0; i < cookies.length; i++) {
+            var at = cookies[i].indexOf('=');
+            if (at < 0 || cookies[i].substring(0, at) !== cfg.cookie) {
+                continue;
+            }
+            var value = /^v([0-9]{1,6}):([a-z0-9_.]*)$/.exec(cookies[i].substring(at + 1));
+            if (value && parseInt(value[1], 10) === cfg.version) {
+                var allowed = value[2].split('.');
+                state.decided = true;
+                $.each(cfg.categories, function(j, name) {
+                    state[name] = (allowed.indexOf(name) !== -1);
+                });
+            }
+            break;
+        }
+        return state;
+    }
+
+    // Souhlas s kategorii: jen s tou, kterou web nabizi (ne jiny klic stavu ani zdedena vlastnost objektu).
+    function granted(cfg, state, name) {
+        if (name === 'necessary') {
+            return true;
+        }
+        return !!cfg && cfg.categories.indexOf(name) !== -1 && state[name] === true;
+    }
+
+    // Spusti skripty odlozene do souhlasu s kategorii, kterou stav povoluje.
+    function activate(cfg, state) {
+        $('script[type="text/plain"][data-pwe-consent]').each(function() {
+            if (!granted(cfg, state, this.getAttribute('data-pwe-consent'))) {
+                return;
+            }
+            var script = document.createElement('script');
+            for (var i = 0; i < this.attributes.length; i++) {
+                var attr = this.attributes[i];
+                if (attr.name !== 'type' && attr.name !== 'data-pwe-consent') {
+                    script.setAttribute(attr.name, attr.value);
+                }
+            }
+            if (!this.src) {
+                script.text = this.text;
+            }
+            this.parentNode.replaceChild(script, this);
+        });
+    }
+
+    function get() {
+        return read(config());
+    }
+
+    function has(name) {
+        var cfg = config();
+        return granted(cfg, read(cfg), name);
+    }
+
+    function set(choice) {
+        var cfg = config();
+        if (!cfg) {
+            return null;
+        }
+        var allowed = $.grep(cfg.categories, function(name) {
+            if (choice === true || choice === false) {
+                return choice;
+            }
+            return Array.isArray(choice) ? (choice.indexOf(name) !== -1) : !!(choice && choice[name] === true);
+        });
+        document.cookie = cfg.cookie + '=v' + cfg.version + ':' + allowed.join('.') +
+            '; Max-Age=' + (cfg.days * 86400) + '; Path=' + cfg.path + '; SameSite=Lax' +
+            (window.location.protocol === 'https:' ? '; Secure' : '');
+        $('#pwe-consent').prop('hidden', true);
+
+        var state = read(cfg);
+        activate(cfg, state);
+        document.dispatchEvent(new CustomEvent('pwe:consent', { detail: state }));
+        return state;
+    }
+
+    function detail(show) {
+        $('#pwe-consent-detail').prop('hidden', !show);
+        $('#pwe-consent [data-pwe-consent-action="save"]').prop('hidden', !show);
+        $('#pwe-consent [data-pwe-consent-action="settings"]').attr('aria-expanded', show ? 'true' : 'false');
+    }
+
+    function open() {
+        var state = get();
+        $('#pwe-consent [data-pwe-consent-category]').each(function() {
+            this.checked = (state[this.getAttribute('data-pwe-consent-category')] === true);
+        });
+        detail(true);
+        $('#pwe-consent').prop('hidden', false);
+    }
+
+    $(function() {
+        $(document).on('click', '[data-pwe-consent-action]', function(event) {
+            var action = this.getAttribute('data-pwe-consent-action');
+            event.preventDefault();
+            if (action === 'all') {
+                set(true);
+            } else if (action === 'necessary') {
+                set(false);
+            } else if (action === 'settings') {
+                detail($('#pwe-consent-detail').prop('hidden'));
+            } else if (action === 'save') {
+                set($('#pwe-consent [data-pwe-consent-category]:checked').map(function() {
+                    return this.getAttribute('data-pwe-consent-category');
+                }).get());
+            } else if (action === 'open') {
+                open();
+            }
+        });
+
+        var cfg = config();
+        if (!cfg || !cfg.categories.length) {
+            return;
+        }
+        var state = read(cfg);
+        if (state.decided) {
+            activate(cfg, state);
+        } else {
+            $('#pwe-consent').prop('hidden', false);
+        }
+    });
+
+    return { get: get, has: has, set: set, open: open };
+})();

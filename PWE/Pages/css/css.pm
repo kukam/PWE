@@ -108,6 +108,7 @@ sub default {
 
     $WEB->printHttpHeader('type' => 'css');
     print $css;
+    return;
 }
 
 =head2 B<[Private] compileScss()>
@@ -115,7 +116,8 @@ sub default {
     Vrati CSS prelozene ze SCSS (conf css.scss_bin, css.scss_src, css.scss_out), nebo undef.
     Prekladac se spousti jen kdyz vystup chybi nebo je nektery soubor *.scss v adresari zdroje
     novejsi nez vystup - ne pri kazdem requestu. Spousti se bez shellu (seznam argumentu: slova
-    z css.scss_bin + cesta ke zdroji). Vystup se zapisuje pres docasny soubor a prejmenovani;
+    z css.scss_bin + cesta ke zdroji) a zdroj cte jako UTF-8: kdyz proces nema locale nebo ma
+    C/POSIX, dostane prekladac LC_ALL=C.UTF-8. Vystup se zapisuje pres docasny soubor a prejmenovani;
     kdyz preklad selze nebo nic nevrati, vystup se neprepise a posle se posledni dobry (je-li).
     Kdyz adresar vystupu neni zapisovatelny, prelozene CSS se jen posle.
 
@@ -155,6 +157,13 @@ sub compileScss {
         my $cached = readFile($out);
         return $cached if (defined($cached));
     }
+
+    # Prekladac (Ruby Sass) cte zdroj v kodovani podle locale procesu. Request FastCGI zadne locale
+    # nenese a image ho nenastavuje: zdroj s diakritikou (staci komentar) by skoncil chybou
+    # "Invalid US-ASCII character". Zdroje webu jsou v UTF-8, proto prekladac bez locale (nebo
+    # s locale C/POSIX, tedy ASCII) dostane C.UTF-8; locale s jinou znakovou sadou se nemeni.
+    my ($locale) = grep { defined($_) and length($_) } @ENV{qw(LC_ALL LC_CTYPE LANG)};
+    local $ENV{'LC_ALL'} = 'C.UTF-8' if (!defined($locale) or $locale =~ /\A(?:C|POSIX)\z/);
 
     # preklad: prikaz jako seznam argumentu (zadny shell)
     my @command = grep { length($_) } split(/\s+/, $scss_bin);

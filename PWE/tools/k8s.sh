@@ -5,12 +5,12 @@
 #
 #   <nazev>   jmeno nasazeni: hodnoty chartu jsou v kubernetes/values-<nazev>.yml, release se jmenuje
 #             pwe-<nazev> a web bezi na https://pwe-<nazev>.<K8S_DOMAIN> (jinou adresu urci generic.pweHost
-#             ve values). V repozitari jsou dve vzorova nasazeni: static (image pwe-example-static se
-#             vzorovym webem example.web, bez databaze) a generic (image pwe-example-mariadb se vzorovym
-#             webem example-db.web + MariaDB).
+#             ve values). Hodnoty vznikaji kopii vzoru kubernetes/values-template-<profil>.yml (static,
+#             mariadb, mysql, postgres; u webu s databazi i secrets-template-<profil>.example.yml jako
+#             secrets-<nazev>.example.yml). Nazvy template-* jsou vzory, ne nasazeni: jde s nimi jen
+#             prikaz template.
 #
-#   prikazy   image     vlastni web: sestavi image webu pro platformu clusteru a nahraje ho do registru;
-#                       vzorove nasazeni: nic nestavi, jen to oznami (kod 0)
+#   prikazy   image     sestavi image webu pro platformu clusteru a nahraje ho do registru
 #             template  vypise manifesty, ktere by se nasadily (helm template; bez KUBE_CONTEXT
 #                       s prazdnym kubeconfigem, takze se k zadnemu clusteru nepripoji)
 #             deploy    nasadi nebo aktualizuje release (helm upgrade --install --wait)
@@ -27,19 +27,13 @@
 #             --dry-run=none a --dry-run=false jsou skutecne nasazeni, jina hodnota nez client, server
 #             a true se odmitne.
 #
-# Dva druhy nasazeni - rozhoduje nazev image generic.pweImage v kubernetes/values-<nazev>.yml:
-#   pwe-example-<profil>   VZOROVE NASAZENI. Hotovy image vzoroveho webu (knihovny, engine i web):
-#                  pwe-example-static (web example.web, profil static) nebo pwe-example-mariadb,
-#                  pwe-example-mysql, pwe-example-postgres (web example-db.web, profil podle nazvu).
-#                  Nic se nestavi a prikaz image neni potreba: image se bere z registru image PWE s tagem
-#                  verze enginu. generic.pweWeb a generic.pweProfile musi nazvu image odpovidat.
-#   jiny nazev     VLASTNI WEB. Image webu stavi prikaz image Dockerfilem webu (webapps/<web>/Dockerfile,
-#                  kontext = koren repozitare; web = generic.pweWeb, profil = generic.pweProfile):
-#                  zavislostni image pwe-<profil> (web bez databaze, profil static: pwe-base) + engine
-#                  z pracovni kopie + web. Nahrava ho do K8S_REGISTRY.
-#   Vyhrazene nazvy - image vlastniho webu se tak jmenovat nesmi: zavislostni image pwe-base, pwe-mariadb,
-#                  pwe-mysql, pwe-postgres a pwe-debugger (jen knihovny, bez enginu a webu - nasadit je
-#                  nejde), vsechny pwe-example-* a zrusene image pwe a pwe-static.
+# Nasazuje se image webu: knihovny, engine i web v jednom image <K8S_REGISTRY>/<generic.pweImage>.
+#   Stavi ho prikaz image Dockerfilem webu (webapps/<web>/Dockerfile, kontext = koren repozitare;
+#   web = generic.pweWeb, profil = generic.pweProfile): zavislostni image pwe-<profil> (web bez
+#   databaze, profil static: pwe-base) + engine z pracovni kopie + web. Nahrava ho do K8S_REGISTRY.
+#   Vyhrazene nazvy - image webu se tak jmenovat nesmi: zavislostni image pwe-base, pwe-mariadb,
+#   pwe-mysql, pwe-postgres a pwe-debugger (jen knihovny, bez enginu a webu - nasadit je nejde)
+#   a zrusene image pwe, pwe-static a pwe-example-*.
 # Nasazuje se podle digestu: deploy si v registru zjisti digest tagu a pody dostanou odkaz
 # <image>:<tag>@sha256:..., takze nove nahrany image pod stejnym tagem vyvola vymenu podu.
 #
@@ -56,19 +50,16 @@
 #                      touto promennou se nenastavuje
 #   K8S_DOMAIN         domena; web bezi na pwe-<nazev>.<K8S_DOMAIN> (povinna, pokud values nema pweHost)
 #   K8S_ISSUER         ClusterIssuer cert-manageru pro certifikat (povinny pro deploy)
-#   K8S_REGISTRY       registr, ve kterem je nasazovany image (bez nazvu image); deploy v nem zjistuje digest.
-#                      Vlastni web: prikaz image do nej nahrava, napr. docker.io/muj-ucet (povinny pro image
-#                      a pro zjisteni digestu pri deploy). Vzorove nasazeni: registr s image vzorovych webu,
-#                      vychozi PWE_IMAGE_REGISTRY (ghcr.io/kukam). Hodnota z local.env plati pro VSECHNA
-#                      nasazeni.
+#   K8S_REGISTRY       registr, ve kterem je image webu (bez nazvu image), napr. docker.io/muj-ucet: prikaz
+#                      image do nej nahrava, deploy v nem zjistuje digest (povinny pro image a pro zjisteni
+#                      digestu pri deploy). Hodnota z local.env plati pro VSECHNA nasazeni.
 #   K8S_PULL_REGISTRY  registr, ze ktereho image taha cluster (vychozi K8S_REGISTRY; jiny napr. pri
-#                      pouziti proxy cache: harbor.example.com/ghcr/kukam). Musi to byt zrcadlo registru
+#                      pouziti proxy cache: harbor.example.com/dockerhub/muj-ucet). Musi to byt zrcadlo registru
 #                      K8S_REGISTRY - digest se zjistuje tam. Kdyz se registry lisi, skript to oznami;
 #                      s jinym K8S_REGISTRY proto zmen i K8S_PULL_REGISTRY.
-#   K8S_IMAGE_TAG      tag nasazovaneho image, pripadne <tag>@sha256:<digest>. Vychozi: vlastni web latest
-#                      (nezavisi na PWE_IMAGE_TAG), vzorove nasazeni tag image PWE (PWE_IMAGE_TAG, jinak
-#                      verze z PWE/VERSION)
-#   K8S_PLATFORM       platforma image vlastniho webu (vychozi linux/amd64)
+#   K8S_IMAGE_TAG      tag image webu, pripadne <tag>@sha256:<digest> (vychozi latest; nezavisi na
+#                      PWE_IMAGE_TAG)
+#   K8S_PLATFORM       platforma image webu (vychozi linux/amd64)
 #   K8S_BUILDER        builder pro docker buildx (vychozi = builder aktualniho kontextu dockeru s ovladacem
 #                      docker: default na Linuxu, desktop-linux v Docker Desktop; vidi i lokalne sestavene
 #                      zavislostni image)
@@ -84,10 +75,9 @@
 #   K8S_DELETE_WITHOUT_SECRETS=1   delete smi odinstalovat release s hesly (ma vzor secrets-<nazev>.example.yml),
 #                      i kdyz na tomto stroji chybi kubernetes/secrets-<nazev>.yml
 #   HELM, KUBECTL      programy (vychozi helm, kubectl)
-#   PWE_IMAGE_REGISTRY, PWE_IMAGE_TAG   registr a tag image PWE (viz lib/images.sh; vychozi ghcr.io/kukam
-#                      a verze z PWE/VERSION): vzorove nasazeni nasazuje pwe-example-<profil>:<tag>, image
-#                      vlastniho webu se stavi nad zavislostnim image pwe-<profil>:<tag> (profil static:
-#                      pwe-base:<tag>). Engine v image vlastniho webu je vzdy ten z pracovni kopie.
+#   PWE_IMAGE_REGISTRY, PWE_IMAGE_TAG   registr a tag zavislostniho image (viz lib/images.sh; vychozi
+#                      ghcr.io/kukam a verze z PWE/VERSION): image webu se stavi nad pwe-<profil>:<tag>
+#                      (profil static: pwe-base:<tag>). Engine v image webu je vzdy ten z pracovni kopie.
 set -e
 
 # "CDPATH= cd": s exportovanym CDPATH by cd vypsal cilovy adresar na stdout a ROOT by mel dva radky
@@ -118,14 +108,26 @@ case "$CMD" in
 esac
 NAME="${2:-${K8S:-}}"
 [ $# -ge 2 ] && shift 2 || shift $#
-[ -n "$NAME" ] || die "chybi nazev nasazeni: make k8s-$CMD K8S=<nazev> (napr. static nebo generic; soubor kubernetes/values-<nazev>.yml)"
+[ -n "$NAME" ] || die "chybi nazev nasazeni: make k8s-$CMD K8S=<nazev> (soubor kubernetes/values-<nazev>.yml; vznika kopii vzoru kubernetes/values-template-<profil>.yml, viz kubernetes/README.md)"
 # znaky vyjmenovane (ne rozsah a-z): rozsahy zavisi na locale a v bash 3.2 by prosla i velka pismena
 case "$NAME" in
     *[!"$LOWER_CHARS$DIGITS"-]* | -* | *-) die "nazev nasazeni '$NAME' smi obsahovat jen mala pismena, cislice a pomlcky (ne na zacatku a konci)" ;;
 esac
 
 VALUES="$ROOT/kubernetes/values-$NAME.yml"
-[ -f "$VALUES" ] || die "soubor kubernetes/values-$NAME.yml neexistuje (dostupne: $(cd "$ROOT/kubernetes" && ls values-*.yml 2>/dev/null | sed -e 's/^values-//' -e 's/\.yml$//' | tr '\n' ' '))"
+[ -f "$VALUES" ] || die "soubor kubernetes/values-$NAME.yml neexistuje (dostupne: $(cd "$ROOT/kubernetes" && ls values-*.yml 2>/dev/null | sed -e 's/^values-//' -e 's/\.yml$//' | tr '\n' ' ')). Nove nasazeni zalozis kopii vzoru: cp kubernetes/values-template-<profil>.yml kubernetes/values-$NAME.yml (kubernetes/README.md)"
+
+# Vzor hodnot (kubernetes/values-template-<profil>.yml) neni nasazeni: web a image v nem jsou jen zastupne.
+# Jde s nim jen prikaz template (vypis manifestu); ostatni prikazy by stavely, nasazovaly nebo hledaly
+# release, ktery nikomu nepatri.
+TEMPLATE=0
+case "$NAME" in template-*) TEMPLATE=1 ;; esac
+if [ "$TEMPLATE" = 1 ] && [ "$CMD" != template ]; then
+    COPY_HINT="cp kubernetes/values-$NAME.yml kubernetes/values-<nazev>.yml"
+    [ ! -f "$ROOT/kubernetes/secrets-$NAME.example.yml" ] \
+        || COPY_HINT="$COPY_HINT && cp kubernetes/secrets-$NAME.example.yml kubernetes/secrets-<nazev>.example.yml"
+    die "kubernetes/values-$NAME.yml je vzor hodnot, ne nasazeni (jde s nim jen make k8s-template K8S=$NAME). Zkopiruj ho pod nazvem sveho nasazeni: $COPY_HINT, nastav v kopii generic.pweWeb a generic.pweImage a pokracuj make k8s-$CMD K8S=<nazev> (kubernetes/README.md)"
+fi
 
 # Mistni nastaveni: kubernetes/local.env (radky KLIC=hodnota). Neprazdna promenna prostredi ma prednost.
 # Mezery kolem hodnoty, jeden par uvozovek kolem ni a znak CR (soubor z Windows) se odstrani.
@@ -281,46 +283,20 @@ case "$IMAGE_NAME" in
         die "kubernetes/values-$NAME.yml: generic.pweImage '$IMAGE_NAME' neni nazev image: smi obsahovat jen mala pismena, cislice a znaky . _ - / (bez registru a tagu - registr urcuje K8S_REGISTRY, tag K8S_IMAGE_TAG)" ;;
 esac
 
-# Druh nasazeni podle nazvu image. pwe-example-<profil> je hotovy image vzoroveho webu (knihovny, engine
-# i web; static: example.web, databazove profily: example-db.web) = vzorove nasazeni, nic se nestavi.
-# Jakykoli jiny nazev je image vlastniho webu, ktery stavi a nahrava prikaz image.
-SAMPLE=0
-SAMPLE_WEB=""
-SAMPLE_PROFILE=""
-SAMPLE_IMAGES="pwe-example-static, pwe-example-mariadb, pwe-example-mysql, pwe-example-postgres"
-case "$IMAGE_NAME" in
-    pwe-example-static) SAMPLE_WEB="example.web"; SAMPLE_PROFILE="static" ;;
-    pwe-example-mariadb | pwe-example-mysql | pwe-example-postgres) SAMPLE_WEB="example-db.web"; SAMPLE_PROFILE="${IMAGE_NAME#pwe-example-}" ;;
+# Vyhrazene nazvy (posledni cast cesty: i ns/pwe-base by s K8S_REGISTRY bez jmenneho prostoru mirilo na
+# image PWE). Bez teto kontroly by prikaz image web nahral pod jmenem image PWE - v registru, kde image PWE
+# jsou (nebo kde zustaly tagy zrusenych image), by prepsal tag.
+RESERVED=""
+case "${IMAGE_NAME##*/}" in
+    pwe | pwe-static | pwe-example-*) RESERVED="zruseny image, uz se nestavi ani nepublikuje" ;;
+    pwe-base | pwe-debugger | pwe-mariadb | pwe-mysql | pwe-postgres) RESERVED="zavislostni image: jen knihovny, bez enginu a webu - nasadit ho nejde" ;;
 esac
-if [ -n "$SAMPLE_WEB" ]; then
-    # Image vzoroveho webu ma web i profil zapecene: values, ktere tvrdi neco jineho, jsou chyba (typicky
-    # kopie values pro vlastni web, ve ktere zustal nazev image, nebo zmeneny jen pweProfile).
-    [ "$WEB" = "$SAMPLE_WEB" ] \
-        || die "kubernetes/values-$NAME.yml: generic.pweImage '$IMAGE_NAME' je image vzoroveho webu $SAMPLE_WEB, ale generic.pweWeb je '$WEB'. Pro vlastni web nastav generic.pweImage na nazev image webu (stavi ho make k8s-image K8S=$NAME)"
-    [ "$PROFILE" = "$SAMPLE_PROFILE" ] \
-        || die "kubernetes/values-$NAME.yml: generic.pweImage '$IMAGE_NAME' je image vzoroveho webu s profilem $SAMPLE_PROFILE, ale generic.pweProfile je '$PROFILE'. Vzorove nasazeni s jinym profilem ma jiny image ($SAMPLE_IMAGES) - zmen generic.pweImage i generic.pweProfile; image vlastniho webu pojmenuj jinak"
-    SAMPLE=1
-else
-    # Vyhrazene nazvy (posledni cast cesty: i ns/pwe-base by s K8S_REGISTRY bez jmenneho prostoru mirilo na
-    # image PWE). Bez teto kontroly by se braly jako image vlastniho webu a prikaz image by web nahral pod
-    # jmenem image PWE - v registru, kde image PWE jsou (nebo zustaly stare tagy zrusenych), by prepsal tag.
-    RESERVED=""
-    case "${IMAGE_NAME##*/}" in
-        pwe-example-*) RESERVED="nazvy pwe-example-* patri image vzorovych webu; existuji jen $SAMPLE_IMAGES a ve values se pisou bez cesty" ;;
-        pwe | pwe-static) RESERVED="zruseny image, uz se nestavi ani nepublikuje" ;;
-        pwe-base | pwe-debugger | pwe-mariadb | pwe-mysql | pwe-postgres) RESERVED="zavislostni image: jen knihovny, bez enginu a webu - nasadit ho nejde" ;;
-    esac
-    [ -z "$RESERVED" ] \
-        || die "kubernetes/values-$NAME.yml: generic.pweImage '$IMAGE_NAME' je vyhrazeny nazev image PWE ($RESERVED). Vzorove nasazeni ma generic.pweImage $SAMPLE_IMAGES (podle generic.pweProfile); image vlastniho webu pojmenuj jinak"
-fi
+[ -z "$RESERVED" ] \
+    || die "kubernetes/values-$NAME.yml: generic.pweImage '$IMAGE_NAME' je vyhrazeny nazev image PWE ($RESERVED). Image webu pojmenuj jinak, napr. podle webu (stavi a nahrava ho make k8s-image K8S=$NAME)"
 
-# Registr, ve kterem nasazovany image je (deploy v nem zjistuje digest, prikaz image do nej nahrava):
-# K8S_REGISTRY; vzorove nasazeni ma vychozi registr image PWE (PWE_IMAGE_REGISTRY, jinak ghcr.io/kukam),
-# vlastni web vychozi hodnotu nema. Cluster taha z K8S_PULL_REGISTRY, jinak ze stejneho registru.
+# Registr, ve kterem image webu je (deploy v nem zjistuje digest, prikaz image do nej nahrava): K8S_REGISTRY,
+# vychozi hodnotu nema. Cluster taha z K8S_PULL_REGISTRY, jinak ze stejneho registru.
 REGISTRY="${K8S_REGISTRY:-}"
-if [ -z "$REGISTRY" ] && [ "$SAMPLE" = 1 ]; then
-    REGISTRY="$(pwe_image_registry)"
-fi
 REGISTRY="${REGISTRY%/}"
 PULL_REGISTRY="${K8S_PULL_REGISTRY:-$REGISTRY}"
 PULL_REGISTRY="${PULL_REGISTRY%/}"
@@ -354,19 +330,11 @@ capture() {
     return "$rc"
 }
 
-# need_tag - nastavi TAG, tag nasazovaneho image: K8S_IMAGE_TAG, jinak u vzoroveho nasazeni tag image
-# PWE (pwe_image_tag: PWE_IMAGE_TAG, jinak verze z PWE/VERSION) a u vlastniho webu latest (nezavisle
-# na PWE_IMAGE_TAG). Muze obsahovat i digest: <tag>@sha256:<64 hex znaku>. Volaji ho jen prikazy, ktere
-# s image pracuji (image, template, deploy) - status, logs, test a delete tag nepotrebuji.
+# need_tag - nastavi TAG, tag image webu: K8S_IMAGE_TAG, jinak latest (nezavisle na PWE_IMAGE_TAG). Muze
+# obsahovat i digest: <tag>@sha256:<64 hex znaku>. Volaji ho jen prikazy, ktere s image pracuji (image,
+# template, deploy) - status, logs, test a delete tag nepotrebuji.
 need_tag() {
-    if [ -n "${K8S_IMAGE_TAG:-}" ]; then
-        TAG="$K8S_IMAGE_TAG"
-    elif [ "$SAMPLE" = 1 ]; then
-        # hlasku o neplatnem PWE_IMAGE_TAG nebo PWE/VERSION vypise pwe_image_tag
-        TAG="$(pwe_image_tag)" || exit 2
-    else
-        TAG="latest"
-    fi
+    TAG="${K8S_IMAGE_TAG:-latest}"
     pwe_image_tag_valid "${TAG%%@*}" \
         || die "K8S_IMAGE_TAG='$TAG' neni platny tag image (povolene znaky A-Z a-z 0-9 _ . -, nezacina teckou ani pomlckou, nejvys 128 znaku)"
     case "$TAG" in
@@ -490,14 +458,19 @@ helm_values_args() {
     return 0
 }
 
-# resolve_image_tag [1] - zjisti digest tagu v registru, ve kterem nasazovany image je (REGISTRY); pody
+# resolve_image_tag [1] - zjisti digest tagu v registru, ve kterem image webu je (REGISTRY); pody
 # pak dostanou odkaz <tag>@sha256:... S argumentem 1 (deploy) je nezjisteny digest chyba (vyjimka
-# K8S_ALLOW_TAG=1), jinak jen varovani a pouzije se tag. Pred volanim musi probehnout need_tag.
+# K8S_ALLOW_TAG=1), jinak jen varovani a pouzije se tag. U vzoru hodnot se registr nezkousi: image
+# v nem je jen zastupny. Pred volanim musi probehnout need_tag.
 resolve_image_tag() {
     IMAGE_TAG_REF="$TAG"
     case "$TAG" in *@*) return 0 ;; esac
-    local why="" advice="" digest="" line rc=0
+    local why="" digest="" line rc=0
     local ref="${REGISTRY:-<K8S_REGISTRY>}/$IMAGE_NAME:$TAG"
+    if [ "$TEMPLATE" = 1 ]; then
+        echo "[k8s] $NAME je vzor hodnot: image $ref je zastupny, digest se v registru nezjistuje" >&2
+        return 0
+    fi
     if [ -z "$REGISTRY" ]; then
         why="neni nastaven K8S_REGISTRY"
     elif ! command -v docker > /dev/null 2>&1; then
@@ -528,23 +501,7 @@ resolve_image_tag() {
         fi
     fi
     if [ "${1:-0}" = 1 ] && [ -z "${K8S_ALLOW_TAG:-}" ]; then
-        if [ "$SAMPLE" = 1 ]; then
-            advice="Vzorove nasazeni $NAME bere hotovy image vzoroveho webu z registru $REGISTRY"
-            if [ -n "${K8S_REGISTRY:-}" ]; then
-                advice="$advice (K8S_REGISTRY z prostredi nebo z kubernetes/local.env plati i pro vzorova nasazeni; registr image PWE: K8S_REGISTRY=$(pwe_image_registry))"
-            else
-                advice="$advice (PWE_IMAGE_REGISTRY)"
-            fi
-            advice="$advice: over, ze tam image s tagem ${TAG} je (publikuje ho pipeline; make images ho stavi jen mistne) a ze k nemu ma docker pristup (docker login), nebo zvol jiny registr ci tag (K8S_REGISTRY=<registr>, K8S_IMAGE_TAG=latest)."
-            # K8S_PULL_REGISTRY (typicky z local.env) plati dal i s jinym K8S_REGISTRY. Bez teto vety by rada
-            # vedla k digestu z jednoho registru a tahani z proxy cache jineho (pody v ImagePullBackOff).
-            if [ -n "${K8S_PULL_REGISTRY:-}" ]; then
-                advice="$advice S jinym K8S_REGISTRY zmen i K8S_PULL_REGISTRY (ted $PULL_REGISTRY, plati dal): na zrcadlo noveho registru, nebo na registr sam, kdyz na nej cluster dosahne primo."
-            fi
-        else
-            advice="Image nejdriv sestav a nahraj: make k8s-image K8S=$NAME."
-        fi
-        die "digest image $ref nelze zjistit ($why). $advice Nasazeni jen podle tagu (novy image pod stejnym tagem pak pody nevymeni): K8S_ALLOW_TAG=1"
+        die "digest image $ref nelze zjistit ($why). Image nejdriv sestav a nahraj: make k8s-image K8S=$NAME. Nasazeni jen podle tagu (novy image pod stejnym tagem pak pody nevymeni): K8S_ALLOW_TAG=1"
     fi
     echo "[k8s] VAROVANI: digest image $ref nelze zjistit ($why) - pouzivam jen tag" >&2
     return 0
@@ -568,12 +525,12 @@ set_dry_run() {
 }
 
 # check_web_dockerfile <Dockerfile webu> - Dockerfile z drivejsi sablony pocita se zakladnim image, ktery
-# obsahuje engine: stavi nad zrusenym image (FROM .../pwe jako nosic enginu, FROM .../pwe-static), nebo ze
-# zakladu maze vzorovy web. Zavislostni image engine ani web neobsahuji - sestaveni by skoncilo zavadejici
+# obsahuje engine: stavi nad zrusenym image (FROM .../pwe jako nosic enginu, FROM .../pwe-static), nebo maze
+# web zapeceny ve zrusenem zakladu. Zavislostni image engine ani web neobsahuji - sestaveni by skoncilo zavadejici
 # chybou, a kde v mistnim Dockeru nebo v registru zustaly stare tagy, proslo by tise a image webu by dostal
 # engine z doby, kdy stary image vznikl. Na pwe-static vede i FROM .../pwe-${PWE_PROFILE} s profilem static:
 # to je bud drivejsi sablona, nebo Dockerfile webu s databazi a chybny generic.pweProfile ve values.
-# Pozna se jen to, co je jiste (radky FROM a mazani vzoroveho webu); komentare se preskakuji, jiny
+# Pozna se jen to, co je jiste (radky FROM a mazani webu ze zruseneho zakladu); komentare se preskakuji, jiny
 # Dockerfile projde. Uplnou kontrolu Dockerfile proti sablone dela make check (PWE/tools/check-webapp.pl),
 # ten jen varuje.
 check_web_dockerfile() {
@@ -583,7 +540,7 @@ check_web_dockerfile() {
         line="${line#"${line%%[![:space:]]*}"}"
         case "$line" in
             '#'*) continue ;;
-            *[[:space:]]rm[[:space:]]*/PWE/webapps/example.web* | *[[:space:]]rm[[:space:]]*/PWE/webapps/example-db.web*) why="ze zakladniho image maze vzorovy web" ;;
+            *[[:space:]]rm[[:space:]]*/PWE/webapps/example.web* | *[[:space:]]rm[[:space:]]*/PWE/webapps/example-db.web*) why="maze web zapeceny ve zrusenem zakladnim image" ;;
             [Ff][Rr][Oo][Mm][[:space:]]*)
                 # image = prvni slovo za FROM, ktere neni prepinac (--platform=...); z nej nazev bez registru,
                 # digestu a tagu
@@ -610,13 +567,13 @@ check_web_dockerfile() {
     done < "$file"
     [ "$PROFILE" = static ] || db=" --db $PROFILE"
     [ -z "$why" ] \
-        || die "webapps/$WEB/Dockerfile je z drivejsi sablony ($why). Zavislostni image engine ani vzorovy web neobsahuji: Dockerfile webu stavi nad $BASE_NAME a engine kopiruje z kontextu sestaveni (COPY PWE/...). Vygeneruj novy: PWE/tools/new-webapp.pl $WEB$db --dir <docasny adresar> a prevezmi z nej Dockerfile (vlastni upravy prenes rucne); kontrola: make check WEB=$WEB"
+        || die "webapps/$WEB/Dockerfile je z drivejsi sablony ($why). Zavislostni image engine ani web neobsahuji: Dockerfile webu stavi nad $BASE_NAME a engine kopiruje z kontextu sestaveni (COPY PWE/...). Vygeneruj novy: PWE/tools/new-webapp.pl $WEB$db --dir <docasny adresar> a prevezmi z nej Dockerfile (vlastni upravy prenes rucne); kontrola: make check WEB=$WEB"
     [ "$by_profile" = 0 ] \
         || die "webapps/$WEB/Dockerfile stavi nad zavislostnim image profilu (FROM .../pwe-\${PWE_PROFILE}), ale generic.pweProfile v kubernetes/values-$NAME.yml je static - image pwe-static neexistuje, web bez databaze stavi nad pwe-base. Web s databazi: nastav generic.pweProfile na jeji profil (mariadb, mysql, postgres). Web bez databaze: vygeneruj novy Dockerfile: PWE/tools/new-webapp.pl $WEB --dir <docasny adresar> a prevezmi z nej Dockerfile (vlastni upravy prenes rucne); kontrola: make check WEB=$WEB"
     return 0
 }
 
-# check_base_platform <image> - zavislostni image, nad kterym se stavi image vlastniho webu (pwe-<profil>,
+# check_base_platform <image> - zavislostni image, nad kterym se stavi image webu (pwe-<profil>,
 # u webu bez databaze pwe-base), musi v mistnim Dockeru existovat pro cilovou platformu. Jinak by ho buildx
 # podle verze a uloziste image bud pouzil jen s varovanim InvalidBaseImagePlatform (image webu s binarkami
 # jine architektury, v clusteru "exec format error"), nebo by sestaveni skoncilo chybou "no match for
@@ -638,7 +595,7 @@ check_base_platform() {
             # make images oznacuje jen tagy <verze> a latest (prepsal by mistni image pro platformu stroje),
             # proto rada stavi stage zavislostniho image primo a pod vlastnim tagem
             tag="${img##*:}-$(printf '%s' "${p#*/}" | tr '/' '-')"
-            die "mistni image $img neni pro platformu $p (je $have). Image vlastniho webu se stavi nad nim, proto musi byt pro platformu clusteru. Sestav ho pro ni pod vlastnim tagem: docker build --platform $p --target $BASE_STAGE -t ${img%:*}:$tag -f PWE/docker/Dockerfile . a ten predej pri sestaveni webu: PWE_IMAGE_TAG=$tag make k8s-image K8S=$NAME (kubernetes/README.md, Vlastni web)"
+            die "mistni image $img neni pro platformu $p (je $have). Image webu se stavi nad nim, proto musi byt pro platformu clusteru. Sestav ho pro ni pod vlastnim tagem: docker build --platform $p --target $BASE_STAGE -t ${img%:*}:$tag -f PWE/docker/Dockerfile . a ten predej pri sestaveni webu: PWE_IMAGE_TAG=$tag make k8s-image K8S=$NAME (kubernetes/README.md, Image webu)"
         done
     done
     return 0
@@ -647,16 +604,9 @@ check_base_platform() {
 case "$CMD" in
     image)
         need_tag
-        if [ "$SAMPLE" = 1 ]; then
-            # Vzorove nasazeni: image vzoroveho webu uz knihovny, engine i web obsahuje a je v registru
-            # image PWE - neni co stavet ani nahravat.
-            echo "[k8s] nasazeni $NAME je vzorove: pouziva hotovy image vzoroveho webu $REGISTRY/$IMAGE_NAME:$TAG (knihovny, engine i web $WEB) - nic se nestavi. Nasazeni: make k8s-deploy K8S=$NAME" >&2
-            echo "[k8s] image vzorovych webu stavi make images a do registru je publikuje pipeline; make k8s-image stavi jen image vlastniho webu (generic.pweImage jiny nez pwe-example-<profil>), viz kubernetes/README.md, Vlastni web" >&2
-            exit 0
-        fi
         [ -n "$REGISTRY" ] || die "neni nastaven K8S_REGISTRY (registr, do ktereho se image webu nahrava, napr. docker.io/<ucet>)"
         case "$TAG" in *@*) die "K8S_IMAGE_TAG s digestem ($TAG) nelze pouzit pro sestaveni - zadej jen tag" ;; esac
-        [ -f "$ROOT/webapps/$WEB/Dockerfile" ] || die "webapps/$WEB/Dockerfile neexistuje (generic.pweWeb v kubernetes/values-$NAME.yml)"
+        [ -f "$ROOT/webapps/$WEB/Dockerfile" ] || die "webapps/$WEB/Dockerfile neexistuje (generic.pweWeb v kubernetes/values-$NAME.yml; Dockerfile zaklada make new WEB=$WEB)"
         # Image webu = zavislostni image + engine + web. Dockerfile webu stavi nad zavislostnim image profilu
         # (pwe-<profil>; web bez databaze, profil static, nad pwe-base - image pwe-static neexistuje) a engine
         # si bere z kontextu sestaveni, tedy z pracovni kopie. BASE_STAGE = stage (a cil bake) v
@@ -798,7 +748,7 @@ case "$CMD" in
         need_helm
         need_context
         set_dry_run "$@"
-        # helm uninstall bere kazdy argument bez pomlcky jako DALSI release: "delete static pwe-example-mariadb"
+        # helm uninstall bere kazdy argument bez pomlcky jako DALSI release: "delete mujweb pwe-jiny"
         # by odinstaloval i release, jehoz soubor s hesly pojistka nize nekontroluje. Povolene jsou jen
         # prepinace; hodnota oddelena mezerou se preskoci u prepinacu helm uninstall, ktere hodnotu maji.
         skip_value=0

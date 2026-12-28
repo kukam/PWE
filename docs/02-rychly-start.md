@@ -9,7 +9,7 @@ enginu se na hostitele neinstalují) se jen spouštějí skripty `PWE/tools/*.pl
 - Docker s `docker compose` (v2) a `docker buildx`.
 - Závislostní image `ghcr.io/kukam/pwe-<profil>` (`pwe-mariadb`, `pwe-mysql`, `pwe-postgres`; web bez
   databáze běží v `pwe-base`) a `ghcr.io/kukam/pwe-debugger` s tagem **verze enginu** — obsah souboru `PWE/VERSION` v pracovní
-  kopii (např. `2.2.1`; každý image má ještě tag `latest`, tagy podle větve gitu neexistují).
+  kopii (např. `3.2.0`; každý image má ještě tag `latest`, tagy podle větve gitu neexistují).
   Docker si je stáhne sám z GitHub Container Registry; když image této verze publikované nejsou
   (nebo jsou balíčky soukromé a nejsi přihlášen), sestavíš si je lokálně jedním příkazem
   `make images` — [krok 1](#1-repozitář) to ověří a zařídí. Přehled image, tagů a přihlášení
@@ -28,7 +28,7 @@ enginu se na hostitele neinstalují) se jen spouštějí skripty `PWE/tools/*.pl
 ```bash
 git clone <url-repozitare> PWE
 cd PWE             # kořen repozitáře; odtud se spouští všechny příkazy této kapitoly
-make help          # přehled cílů (test, compile, new, module, check, cgi, smtp-test, run, restart, logs, down, images, images-check) a používaných image
+make help          # přehled všech cílů (new, module, check, cgi, run, restart, logs, down, test, compile, passwd, maintenance, images, k8s-* …) a používaných image
 
 # image PWE této verze: jsou v místním Dockeru? jinak je stáhni; když to nejde, sestav je lokálně
 IMAGE="$(bash PWE/tools/lib/images.sh pwe_image pwe-debugger)"     # ghcr.io/kukam/pwe-debugger:<verze z PWE/VERSION>
@@ -39,7 +39,7 @@ Poslední řádek lze spustit kdykoli znovu. Když image `pwe-debugger` této ve
 neudělá nic. Jinak ho zkusí stáhnout z registru, a teprve když to nejde — verze tam publikovaná
 není, nebo jsou balíčky soukromé a Docker není přihlášen (hlásí `pull access denied`,
 `manifest unknown`, u `ghcr.io` také `denied` nebo `403 Forbidden`) — sestaví `make images` všech
-devět image lokálně (s tagy `<verze>` a `latest`). Image profilu (`pwe-mariadb`, …) si pak Docker při
+pět image lokálně (s tagy `<verze>` a `latest`). Image profilu (`pwe-mariadb`, …) si pak Docker při
 `make run` stáhne sám; po `make images` už je v místním Dockeru také. Po každém zvýšení
 `PWE/VERSION` (třeba po `git pull`) řádek spusť znovu — nástroje pak berou image s tagem nové verze.
 
@@ -55,7 +55,8 @@ make new WEB=mujweb.web ARGS='--title "Můj web" --lang CZE,EN --db mariadb'
 ```
 
 Vznikne `webapps/mujweb.web/` — úvodní stránka, vzhled s menu, služba účtu, konfigurace,
-migrace databáze (tabulka `session`), `Dockerfile`, `README.md`. Bez `--db`
+migrace databáze (tabulky `session` a `throttle`; vlastní kroky webu začínají číslem 3, u PostgreSQL
+číslem 4), `Dockerfile`, `README.md`. Bez `--db`
 vznikne web bez databáze (stav uživatele se ukládá do souborů). Volby:
 
 | Volba | Význam |
@@ -63,7 +64,7 @@ vznikne web bez databáze (stav uživatele se ukládá do souborů). Volby:
 | `--db mariadb\|mysql\|postgres` | web s databází (bez volby: bez DB) |
 | `--title "…"` | název webu (titulek, `http.title`) |
 | `--lang CZE,EN` | jazyky; první je výchozí |
-| `--examples` | zapne ukázkové stránky enginu (`formExamples`, `ajaxExamples`, `responsive`), přidá je do menu a kvůli ukázce uploadu zapne nahrávání souborů; zkopíruje do webu i stránky dokumentace (menu **Dokumentace**: zdrojový kód vedle živého výsledku, [16 — Nástroje](16-nastroje.md#stránky-dokumentace---examples)) — jen pro vývoj |
+| `--accounts` | účty uživatelů z enginu (jen s `--db`): stránka `account`, služby `Accounts` a `Email`, kroky migrace účtů — vlastní kroky webu pak začínají číslem 6, u PostgreSQL číslem 9 ([16 — Nástroje](16-nastroje.md#účty-uživatelů---accounts)) |
 | `--dir <cesta>` | vytvořit web v této cestě místo `webapps/<název>` |
 | `--force` | přepíše existující soubory |
 
@@ -71,9 +72,13 @@ Nový web má bezpečné výchozí hodnoty: vývojový režim vypnutý (`pwe.dev
 souborů vypnuté, vlastní `.gitignore`. Výpis dat šablon (DataDump) a další pomůcky vývojového režimu si
 zapneš jen u sebe řádkem `PWE_CONF_pwe_development=1` v `webapps/<web>/conf/local.env`.
 
-Název webu je konvenčně krátký, bez diakritiky, s příponou `.web`. `WEB` je u `make new` (a `make module`)
-povinný — bez něj `make` skončí chybou `Zadej web vyslovne …`, protože výchozí `example-db.web` je
-vzorový web jen ke čtení. Znak dolaru se v `ARGS` píše zdvojeně (`$$`).
+Název webu je konvenčně krátký, bez diakritiky, s příponou `.web`. `WEB` je povinný u každého příkazu,
+který pracuje s webem (`make new`, `module`, `check`, `cgi`, `run`, …) — bez něj `make` skončí chybou
+`Zadej web: make <cíl> WEB=<nazev>.web`; žádný web není výchozí. Znak dolaru se v `ARGS` píše zdvojeně
+(`$$`).
+
+Hotové weby k prohlédnutí jsou v dokumentaci: `make docs-web WEB=ukazky.web` sestaví web ukázek
+a `make run WEB=ukazky.web PROFILE=static` ho spustí ([Ukázky](ukazky/README.md)).
 
 ## 3. Spuštění
 
@@ -97,7 +102,7 @@ poběží, ale s varováním `[run-webapp] POZOR` — web bez databáze spoušt�
 | Příkaz | Kdy |
 | --- | --- |
 | `make restart WEB=mujweb.web PROFILE=mariadb` | po změně `.pm` souboru (šablony a `rb*.tmpl` se načítají za běhu) |
-| `make logs WEB=mujweb.web PROFILE=mariadb` | log enginu; chyby mají `[E]` |
+| `make logs WEB=mujweb.web PROFILE=mariadb` | log enginu; chyby mají `[E]`. Log **sleduje** (`logs -f`) a sám neskončí — ukonči ho `Ctrl+C`. Jednorázový výpis chyb: `PWE/tools/run-webapp.sh mujweb.web mariadb logs --no-color fcgi \| grep '\[E\]'` |
 | `make down WEB=mujweb.web PROFILE=mariadb` | zastavit (`ARGS=-v` smaže i databázi webu) |
 
 ## 4. První vlastní stránka

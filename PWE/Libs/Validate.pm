@@ -233,16 +233,18 @@ sub is_language {
     return undef;
 }
 
-=head2 B<[Public] is_zipcode($null,$value)>
+=head2 B<[Public] is_zipcode($value)>
 
-    POZOR na poradi argumentu: prvni je priznak, zda je povolena prazdna hodnota (NULL sloupec),
-    druhy je PSC. Vraci 1 pro 5 cislic (nebo prazdnou hodnotu pri $null), jinak undef.
-    Kvuli poradi argumentu neni primo pouzitelna v 'rules' - pouzivaji ji entity.
+    Vraci 1 pro PSC z 5 cislic, jinak undef. Pravidlo v 'rules': ['is_zipcode', 'error_zip', 'parameter'].
+
+    is_zipcode($null, $value) - volani se dvema argumenty (entity): prvni je priznak, zda je
+    povolena prazdna hodnota (NULL sloupec), druhy PSC; s $null vraci 1 i pro prazdnou hodnotu.
 
 =cut
 
 sub is_zipcode {
-    my ($self, $null, $value) = @_;
+    my $self = shift;
+    my ($null, $value) = ((@_ == 1) ? (0, $_[0]) : @_);
     return 1 if ($null and (!defined($value) or $value eq ''));
     return undef unless (defined($value) and !ref($value));
     return undef if ($value !~ /\A[0-9]{5}\z/);
@@ -330,6 +332,35 @@ sub secure_compare {
         $diff |= ord(substr($a, $i, 1)) ^ ord(substr($b, $i % length($b), 1));
     }
     return ($diff == 0 ? 1 : undef);
+}
+
+=head2 B<[Public] is_password($value,$min)>
+
+    Vraci $value, kdyz hodnotu lze pouzit jako nove heslo pro $USER->hashPassword: aspon $min
+    znaku (vychozi conf pwe.password_min, jinak 10), nejvys 72 bajtu (vic bcrypt nebere; znak
+    s diakritikou ma v UTF-8 2 bajty) a bez ridicich znaku. Jinak undef. Slozeni hesla (velka
+    pismena, cislice) nehlida - delka je ucinnejsi. Patri k registraci a zmene hesla; na
+    prihlasovaci formular ji nedavej (starsi kratsi heslo by neproslo validaci).
+
+    $self->{'rules'}->{'save'}->{'password'} = [ ['is_password', 'error_password', 'parameter'] ];
+
+=cut
+
+sub is_password {
+    my ($self, $value, $min) = @_;
+    return undef unless (defined($value) and !ref($value));
+
+    unless (defined($min) and !ref($min) and $min =~ /\A[0-9]+\z/ and $min > 0) {
+        $min = (ref($CONF) ? $CONF->getValue("pwe", "password_min", undef) : undef);
+        $min = 10 unless (defined($min) and !ref($min) and $min =~ /\A[0-9]+\z/ and $min > 0);
+    }
+
+    my $bytes = "$value";
+    utf8::encode($bytes) if (utf8::is_utf8($bytes));
+    return undef if (length($bytes) > 72);
+    return undef if ($bytes =~ /[\x00-\x1f\x7f]/);
+    return undef if (charLength($bytes) < $min);
+    return $value;
 }
 
 =head2 B<[Public] is_same($value,$expected)>

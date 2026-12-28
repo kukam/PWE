@@ -17,10 +17,8 @@ PWE::ToolEnv - spolecne pomocne funkce pro vyvojove skripty v PWE/tools/ (new-we
     a latest; tagy podle vetve gitu neexistuji a na gitu vyber image nezavisi.
 
     Image PWE (image_names()): zavislostni image pwe-base, pwe-mariadb, pwe-mysql, pwe-postgres
-    a pwe-debugger (jen knihovny - zadny kod enginu, zadny web) a image vzorovych webu
-    pwe-example-static, pwe-example-mariadb, pwe-example-mysql a pwe-example-postgres (zavislostni
-    image + engine + vzorovy web). Profil static (web bez databaze) bezi nad pwe-base, databazove
-    profily nad pwe-<profil> (profile_image()).
+    a pwe-debugger (jen knihovny - zadny kod enginu, zadny web). Profil static (web bez databaze)
+    bezi nad pwe-base, databazove profily nad pwe-<profil> (profile_image()).
 
       PWE_IMAGE_REGISTRY   registr a jmenny prostor image (vychozi ghcr.io/kukam)   -> image_registry()
       PWE_IMAGE_TAG        tag image (vychozi = verze enginu z PWE/VERSION)         -> image_tag()
@@ -61,11 +59,10 @@ our @EXPORT_OK = qw(
 );
 
 # Image PWE (bez registru a tagu) a zrusene image starsich usporadani (jen pro rady v hlaskach).
-my @IMAGES_DEPS     = qw(pwe-base pwe-mariadb pwe-mysql pwe-postgres pwe-debugger);
-my @IMAGES_EXAMPLES = qw(pwe-example-static pwe-example-mariadb pwe-example-mysql pwe-example-postgres);
-my %IMAGES_REMOVED  = (
+my @IMAGES_DEPS    = qw(pwe-base pwe-mariadb pwe-mysql pwe-postgres pwe-debugger);
+my %IMAGES_REMOVED = (
     'pwe'        => 'image pwe byl zrusen: engine se do image webu kopiruje z repozitare (webapps/<web>/Dockerfile), nastroje a vyvojovy stack ho berou z mountu repozitare',
-    'pwe-static' => 'image pwe-static byl zrusen: web bez databaze bezi nad pwe-base, vzorovy web bez databaze je image pwe-example-static',
+    'pwe-static' => 'image pwe-static byl zrusen: web bez databaze bezi nad pwe-base',
 );
 
 =head2 B<[Public] core_root()>
@@ -215,9 +212,8 @@ sub image_tag {
 =head2 B<[Public] image_names($skupina)>
 
     Vraci seznam jmen image PWE (bez registru a tagu) v poradi, v jakem se stavi a kontroluji:
-    bez argumentu vsech 9, 'deps' jen zavislostni image (pwe-base, pwe-mariadb, pwe-mysql,
-    pwe-postgres, pwe-debugger), 'examples' jen image vzorovych webu (pwe-example-static,
-    pwe-example-mariadb, pwe-example-mysql, pwe-example-postgres). Cil sestaveni
+    pwe-base, pwe-mariadb, pwe-mysql, pwe-postgres, pwe-debugger. Skupina 'deps' (zavislostni
+    image) i 'all' (a volani bez argumentu) davaji tentyz seznam. Cil sestaveni
     (PWE/tools/build-images.sh, docker-bake.hcl) = jmeno bez predpony "pwe-". Neznama skupina
     konci pres die. (Shell: pwe_image_names.)
 
@@ -226,10 +222,8 @@ sub image_tag {
 sub image_names {
     my ($group) = @_;
     $group = 'all' unless (defined($group) and length($group));
-    return @IMAGES_DEPS                     if ($group eq 'deps');
-    return @IMAGES_EXAMPLES                 if ($group eq 'examples');
-    return (@IMAGES_DEPS, @IMAGES_EXAMPLES) if ($group eq 'all');
-    die "Neznama skupina image '$group' (deps | examples | all)\n";
+    return @IMAGES_DEPS if ($group eq 'deps' or $group eq 'all');
+    die "Neznama skupina image '$group' (deps | all)\n";
 }
 
 =head2 B<[Public] profile_image($profil)>
@@ -597,6 +591,8 @@ sub shell_quote {
       query   => 'page=default&func=default'   QUERY_STRING (vychozi default/default)
       script  => '/pwe.fcgi'                   SCRIPT_FILENAME; cesta /assets/... vrati staticky soubor
       post    => 'a=1&b=2'                     telo POST requestu (x-www-form-urlencoded); page/func patri do tela!
+      type    => 'application/json'            Content-Type tela (vychozi application/x-www-form-urlencoded)
+      method  => 'PUT'                         metoda requestu (vychozi POST s telem, jinak GET)
       cookie  => 'NAZEV=SID'                   HTTP_COOKIE (session)
       env     => { HTTPS => 'on', ... }        dalsi promenne prostredi
       loglevel => 1                            PWE_CONF_log_loglevel (log jde na STDERR)
@@ -622,7 +618,7 @@ sub run_cgi {
         'PWE_CONF_log_loglevel' => (defined($r{'loglevel'}) ? $r{'loglevel'} : 1),
         'PWE_CONF_log_logout'   => 'STDERR',
         'SCRIPT_FILENAME'       => ($r{'script'} || '/pwe.fcgi'),
-        'REQUEST_METHOD'        => (defined($r{'post'}) ? 'POST' : 'GET'),
+        'REQUEST_METHOD'        => (defined($r{'method'}) ? $r{'method'} : (defined($r{'post'}) ? 'POST' : 'GET')),
         'QUERY_STRING'          => (defined($r{'query'}) ? $r{'query'} : 'page=default&func=default'),
         'REMOTE_ADDR'           => '127.0.0.1',
         'HTTP_HOST'             => 'localhost',
@@ -632,7 +628,7 @@ sub run_cgi {
     );
     $env{'HTTP_COOKIE'} = $r{'cookie'} if (defined($r{'cookie'}));
     if (defined($r{'post'})) {
-        $env{'CONTENT_TYPE'}   = 'application/x-www-form-urlencoded';
+        $env{'CONTENT_TYPE'}   = (defined($r{'type'}) ? $r{'type'} : 'application/x-www-form-urlencoded');
         $env{'CONTENT_LENGTH'} = length($r{'post'});
     }
 

@@ -1,9 +1,14 @@
 # 12 — Tutoriál: Úkolníček
 
-Kompletní web nad PWE od prázdného adresáře po běžící aplikaci. Všechny soubory jsou uvedeny
-v plném znění. Postup vznikl nad enginem 2.2 a byl tehdy ověřen proti běžícímu stacku s MariaDB;
-pro verzi 3.0.0 jsou akce, které mění data, převedené na metodu POST s tokenem proti CSRF (stejně
-jako ve vzorovém webu `example-db.web`).
+Kompletní web nad PWE od prázdného adresáře po běžící aplikaci. Soubory, které tutoriál zakládá, jsou
+uvedeny v plném znění; změny souborů z generátoru jsou zapsané jako bloky `diff` (řádek s `+` přidej,
+řádek s `-` odeber, ostatní řádky ukazují místo v souboru; zápis bloků popisuje
+[rozcestník ukázek](ukazky/README.md)).
+
+Web se dá sestavit i přímo z této kapitoly: `make docs-web WEB=ukoly.web` provede příkazy generátoru,
+uloží soubory a provede úpravy v pořadí, v jakém jsou tady zapsané (výsledek je ve `webapps/ukoly.web`).
+Requesty z tabulek v [kapitole 9](#ověření-requesty) proti takto sestavenému webu pouští `make test-db`
+(s dočasnou databází MariaDB, `make test-db DB=postgres` s PostgreSQL).
 
 ## Co postavíme
 
@@ -24,23 +29,24 @@ resource bundle, messenger, migrace schématu.
 
 ## 1. Kostra webu
 
+<!-- pwe-web: ukoly.web | prikaz -->
 ```bash
 make new WEB=ukoly.web ARGS='--db mariadb --title "Úkolníček" --lang CZE,EN'
 ```
 
 Generátor vytvoří `webapps/ukoly.web/` s úvodní stránkou (`Pages/default`), vzhledem
 (`Sites/Default`), službou účtu (`Services/UserAccount`), konfigurací (`conf/web.conf`,
-`conf/{mariadb,mysql,postgres}.conf`, migrace s tabulkou `session`), `static/css/site.css`,
+`conf/{mariadb,mysql,postgres}.conf`, migrace s tabulkami `session` a `throttle`), `static/css/site.css`,
 `Dockerfile`, `.htaccess`, `.gitignore`, `robots.txt`, `vars`, `README.md` (vstupní skript `entrypoint.sh` web nemá —
 image webu ho dědí ze závislostního image `pwe-<profil>`, ze kterého vychází; engine do image webu
 kopíruje `Dockerfile` z repozitáře). Co si web bere
 z enginu, je v `conf/web.conf`:
 
 ```perl
-require_core  => ">=3.0",
+require_core  => ">=3.2",
 core_pages    => ["css", "errorPage", "systemPage"],
 core_sites    => [],
-core_services => ["DBTable", "Session"],
+core_services => ["DBTable", "Session", "Throttle"],
 core_entities => ["Session"],
 ```
 
@@ -59,37 +65,64 @@ i ochrana proti CSRF (`http.csrf_check => 1`): každý formulář s metodou POST
 
 ## 2. Databáze: tabulka úkolů
 
-Soubory migrací mají z generátoru jediný krok (1 = tabulka `session`), vlastní kroky proto začínají
-číslem 2. Do `conf/mariadb.dbversion` (a stejně do `mysql.dbversion`) přidej druhou migraci:
+Soubory migrací mají z generátoru krok 1 (tabulka `session`) a tabulku počítadla pokusů `throttle`
+(MariaDB a MySQL krok 2, PostgreSQL kroky 2 a 3), vlastní kroky proto začínají číslem 3, u PostgreSQL
+číslem 4. Do `conf/mariadb.dbversion` přidej za poslední krok další migraci:
 
-```perl
-    2 => "
-        CREATE TABLE `tasks` (
-          `id` int(8) unsigned NOT NULL AUTO_INCREMENT,
-          `title` varchar(128) NOT NULL,
-          `note` text DEFAULT NULL,
-          `done` enum ('t', 'f') NOT NULL DEFAULT 'f',
-          `updated` timestamp NULL DEFAULT NULL ON UPDATE CURRENT_TIMESTAMP,
-          `created` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
-          PRIMARY KEY (`id`)
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb3 COLLATE=utf8mb3_czech_ci;
-    ",
+<!-- pwe-web: ukoly.web | uprava conf/mariadb.dbversion -->
+```diff
+         ) ENGINE=InnoDB DEFAULT CHARSET=ascii COLLATE=ascii_bin;
+     ",
++    3 => "
++        CREATE TABLE `tasks` (
++          `id` int(8) unsigned NOT NULL AUTO_INCREMENT,
++          `title` varchar(128) NOT NULL,
++          `note` text DEFAULT NULL,
++          `done` enum ('t', 'f') NOT NULL DEFAULT 'f',
++          `updated` timestamp NULL DEFAULT NULL ON UPDATE CURRENT_TIMESTAMP,
++          `created` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
++          PRIMARY KEY (`id`)
++        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb3 COLLATE=utf8mb3_czech_ci;
++    ",
+ };
 ```
 
-a do `conf/postgres.dbversion` (web založený s `--examples` má navíc kroky stránek dokumentace
-a vlastní kroky by začínaly číslem 6, u MariaDB a MySQL 5):
+stejně do `conf/mysql.dbversion`:
 
-```perl
-    2 => "
-        CREATE TABLE tasks (
-            id          SERIAL                      NOT NULL PRIMARY KEY,
-            title       VARCHAR(128)                NOT NULL,
-            note        TEXT                        NULL,
-            done        VARCHAR(1)                  NOT NULL DEFAULT 'f',
-            updated     TIMESTAMP WITH TIME ZONE    NULL,
-            created     TIMESTAMP WITH TIME ZONE    NOT NULL DEFAULT NOW()
-        );
-    ",
+<!-- pwe-web: ukoly.web | uprava conf/mysql.dbversion -->
+```diff
+         ) ENGINE=InnoDB DEFAULT CHARSET=ascii COLLATE=ascii_bin;
+     ",
++    3 => "
++        CREATE TABLE `tasks` (
++          `id` int(8) unsigned NOT NULL AUTO_INCREMENT,
++          `title` varchar(128) NOT NULL,
++          `note` text DEFAULT NULL,
++          `done` enum ('t', 'f') NOT NULL DEFAULT 'f',
++          `updated` timestamp NULL DEFAULT NULL ON UPDATE CURRENT_TIMESTAMP,
++          `created` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
++          PRIMARY KEY (`id`)
++        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb3 COLLATE=utf8mb3_czech_ci;
++    ",
+ };
+```
+
+a do `conf/postgres.dbversion`:
+
+<!-- pwe-web: ukoly.web | uprava conf/postgres.dbversion -->
+```diff
+     3 => "CREATE INDEX throttle_expire ON throttle (expire);",
++    4 => "
++        CREATE TABLE tasks (
++            id          SERIAL                      NOT NULL PRIMARY KEY,
++            title       VARCHAR(128)                NOT NULL,
++            note        TEXT                        NULL,
++            done        VARCHAR(1)                  NOT NULL DEFAULT 'f',
++            updated     TIMESTAMP WITH TIME ZONE    NULL,
++            created     TIMESTAMP WITH TIME ZONE    NOT NULL DEFAULT NOW()
++        );
++    ",
+ };
 ```
 
 Sloupce `created`/`updated` v tomto tvaru plní entita automaticky. Migrace se spustí při startu
@@ -97,12 +130,14 @@ enginu ([03 — Migrace](03-struktura-webu.md#migrace-schématu-confdriverdbvers
 
 ## 3. Entita `Task`
 
+<!-- pwe-web: ukoly.web | prikaz -->
 ```bash
 make module TYPE=entity WEB=ukoly.web NAME=Task ARGS='--table tasks'
 ```
 
 `Entities/Task/Task.pm` — doplněný o vlastní validaci sloupce `title`:
 
+<!-- pwe-web: ukoly.web | soubor Entities/Task/Task.pm -->
 ```perl
 package Entities::Task::Task;
 
@@ -183,12 +218,14 @@ sub KOMODO {
 
 ## 4. Služba `Tasks`
 
+<!-- pwe-web: ukoly.web | prikaz -->
 ```bash
 make module TYPE=service WEB=ukoly.web NAME=Tasks
 ```
 
 `Services/Tasks/Tasks.pm`:
 
+<!-- pwe-web: ukoly.web | soubor Services/Tasks/Tasks.pm -->
 ```perl
 package Services::Tasks::Tasks;
 
@@ -369,15 +406,19 @@ sub KOMODO {
 
 ### Konfigurace
 
-Do `conf/web.conf`, sekce `web`, přidej přihlašovací údaje:
+Do `conf/web.conf`, sekce `web`, přidej přihlašovací údaje (dva nové řádky `admin_*`; ostatní
+vytvořil generátor). Heslo se neukládá otevřené, jen jeho hash — ten v ukázce patří k heslu
+`tajneheslo`; vlastní vytvoří `make passwd` (zeptá se na heslo a vypíše hash). Hash obsahuje znak `$`,
+proto je v **jednoduchých** uvozovkách:
 
-```perl
-    web => {
-        email_admin    => 'admin@localhost',
-        email_subtitle => 'Úkolníček',
-        admin_login    => 'admin',            # prihlaseni spravce (Services/UserAccount::login)
-        admin_password => 'tajneheslo',       # v produkci prepsat promennou PWE_CONF_web_admin_password
-    },
+<!-- pwe-web: ukoly.web | uprava conf/web.conf -->
+```diff
+     web => {
+         email_admin    => 'admin@example.com',                        # prijemce reportu enginu a e-mailu webu (musi projit is_email, ne @localhost)
+         email_subtitle => 'Úkolníček',
++        admin_login    => 'admin',            # prihlaseni spravce (Services/UserAccount::login)
++        admin_password_hash => '$2b$12$M1lFmcq2bBVZ0C4yptXjReMVmG3Sh6quqjO1h7vBs8HpoFerFOTgK',    # hash z "make passwd"; v produkci prepsat promennou PWE_CONF_web_admin_password_hash
+     },
 ```
 
 ### Služba `UserAccount`
@@ -385,6 +426,7 @@ Do `conf/web.conf`, sekce `web`, přidej přihlašovací údaje:
 Generátor vytvořil `Services/UserAccount/UserAccount.pm` s vývojovou zkratkou (každý je admin).
 Nahraď ji skutečným přihlášením nad DB session (sloupec `admin` v tabulce `session`):
 
+<!-- pwe-web: ukoly.web | soubor Services/UserAccount/UserAccount.pm -->
 ```perl
 package Services::UserAccount::UserAccount;
 
@@ -404,7 +446,8 @@ my ($CONF, $LOG, $VALIDATE, $DBI, $ENTITIES, $USER, $WEB, $SESSION);
     Sluzba uzivatelskeho uctu nad Services::Session (tabulka session v DB). Prihlaseny spravce
     ma ve sve session admin = 't'; newRequest mu podle toho prideli skupinu 'admin', kterou
     stranky pouzivaji v $self->{'func'}->{akce} = ['admin']. Prihlasovaci udaje jsou v conf
-    web.admin_login / web.admin_password (v produkci prepsat promennou PWE_CONF_web_admin_password).
+    web.admin_login / web.admin_password_hash (hash z "make passwd"; v produkci prepsat promennou
+    PWE_CONF_web_admin_password_hash).
 
     Do stranek se injektuje metodou Service_UserAccount a nahrazuje $USER: nezname metody
     (getParam, getSid, ...) deleguje na Session -> Libs::User.
@@ -460,8 +503,8 @@ sub newRequest {
 
 =head2 B<[Public] login($login,$password)>
 
-    Overi prihlasovaci udaje proti conf web.admin_login / web.admin_password (porovnani
-    v konstantnim case, vzdy obe). Pri shode obnovi session (Services::Session::regenerate - nove
+    Overi prihlasovaci udaje proti conf web.admin_login / web.admin_password_hash (heslo proti
+    hashi pres $USER->verifyPassword, vzdy oboji). Pri shode obnovi session (Services::Session::regenerate - nove
     sid a s nim novy token proti CSRF), ulozi do session admin = 't' (plati i pro dalsi requesty)
     a nastavi skupinu 'admin'. Vraci 1, jinak undef.
 
@@ -470,14 +513,14 @@ sub newRequest {
 sub login {
     my ($self, $login, $password) = @_;
 
-    my $conf_login    = $CONF->getValue("web", "admin_login", "admin");
-    my $conf_password = $CONF->getValue("web", "admin_password", undef);
+    my $conf_login = $CONF->getValue("web", "admin_login", "admin");
+    my $conf_hash  = $CONF->getValue("web", "admin_password_hash", undef);
 
-    return undef unless (defined($conf_password) and defined($login) and defined($password));
+    return undef unless (defined($login) and defined($password));
 
-    # secure_compare: 1 nebo undef, prazdna hodnota nesouhlasi nikdy; obe porovnani se provedou vzdy
-    my $ok_login    = $VALIDATE->secure_compare($login,    $conf_login);
-    my $ok_password = $VALIDATE->secure_compare($password, $conf_password);
+    # obe overeni se provedou vzdy - doba odpovedi neprozradi, co nesouhlasilo
+    my $ok_login    = $VALIDATE->secure_compare($login, $conf_login);
+    my $ok_password = $USER->verifyPassword($password, $conf_hash);
     return undef unless ($ok_login and $ok_password);
 
     $SESSION->regenerate();    # nove sid proti session fixation, data session zustavaji
@@ -632,12 +675,14 @@ sub KOMODO {
 
 ### Stránka `prihlaseni`
 
+<!-- pwe-web: ukoly.web | prikaz -->
 ```bash
 make module TYPE=page WEB=ukoly.web NAME=prihlaseni ARGS='--site Default --services UserAccount'
 ```
 
 `Pages/prihlaseni/prihlaseni.pm`:
 
+<!-- pwe-web: ukoly.web | soubor Pages/prihlaseni/prihlaseni.pm -->
 ```perl
 package Pages::prihlaseni::prihlaseni;
 
@@ -680,6 +725,9 @@ sub new {
 
     $self->{'method'}->{'login'}  = ['POST'];
     $self->{'method'}->{'logout'} = ['POST'];
+
+    # nejvys 10 pokusu o prihlaseni za 10 minut z jedne adresy, dalsi konci kodem 429
+    $self->{'throttle'}->{'login'} = {limit => 10, window => 600};
 
     $self->{'defined'}->{'login'} = {parameters => ['login', 'password']};
     $self->{'error'}->{'login'}   = "error";
@@ -803,6 +851,7 @@ sub error {
 `Pages/prihlaseni/main.html` (klasické formuláře bez AJAXu; přihlášení i odhlášení se odesílá
 metodou POST a nese token proti CSRF):
 
+<!-- pwe-web: ukoly.web | soubor Pages/prihlaseni/main.html -->
 ```html
 [% PROCESS templates/resource_bundle.tmpl %]
 <h1 class="border-bottom pb-2 mb-4">[% rb.login_title %]</h1>
@@ -837,6 +886,7 @@ metodou POST a nese token proti CSRF):
 
 `Pages/prihlaseni/rb.tmpl`:
 
+<!-- pwe-web: ukoly.web | soubor Pages/prihlaseni/rb.tmpl -->
 ```
 [% # RESOURCE BUNDLE (CZE) %]
 
@@ -859,6 +909,7 @@ metodou POST a nese token proti CSRF):
 
 `Pages/prihlaseni/rb_EN.tmpl`:
 
+<!-- pwe-web: ukoly.web | soubor Pages/prihlaseni/rb_EN.tmpl -->
 ```
 [% # RESOURCE BUNDLE (EN) %]
 
@@ -889,12 +940,14 @@ Generovaný `Pages/prihlaseni/msg.html` zůstává:
 
 ## 6. Stránka `ukoly`
 
+<!-- pwe-web: ukoly.web | prikaz -->
 ```bash
 make module TYPE=page WEB=ukoly.web NAME=ukoly ARGS='--site Default --services UserAccount,DBTable,Tasks'
 ```
 
 `Pages/ukoly/ukoly.pm`:
 
+<!-- pwe-web: ukoly.web | soubor Pages/ukoly/ukoly.pm -->
 ```perl
 package Pages::ukoly::ukoly;
 
@@ -1071,6 +1124,7 @@ sub default {
         $WEB->printHtmlHeader();
         $WEB->printHtmlLayout(html_main => "Pages/ukoly/main.html", table => $table);
     }
+    return;
 }
 
 =head2 B<[Public] add()>
@@ -1093,7 +1147,7 @@ sub add {
     } else {
         $WEB->setMessenger("Pages/ukoly/msg.html", msg_error => ['error_db']);
     }
-    $self->default();
+    return $self->default();
 }
 
 =head2 B<[Public] toggle()>
@@ -1112,7 +1166,7 @@ sub toggle {
     } else {
         $WEB->setMessenger("Pages/ukoly/msg.html", msg_error => ['error_db']);
     }
-    $self->default();
+    return $self->default();
 }
 
 =head2 B<[Public] remove()>
@@ -1146,7 +1200,7 @@ sub error {
 
     $WEB->setMessenger("Pages/ukoly/msg.html", msg_error => $error);
     return 400 if ($USER->getParam("ajax_request", 0, undef));
-    $self->default();
+    return $self->default();
 }
 
 1;
@@ -1154,6 +1208,7 @@ sub error {
 
 `Pages/ukoly/main.html`:
 
+<!-- pwe-web: ukoly.web | soubor Pages/ukoly/main.html -->
 ```html
 [% PROCESS templates/resource_bundle.tmpl %]
 <h1 class="border-bottom pb-2 mb-4">[% rb.ukoly_title %]</h1>
@@ -1175,10 +1230,10 @@ sub error {
 
 `Pages/ukoly/form.html` (AJAX formulář):
 
+<!-- pwe-web: ukoly.web | soubor Pages/ukoly/form.html -->
 ```html
-[% # Formular noveho ukolu; odesila se AJAXem (pwe.js AjaxFormAppender), odpoved prekresli tabulku %]
-<script>$(function() { AjaxFormAppender($("#[% formid %]")); });</script>
-<form id="[% formid %]" action="[% script_name | html %]" method="POST">
+[% # Formular noveho ukolu; odesila se AJAXem (atribut data-pwe-ajaxform, pwe.js), odpoved prekresli tabulku %]
+<form id="[% formid | html %]" action="[% script_name | html %]" method="POST" data-pwe-ajaxform>
   [% # POST: page a func musi byt v tele formulare (CGI.pm na POST ignoruje query string) %]
   <input type="hidden" name="page" value="ukoly" />
   <input type="hidden" name="func" value="add" />
@@ -1186,12 +1241,12 @@ sub error {
   [% INCLUDE templates/csrf.html %]
   <div class="row g-3">
     <div class="col-md-5">
-      <label for="[% formid %]_title" class="form-label">[% rb.form_title %]</label>
-      <input type="text" class="form-control" id="[% formid %]_title" name="title" maxlength="128" placeholder="[% rb.form_title_placeholder %]" />
+      <label for="[% formid | html %]_title" class="form-label">[% rb.form_title %]</label>
+      <input type="text" class="form-control" id="[% formid | html %]_title" name="title" maxlength="128" placeholder="[% rb.form_title_placeholder %]" />
     </div>
     <div class="col-md-5">
-      <label for="[% formid %]_note" class="form-label">[% rb.form_note %]</label>
-      <input type="text" class="form-control" id="[% formid %]_note" name="note" />
+      <label for="[% formid | html %]_note" class="form-label">[% rb.form_note %]</label>
+      <input type="text" class="form-control" id="[% formid | html %]_note" name="note" />
     </div>
     <div class="col-md-2 d-flex align-items-end">
       <input type="submit" class="btn btn-primary w-100" name="save" value="[% rb.form_submit %]" />
@@ -1202,6 +1257,7 @@ sub error {
 
 `Pages/ukoly/table.html` (renderuje se v stránce i samostatně přes AJAX, proto začíná načtením textů):
 
+<!-- pwe-web: ukoly.web | soubor Pages/ukoly/table.html -->
 ```html
 [% PROCESS templates/resource_bundle.tmpl %]
 [% # Tabulka ukolu: table = vysledek Services::DBTable::genTable; renderuje se i samostatne pres AJAX %]
@@ -1231,9 +1287,9 @@ sub error {
       <td class="text-end text-nowrap">
         [% SET newdone = (t.done == 't' ? 'f' : 't') %]
         [% # Zmena stavu: maly formular odesilany AJAXem (POST + token), odpoved prekresli tabulku %]
-        <form class="d-inline task-toggle" action="[% script_name | html %]" method="POST">
+        <form class="d-inline task-toggle" action="[% script_name | html %]" method="POST" data-pwe-ajaxform>
           <input type="hidden" name="page" value="ukoly" /><input type="hidden" name="func" value="toggle" />
-          <input type="hidden" name="id" value="[% t.id | html %]" /><input type="hidden" name="done" value="[% newdone %]" />
+          <input type="hidden" name="id" value="[% t.id | html %]" /><input type="hidden" name="done" value="[% newdone | html %]" />
           [% # stav tabulky: sluzba DBTable si nic neuklada, bez techto poli by se tabulka po zmene vratila na prvni stranu a k vychozimu razeni %]
           <input type="hidden" name="tableid" value="[% table.id | html %]" /><input type="hidden" name="gopage" value="[% table.gopage | html %]" />
           <input type="hidden" name="ordercolumn" value="[% table.ordercolumn | html %]" /><input type="hidden" name="orderby" value="[% table.orderby | html %]" />
@@ -1241,7 +1297,7 @@ sub error {
           <button type="submit" class="btn btn-sm btn-outline-success" title="[% rb.btn_toggle | html %]"><i class="fa-solid fa-check"></i></button>
         </form>
         [% # Smazani: klasicky formular s potvrzenim, akce po zapisu presmeruje na seznam %]
-        <form class="d-inline" action="[% script_name | html %]" method="POST" onsubmit="return confirm('[% rb.confirm_remove | js %]');">
+        <form class="d-inline" action="[% script_name | html %]" method="POST" data-pwe-confirm="[% rb.confirm_remove | html %]">
           <input type="hidden" name="page" value="ukoly" /><input type="hidden" name="func" value="remove" />
           <input type="hidden" name="id" value="[% t.id | html %]" />
           [% INCLUDE templates/csrf.html %]
@@ -1259,8 +1315,6 @@ sub error {
 [% IF table.endpage > 1 %]
   [% INCLUDE Services/DBTable/pagination.html table = table ajaxjson = "$enable_ajax" %]
 [% END %]
-[% # formulare zmeny stavu se odesilaji AJAXem; skript se spusti i po prekresleni tabulky z AJAX odpovedi %]
-[% IF group.admin %]<script>$(function() { AjaxFormAppender($("form.task-toggle")); });</script>[% END %]
 ```
 
 Služba `DBTable` si stav tabulky neukládá — odkazy řazení a stránkování z dodaných šablon ho nesou
@@ -1274,6 +1328,7 @@ a hlavně by ho mohla spustit cizí stránka nebo přednačítání prohlížeč
 
 `Pages/ukoly/rb.tmpl`:
 
+<!-- pwe-web: ukoly.web | soubor Pages/ukoly/rb.tmpl -->
 ```
 [% # RESOURCE BUNDLE (CZE) %]
 
@@ -1314,6 +1369,7 @@ a hlavně by ho mohla spustit cizí stránka nebo přednačítání prohlížeč
 
 `Pages/ukoly/rb_EN.tmpl`:
 
+<!-- pwe-web: ukoly.web | soubor Pages/ukoly/rb_EN.tmpl -->
 ```
 [% # RESOURCE BUNDLE (EN) %]
 
@@ -1356,32 +1412,48 @@ a hlavně by ho mohla spustit cizí stránka nebo přednačítání prohlížeč
 ## 7. Vzhled: menu a přihlášený uživatel
 
 V `Sites/Default/Default.pm` přidej injektáž služby účtu a proměnnou `account` do výchozích
-hodnot šablon (tři změny v generovaném souboru):
+hodnot šablon (změny v generovaném souboru: proměnná `$ACCOUNT`, nová metoda `Service_UserAccount`,
+nový klíč `account` a dva řádky v bloku `KOMODO`):
 
-```perl
-my ($CONF, $LOG, $VALIDATE, $DBI, $ENTITIES, $USER, $WEB, $SESSION, $ACCOUNT);   # + $ACCOUNT
+<!-- pwe-web: ukoly.web | uprava Sites/Default/Default.pm -->
+```diff
+-my ($CONF, $LOG, $VALIDATE, $DBI, $ENTITIES, $USER, $WEB, $SESSION);
++my ($CONF, $LOG, $VALIDATE, $DBI, $ENTITIES, $USER, $WEB, $SESSION, $ACCOUNT);
+@@
+     $SESSION = $input;
+ }
 
-sub Service_UserAccount {              # nová metoda
-    my ($self, $input) = @_;
-    $ACCOUNT = $input;
-}
-
-sub getDefaultTemplateValues {
-    my $self = shift;
-    return (
-        'web_site'    => $self->{'web_site'},
-        'web_index'   => $self->{'web_index'},
-        'layout_body' => $self->{'layout_body'},
-        'account'     => $ACCOUNT->getAccount(),      # nový klíč: { login => 'admin' } nebo {}
-    );
-}
++=head2 B<[Private] Service_UserAccount($service)>
++
++    Injektaz sluzby UserAccount (vola loader) - layout z ni cte prihlaseny ucet.
++
++=cut
++
++sub Service_UserAccount {
++    my ($self, $input) = @_;
++    $ACCOUNT = $input;
++}
++
+ =head2 B<[Public] getDefaultTemplateValues()>
+@@
+         'layout_body' => $self->{'layout_body'},
++        'account'     => $ACCOUNT->getAccount(),    # { login => 'admin' } nebo {}
+     );
+ }
+@@
+     require Services::Session::Session;
++    require Services::UserAccount::UserAccount;
+@@
+     $SESSION  = new Services::Session::Session;
++    $ACCOUNT  = new Services::UserAccount::UserAccount;
+ }
 ```
 
-(a do bloku `KOMODO` `require Services::UserAccount::UserAccount; $ACCOUNT = new
-Services::UserAccount::UserAccount;`). Celý modul vzhledu je v [07 — Vzhled](07-vzhled-site.md#modul-vzhledu).
+Celý modul vzhledu je v [07 — Vzhled](07-vzhled-site.md#modul-vzhledu).
 
 `Sites/Default/layout_body.html` — menu s položkou Úkoly, přihlášením a jazyky:
 
+<!-- pwe-web: ukoly.web | soubor Sites/Default/layout_body.html -->
 ```html
 <body>
 [% PROCESS templates/resource_bundle.tmpl %]
@@ -1429,6 +1501,7 @@ Services::UserAccount::UserAccount;`). Celý modul vzhledu je v [07 — Vzhled](
 
 `Sites/Default/rb.tmpl`:
 
+<!-- pwe-web: ukoly.web | soubor Sites/Default/rb.tmpl -->
 ```
 [% # RESOURCE BUNDLE (CZE) %]
 
@@ -1449,6 +1522,7 @@ Services::UserAccount::UserAccount;`). Celý modul vzhledu je v [07 — Vzhled](
 
 `Sites/Default/rb_EN.tmpl`:
 
+<!-- pwe-web: ukoly.web | soubor Sites/Default/rb_EN.tmpl -->
 ```
 [% # RESOURCE BUNDLE (EN) %]
 
@@ -1467,57 +1541,77 @@ Services::UserAccount::UserAccount;`). Celý modul vzhledu je v [07 — Vzhled](
 
 ```
 
-Do `static/css/site.css` přidej styl hotových úkolů:
+Do `static/css/site.css` přidej na konec styl hotových úkolů:
 
-```css
-/* Hotove ukoly v seznamu (Pages/ukoly/table.html) */
-tr.task-done td { color: var(--bs-secondary-color); }
-tr.task-done td:first-child { text-decoration: line-through; }
+<!-- pwe-web: ukoly.web | uprava static/css/site.css -->
+```diff
+ .pwe-footer { font-size: 90%; }
++
++/* Hotove ukoly v seznamu (Pages/ukoly/table.html) */
++tr.task-done td { color: var(--bs-secondary-color); }
++tr.task-done td:first-child { text-decoration: line-through; }
 ```
 
 ## 8. Úvodní stránka s počty úkolů
 
-V `Pages/default/default.pm` přidej injektáž služby `Tasks` a předej statistiku šabloně:
+V `Pages/default/default.pm` přidej injektáž služby `Tasks` a předej statistiku šabloně (změny
+v generovaném souboru: proměnná `$TASKS`, nová metoda `Service_Tasks`, dva řádky v bloku `KOMODO`
+a volání `printHtmlLayout` v akci `default`):
 
-```perl
-my ($CONF, $LOG, $VALIDATE, $DBI, $ENTITIES, $USER, $WEB, $TASKS);   # + $TASKS
+<!-- pwe-web: ukoly.web | uprava Pages/default/default.pm -->
+```diff
+-my ($CONF, $LOG, $VALIDATE, $DBI, $ENTITIES, $USER, $WEB);
++my ($CONF, $LOG, $VALIDATE, $DBI, $ENTITIES, $USER, $WEB, $TASKS);
+@@
+     $USER = $input;
+ }
 
-sub Service_Tasks {
-    my ($self, $input) = @_;
-    $TASKS = $input;
-}
-
-sub default {
-    my $self = shift;
-
-    $WEB->setIDP("default");
-    $WEB->printHttpHeader();
-    $WEB->printHtmlHeader();
-    $WEB->printHtmlLayout(
-        html_main => "Pages/default/main.html",
-        stats     => $TASKS->getStats(),
-    );
-}
++=head2 B<[Private] Service_Tasks($service)>
++
++    Injektaz sluzby Tasks (pocty ukolu pro uvodni stranku).
++
++=cut
++
++sub Service_Tasks {
++    my ($self, $input) = @_;
++    $TASKS = $input;
++}
++
+ # KOMODO-IDE/KOMODO-EDIT
+@@
+     require Sites::Default::Default;
++    require Services::Tasks::Tasks;
+@@
+     $WEB      = new Sites::Default::Default;
++    $TASKS    = new Services::Tasks::Tasks;
+ }
+@@
+-    $WEB->printHtmlLayout(html_main => "Pages/default/main.html");
++    $WEB->printHtmlLayout(
++        html_main => "Pages/default/main.html",
++        stats     => $TASKS->getStats(),
++    );
 ```
 
-(do `KOMODO`: `require Services::Tasks::Tasks; $TASKS = new Services::Tasks::Tasks;`;
-zbytek souboru — akce `setlanguage` a `error` — zůstává z generátoru). `Pages/default/main.html`:
+Zbytek souboru — akce `setlanguage` a `error` — zůstává z generátoru. `Pages/default/main.html`:
 
+<!-- pwe-web: ukoly.web | soubor Pages/default/main.html -->
 ```html
 [% PROCESS templates/resource_bundle.tmpl %]
 <div class="p-5 mb-4 bg-body-tertiary rounded-3">
   <h1 class="display-6">[% rb.home_title %]</h1>
   <p class="lead">[% rb.home_intro %]</p>
   <p class="mb-3">
-    <span class="badge text-bg-primary fs-6">[% stats.total %]</span> [% rb.home_total %]
-    <span class="badge text-bg-success fs-6 ms-3">[% stats.done %]</span> [% rb.home_done %]
+    <span class="badge text-bg-primary fs-6">[% stats.total | html %]</span> [% rb.home_total %]
+    <span class="badge text-bg-success fs-6 ms-3">[% stats.done | html %]</span> [% rb.home_done %]
   </p>
-  <a class="btn btn-primary" href="[% script_name %]?page=ukoly&func=default"><i class="fa-solid fa-list-check"></i> [% rb.home_button %]</a>
+  <a class="btn btn-primary" href="[% script_name | html %]?page=ukoly&amp;func=default"><i class="fa-solid fa-list-check"></i> [% rb.home_button %]</a>
 </div>
 ```
 
 `Pages/default/rb.tmpl`:
 
+<!-- pwe-web: ukoly.web | soubor Pages/default/rb.tmpl -->
 ```
 [% # RESOURCE BUNDLE (CZE) %]
 
@@ -1535,6 +1629,7 @@ zbytek souboru — akce `setlanguage` a `error` — zůstává z generátoru). `
 
 `Pages/default/rb_EN.tmpl`:
 
+<!-- pwe-web: ukoly.web | soubor Pages/default/rb_EN.tmpl -->
 ```
 [% # RESOURCE BUNDLE (EN) %]
 
@@ -1555,8 +1650,11 @@ zbytek souboru — akce `setlanguage` a `error` — zůstává z generátoru). `
 ```bash
 make check WEB=ukoly.web                              # ---- VYSLEDEK: bez chyb, 0 varovani
 make run   WEB=ukoly.web PROFILE=mariadb ARGS=-d       # http://127.0.0.1:7778/
-make logs  WEB=ukoly.web PROFILE=mariadb               # při startu proběhnou migrace 1–2; žádné [E]
+make logs  WEB=ukoly.web PROFILE=mariadb               # při startu proběhnou migrace 1–3 (Dbversion update to id 1, 2, 3); log sleduje, ukonči Ctrl+C
 ```
+
+V logu nemá být žádné `[E]` — s jedinou výjimkou: při prvním spuštění se databáze teprve zakládá a engine
+na ni čeká, takže hned po startu zapíše několik řádků `[E] … connect_status:0 … Can't connect`.
 
 Ruční průchod v prohlížeči nebo přes `curl` (očekávané chování):
 
@@ -1584,6 +1682,83 @@ V logu enginu (`make logs`) se validační chyby objeví jako `[W] Libs::Pages �
 parameter` / `Invalid rule` — to jsou chyby vstupu uživatele, ne enginu. Stack zastavíš
 `make down WEB=ukoly.web PROFILE=mariadb` (`ARGS=-v` smaže i databázi).
 
+### Ověření requesty
+
+Stejný průchod jako tabulky requestů a očekávaných odpovědí. Řádky jedné tabulky posílá jeden návštěvník
+(drží si cookie session); request bez metody je GET, token proti CSRF se k requestu POST přidává sám
+z poslední zobrazené stránky a poznámka „bez tokenu“ ho vynechá. Odpověď musí mít uvedený stav
+a obsahovat (nebo neobsahovat) uvedené úseky, hlavičky v to počítaje, a engine při ní nesmí zapsat do
+logu `[E]`. Tabulky počítají s čerstvou databází — první úkol dostane `id` 1 a počítadlo pokusů
+o přihlášení je prázdné — a nad webem sestaveným z této kapitoly je provádí `make test-db`
+(zápis tabulky popisuje [rozcestník ukázek](ukazky/README.md)).
+
+Host, přihlášení správce, práce s úkoly, angličtina a odhlášení:
+
+<!-- pwe-web: ukoly.web | overeni -->
+| Request | Stav | Odpověď obsahuje | Odpověď neobsahuje |
+| --- | --- | --- | --- |
+| `page=default&func=default` | 200 | `<html lang="cs"` `<title>Úkolníček</title>` `fs-6">0</span> úkolů celkem` `fs-6 ms-3">0</span> hotových` `>Přihlásit</a>` | `fa-user` |
+| `page=ukoly&func=default` | 200 | `Seznam úkolů` `Zatím žádné úkoly.` `Úkoly může měnit jen přihlášený správce.` | `id="task-form"` |
+| `POST page=ukoly&func=add&title=x` | 401 | `<strong>Chyba 401</strong>` | `Úkol byl přidán.` |
+| `page=ukoly&func=remove&id=1` | 405 | `Allow: POST, OPTIONS` `<strong>Chyba 405</strong>` | |
+| `page=prihlaseni&func=default` | 200 | `Přihlášení správce` `name="func" value="login"` `name="csrf_token"` | |
+| `POST page=prihlaseni&func=login&login=admin&password=spatne` | 200 | `alert alert-danger` `Nesprávné jméno nebo heslo.` | `Location:` |
+| `POST page=prihlaseni&func=login` | 200 | `Vyplňte přihlašovací jméno.` `Vyplňte heslo.` | `Location:` |
+| `POST page=prihlaseni&func=login&login=admin&password=tajneheslo` bez tokenu | 403 | `<strong>Chyba 403</strong>` | `Location:` |
+| `POST page=prihlaseni&func=login&login=admin&password=tajneheslo` | 303 | `Location: ` `?page=ukoly&func=default` | |
+| `page=ukoly&func=default` | 200 | `alert alert-success` `Přihlášení proběhlo, můžete upravovat úkoly.` `id="task-form"` `fa-user"></i> admin</span>` | |
+| `page=ukoly&func=default` | 200 | `id="task-form"` | `Přihlášení proběhlo` |
+| `POST page=ukoly&func=add&title=x` bez tokenu | 403 | `<strong>Chyba 403</strong>` | |
+| `POST page=ukoly&func=add&title=Koupit+ml%C3%A9ko&note=dv%C4%9B+krabice&ajax_request=1` | 200 | `"ID":"tasks-list"` `Úkol byl přidán.` `Koupit mléko` `dvě krabice` | |
+| `POST page=ukoly&func=add&title=&ajax_request=1` | 400 | `Vyplňte název úkolu.` | |
+| `POST page=ukoly&func=add&title=+++&ajax_request=1` | 400 | `Název úkolu je prázdný nebo delší než 128 znaků.` | |
+| `POST page=ukoly&func=add&title=%3Cscript%3Ealert(1)%3C%2Fscript%3E` | 200 | `Úkol byl přidán.` `&lt;script&gt;alert(1)&lt;/script&gt;` | `<script>alert(1)` |
+| `page=default&func=default` | 200 | `fs-6">2</span> úkolů celkem` `fs-6 ms-3">0</span> hotových` | |
+| `POST page=ukoly&func=toggle&id=1&done=t&ajax_request=1` | 200 | `"ID":"tasks-list"` `Úkol je hotový.` | |
+| `page=ukoly&func=default` | 200 | `<tr class="task-done">` `text-bg-success">hotovo</span>` | |
+| `page=default&func=default` | 200 | `fs-6">2</span> úkolů celkem` `fs-6 ms-3">1</span> hotových` | |
+| `POST page=ukoly&func=toggle&id=1&done=f` | 200 | `Úkol znovu čeká na splnění.` | `class="task-done"` |
+| `POST page=ukoly&func=toggle&id=999&done=t&ajax_request=1` | 400 | `Úkol neexistuje.` | |
+| `POST page=ukoly&func=toggle&id=1&done=x&ajax_request=1` | 400 | `Neplatný stav úkolu.` | |
+| `POST page=ukoly&func=toggle&ajax_request=1` | 400 | `Chybí číslo úkolu.` `Chybí nový stav úkolu.` | |
+| `page=default&func=setlanguage&lang=EN` | 200 | `<html lang="en"` `tasks in total` `Show tasks` | |
+| `page=ukoly&func=default` | 200 | `Task list` `Log out` | `Seznam úkolů` |
+| `POST page=ukoly&func=add&title=&ajax_request=1` | 400 | `Enter the task title.` | |
+| `page=default&func=setlanguage&lang=CZE` | 200 | `<html lang="cs"` `úkolů celkem` | |
+| `POST page=ukoly&func=remove&id=2` | 303 | `Location: ` `?page=ukoly&func=default` | |
+| `page=ukoly&func=default` | 200 | `Úkol byl smazán.` `Koupit mléko` | `&lt;script&gt;` |
+| `POST page=ukoly&func=remove&id=2` | 200 | `Úkol neexistuje.` | `Location:` |
+| `page=prihlaseni&func=default` | 200 | `Jste přihlášen jako` `<strong>admin</strong>` `name="func" value="logout"` | |
+| `page=prihlaseni&func=logout` | 405 | `Allow: POST, OPTIONS` | `Location:` |
+| `POST page=prihlaseni&func=logout` | 303 | `Location: ` `?page=prihlaseni&func=default` | |
+| `page=prihlaseni&func=default` | 200 | `Byli jste odhlášeni.` `name="func" value="login"` | `Jste přihlášen jako` |
+| `POST page=ukoly&func=remove&id=1` | 401 | `<strong>Chyba 401</strong>` | |
+| `page=ukoly&func=default` | 200 | `Koupit mléko` | `id="task-form"` |
+| `page=neexistuje` | 404 | `<strong>Chyba 404</strong>` | |
+
+Limit pokusů o přihlášení: akce `login` má atribut `throttle` (10 volání za 10 minut z jedné adresy).
+Jedenácté volání engine odmítne kódem 429 s hlavičkou `Retry-After` a do konce okna neprojde ani správné
+heslo; ostatní stránky se zobrazují dál:
+
+<!-- pwe-web: ukoly.web | overeni -->
+| Request | Stav | Odpověď obsahuje | Odpověď neobsahuje |
+| --- | --- | --- | --- |
+| `page=prihlaseni&func=default` | 200 | `name="func" value="login"` | |
+| `POST page=prihlaseni&func=login&login=admin&password=spatne` | 200 | `Nesprávné jméno nebo heslo.` | `Location:` |
+| `POST page=prihlaseni&func=login&login=admin&password=spatne` | 200 | `Nesprávné jméno nebo heslo.` | `Location:` |
+| `POST page=prihlaseni&func=login&login=admin&password=spatne` | 200 | `Nesprávné jméno nebo heslo.` | `Location:` |
+| `POST page=prihlaseni&func=login&login=admin&password=spatne` | 200 | `Nesprávné jméno nebo heslo.` | `Location:` |
+| `POST page=prihlaseni&func=login&login=admin&password=spatne` | 200 | `Nesprávné jméno nebo heslo.` | `Location:` |
+| `POST page=prihlaseni&func=login&login=admin&password=spatne` | 200 | `Nesprávné jméno nebo heslo.` | `Location:` |
+| `POST page=prihlaseni&func=login&login=admin&password=spatne` | 200 | `Nesprávné jméno nebo heslo.` | `Location:` |
+| `POST page=prihlaseni&func=login&login=admin&password=spatne` | 200 | `Nesprávné jméno nebo heslo.` | `Location:` |
+| `POST page=prihlaseni&func=login&login=admin&password=spatne` | 200 | `Nesprávné jméno nebo heslo.` | `Location:` |
+| `POST page=prihlaseni&func=login&login=admin&password=spatne` | 200 | `Nesprávné jméno nebo heslo.` | `Location:` |
+| `POST page=prihlaseni&func=login&login=admin&password=spatne` | 429 | `Retry-After: ` `<strong>Chyba 429</strong>` | `Nesprávné jméno nebo heslo.` |
+| `POST page=prihlaseni&func=login&login=admin&password=tajneheslo` | 429 | `Retry-After: ` | `Location:` |
+| `page=prihlaseni&func=default` | 200 | `name="func" value="login"` | |
+| `page=ukoly&func=default` | 200 | `Seznam úkolů` | `id="task-form"` |
+
 ## 10. Co jsme použili a kde je to popsané
 
 | Část webu | Mechanismus | Kapitola |
@@ -1599,11 +1774,12 @@ parameter` / `Invalid rule` — to jsou chyby vstupu uživatele, ne enginu. Stac
 
 ## 11. Náměty na rozšíření
 
-- Účty v tabulce `users` s hashem hesla místo konfigurace ([11](11-uzivatele-a-prava.md#uživatelé-v-databázi-náčrt-rozšíření)).
+- Účty více uživatelů místo jednoho správce v konfiguraci: hotová stránka `account`, služba `Accounts`
+  a entita `Account` z enginu ([11](11-uzivatele-a-prava.md#účty)).
 - Detail úkolu AJAXem do panelu (`replaceHTMLSimple` + `genTmpl`, [10](10-ajax.md)).
 - E-mail při přidání úkolu (`Email` do `core_services`, `MailQueue` do `core_entities`, tabulka
   `mailqueue`, cron akce `sendAllEmail`, [13 — Cookbook](13-cookbook.md)).
 - Export do CSV (`printHttpHeader(type => 'csvdown')`).
 - Termín splnění: sloupec `due date` migrací, formulářové pole `type="date"`, pravidlo `is_regx`.
-- Produkce: `pwe.development` zůstává 0 (image z `Dockerfile` ho má zapečené), heslo přes
-  `PWE_CONF_web_admin_password`, projít [produkční checklist](17-nasazeni.md#produkční-checklist).
+- Produkce: `pwe.development` zůstává 0 (image z `Dockerfile` ho má zapečené), hash hesla přes
+  `PWE_CONF_web_admin_password_hash`, projít [produkční checklist](17-nasazeni.md#produkční-checklist).

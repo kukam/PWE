@@ -10,12 +10,27 @@ Libs::Entities - loader entit (objektovych obalek DB tabulek) a jejich pouziti p
     kazde entity (pro validaci a metadata); pro praci s daty se vytvari nove instance pres
     createEntityObject. Bez databaze se zadna entita nenacte (weby bez DB).
 
+    Hledani modulu, kontrola nazvu, nacteni souboru a registr jsou spolecne vsem loaderum
+    (Libs::Loader). Entita se lisi tim, ze jeji instance vznika pri kazdem volani
+    createEntityObject (sdilena instance v registru je jen jedna z nich) a ze loader nevede
+    seznam jejich metod - na ty se pta entity samotne (existsPublicMethodName).
+
 =cut
 
 use strict;
+use base qw(Libs::Loader);
 use Libs::MyDBI::DAO;    # logValue() pro texty do logu
 
 my ($CONF, $LOG, $VALIDATE, $DBI, $USER, $WEB);
+
+# Popis typu modulu pro Libs::Loader (viz jeho POD); konstruktor ho uklada do $self->{'loader'}.
+my $TYPE = {
+    'kind'    => 'entity',
+    'store'   => 'entities',
+    'root'    => 'Entities',
+    'label'   => 'ENTITY',
+    'loading' => 'loading entity',
+};
 
 =head2 B<[Public] new($conf,$log,$validate,$dbi,$user,$web)>
 
@@ -35,11 +50,24 @@ sub new {
     $WEB      = $web;
     $VALIDATE = $validate;
 
-    my $self = {'entities' => {}};
+    my $self = {'loader' => $TYPE, 'entities' => {}};
 
     bless $self, $class;
     $self->loadEntities();
     return $self;
+}
+
+=head2 B<[Private] logAs($method,@args)>
+
+    Zavola $LOG->$method(@args). Libs::Loader pres ni zapisuje do logu, aby zaznam nesl balicek
+    Libs::Entities (ne Libs::Loader) a platily pro nej filtry logu podle balicku.
+
+=cut
+
+sub logAs {
+    my $self   = shift;
+    my $method = shift;
+    return $LOG->$method(@_);
 }
 
 =head2 B<[Private] loadEntities()>
@@ -50,11 +78,7 @@ sub new {
 
 sub loadEntities {
     my $self = shift;
-    foreach my $entity ($self->findEntities()) {
-        $LOG->delay("entity_name_$entity");
-        $self->loadEntity($entity);
-        $LOG->delay("entity_name_$entity", "Loaded entity $entity");
-    }
+    $self->loadModules($self->findEntities());
 }
 
 =head2 B<[Private] findEntities()>
@@ -66,20 +90,7 @@ sub loadEntities {
 
 sub findEntities {
     my $self = shift;
-    my (@entities, %seen);
-    foreach my $root ($CONF->getModuleRoots('entities')) {
-        opendir(my $dh, $root->{'dir'}) or next;
-        foreach my $entity (readdir($dh)) {
-            next if ($entity =~ /^\./ or $seen{$entity});
-            next unless (-d "$root->{'dir'}/$entity" and -f "$root->{'dir'}/$entity/$entity.pm");
-            next if ($root->{'allowed'} and !$root->{'allowed'}->{$entity});
-            $seen{$entity} = 1;
-            push(@entities, $entity);
-        }
-        closedir($dh);
-    }
-    @entities = sort { $a cmp $b } @entities;
-    return @entities;
+    return $self->findModules($CONF->getModuleRoots('entities'));
 }
 
 =head2 B<[Private] validName($entity)>
@@ -92,19 +103,30 @@ sub findEntities {
 
 sub validName {
     my ($self, $entity) = @_;
-    return ((defined($entity) and !ref($entity) and ($entity =~ /^[A-Za-z_][A-Za-z0-9_]*\z/)) ? 1 : 0);
+    return $self->validModuleName($entity);
 }
 
 =head2 B<[Private] loadEntity($entity)>
 
-    Nacte modul Entities::<entity>::<entity> a vytvori sdilenou instanci (createEntityObject
-    s {disable_db_pooler => 1}). Vraci 1/0. Bez databaze (nebo bez tabulky v DAO mape)
-    konstruktor entity selze a entita se nenacte - zaloguje se chyba a entita v seznamu
-    nactenych (getLoadEntitiesList) neni. Neplatny nazev (viz validName) vraci 0.
+    Nacte modul Entities::<entity>::<entity> a vytvori sdilenou instanci (viz loadModule). Vraci 1/0.
 
 =cut
 
 sub loadEntity {
+    my ($self, $entity) = @_;
+    return $self->loadModule($entity);
+}
+
+=head2 B<[Private] loadModule($entity)>
+
+    Nacteni entity (prepisuje Libs::Loader::loadModule): nacte soubor modulu a vytvori sdilenou
+    instanci (createEntityObject s {disable_db_pooler => 1}). Vraci 1/0. Bez databaze (nebo bez
+    tabulky v DAO mape) konstruktor entity selze a entita se nenacte - zaloguje se chyba a entita
+    v seznamu nactenych (getLoadEntitiesList) neni. Neplatny nazev (viz validName) vraci 0.
+
+=cut
+
+sub loadModule {
     my ($self, $entity) = @_;
 
     unless ($self->validName($entity)) {
@@ -112,15 +134,7 @@ sub loadEntity {
         return 0;
     }
 
-    # require s cestou k souboru (bez retezcoveho eval - nazev entity se nevykonava jako kod)
-    eval { local $SIG{__DIE__} = 'DEFAULT'; require "Entities/$entity/$entity.pm"; };
-
-    if ($@) {
-        chomp($@);
-        $LOG->error("$@");
-        $LOG->error("loading entity: failed to load $entity");
-        return 0;
-    }
+    return 0 unless ($self->requireModule($entity));
 
     my $ENTITY = $self->createEntityObject($entity, {disable_db_pooler => 1});
 
@@ -186,6 +200,18 @@ sub createEntityObject {
 =cut
 
 sub unloadEntity {
+    my ($self, $entity) = @_;
+    return $self->unloadModule($entity);
+}
+
+=head2 B<[Private] unloadModule($entity)>
+
+    Odregistrovani entity (prepisuje Libs::Loader::unloadModule): loader entit nevede seznam
+    metod, maze se jen sdilena instance. Nedefinovany nazev se ignoruje.
+
+=cut
+
+sub unloadModule {
     my ($self, $entity) = @_;
 
     return unless (defined($entity));
@@ -302,12 +328,20 @@ sub validate {
 
 sub getEntityObject {
     my ($self, $entity) = @_;
-    if ($self->isExistEntity($entity)) {
-        return $self->{'entities'}->{$entity};
-    } else {
-        $LOG->error("Unknown entity $entity !");
-        return {};
-    }
+    return $self->getModuleObject($entity);
+}
+
+=head2 B<[Private] unknownModule($entity)>
+
+    Dotaz na sdilenou instanci entity, ktera neni nactena (prepisuje Libs::Loader::unknownModule):
+    zaloguje chybu a vraci {} - volajici, ktery vysledek rovnou pouzije jako hash, neskonci vyjimkou.
+
+=cut
+
+sub unknownModule {
+    my ($self, $entity) = @_;
+    $LOG->error("Unknown entity $entity !");
+    return {};
 }
 
 =head2 B<[Public] getLoadEntitiesList()>
@@ -317,10 +351,8 @@ sub getEntityObject {
 =cut
 
 sub getLoadEntitiesList {
-    my $self   = shift;
-    my $result = [];
-    foreach (keys %{$self->{'entities'}}) { push(@{$result}, $_); }
-    return $result;
+    my $self = shift;
+    return $self->getLoadedList();
 }
 
 =head2 B<[Private] getEntitiesResourceBundleDir()>
@@ -348,8 +380,7 @@ sub getEntitiesResourceBundleDir {
 
 sub isExistEntity {
     my ($self, $entity) = @_;
-    return 1 if (defined($self->{'entities'}->{$entity}));
-    return 0;
+    return $self->isLoaded($entity);
 }
 
 =head2 B<[Private] KOMODO()>

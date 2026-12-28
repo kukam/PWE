@@ -5,6 +5,10 @@ Databázová vrstva má tři úrovně: **`Libs::MyDBI`** (připojení, pool, SQL
 (`Entities::<X>`, třída pro tabulku s vlastní validací sloupců). Ve webu se pracuje hlavně
 s entitami; nízkoúrovňové SQL se hodí pro agregace a hromadné operace.
 
+Úplné stránky nad databází s ověřenými requesty: [Ukázky 11 — Web s databází](ukazky/11-web-s-databazi.md)
+(migrace), [12 — Databáze a DAO](ukazky/12-databaze-a-dao.md), [13 — Entity](ukazky/13-entity.md) a
+[14 — Stránkovaná tabulka](ukazky/14-strankovana-tabulka.md).
+
 ## Konfigurace a start
 
 - Připojení je v `conf/database.conf` (symlink na `<driver>.conf`), klíč `db1` = `$dbid`
@@ -91,7 +95,7 @@ $DBI->command("db1", "TRUNCATE TABLE cache");
 | Metoda | Poznámka |
 | --- | --- |
 | `select($dbid, $sql, \@bind)` | vrací `$sth`; po přečtení zavolej `finish` |
-| `insert`, `update`, `delete`, `command` | zápis; `update` vrací počet ovlivněných řádků |
+| `insert`, `update`, `delete`, `command` | zápis; `update` a `delete` vracejí počet ovlivněných řádků tak, jak ho dá DBI: při nule řetězec `'0E0'` (číselně 0, ale **pravdivá hodnota** — „nic se nesmazalo“ testuj `$n == 0`, ne `!$n`), při chybě `undef` (ověř `error($dbid)`) |
 | `getLastInsertID($dbid, $table)` | id posledního INSERTu — u transakčních spojení volat **před** `commit` |
 | `commit($dbid)`, `rollback($dbid)` | transakce zapisovacího spojení poolu 0 |
 | `error($dbid)`, `getError($dbid)`, `getErrorMsg($dbid)` | chyba poslední operace (1/0, hash `err/errstr/state`, text) |
@@ -310,8 +314,16 @@ $T->DELETE_ROW; $T->logit; $T->error ? $T->rollback : $T->commit;    # smazání
 Setter sám **nepadá** — zapíše chybu do objektu a vrátí `undef`; `flush` pak nezapíše nic (ani
 ostatní, platné sloupce — jinak by se uložila jen část dat) a `error()` je pravdivé. Sloupec `UNIQUE`
 se před zápisem ověřuje dotazem: duplicita = `flush` vrátí `undef` a `existsUniqueError()` je pravdivé.
-Sloupec se nesmí jmenovat jako metoda DAO (`flush`, `error`, `commit`, `select`, …) — konstruktor
-to odmítne.
+Sloupec se nesmí jmenovat jako metoda DAO — konstruktor to odmítne (`die`). Jsou to názvy `new`,
+`flush`, `select`, `insert`, `update`, `delete`, `commit`, `rollback`, `error`, `logit`, `DB`, `DAO`,
+`DESTROY`, `AUTOLOAD`, `KOMODO`, `DELETE_ROW`, `refreshTABLE`, `resetRow`, `clearAllMethod`,
+`defaultValue`, `sqlKeyword`, `logValue`, `logColumn`, `logQuery`, `bindLog`, `checkVarchar`,
+`CheckValue`, `CheckUniqueValue`, `createInsertQuery`, `createUpdateQuery`, `createDeleteQuery`,
+`existsPublicMethodName`, `existsInternalMethodName`, `existsUniqueError` a všechny, které začínají
+`get` nebo `set` a pokračují `Value`, `ChangeList`, `ErrorList`, `PrimaryColumnName`, `PrimaryValue`,
+`WhoCallingMe`, `UniqueCheckValue`, `RunDBMethod` (navíc `getError`, `getRewrite`, `getTableName`,
+`getMethodList`, `getLastInsertID`, `getMirroredData`, `hasPrimaryValue`). V praxi narazí sloupce
+`error`, `update`, `delete`, `select` a `commit` — pojmenuj je jinak (`error_text`, `updated`).
 
 Hodnoty `undef` a `''` se zapisují jako `NULL` (resp. výchozí hodnota sloupce). **Řetězec je vždy
 hodnota** a do dotazu se váže: `'NULL'` nebo `'NOW()'` nastavené do textového sloupce se uloží jako

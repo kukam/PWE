@@ -1,0 +1,24 @@
+[% # RESOURCE BUNDLE (EN) - e-mails of the Accounts service; the service fills in %{web}, %{email}, %{name}, %{minutes}, %{hours} %]
+[% # %{name} = account name; the address when the account has no name and in the registration e-mail %]
+
+[% SET rb.accounts.mail_hello = "Hello," %]
+[% SET rb.accounts.mail_signature = "%{web}" %]
+
+[% SET rb.accounts.mail_verify_subject = "Confirm your e-mail – %{web}" %]
+[% SET rb.accounts.mail_verify_intro = "an account for %{email} has been created at %{web}. Finish the registration at this address with the password you chose:" %]
+[% SET rb.accounts.mail_verify_note = "The link is valid for %{hours} hours and works only once. If you did not register, ignore this e-mail – the account cannot be used without confirmation." %]
+
+[% SET rb.accounts.mail_reset_subject = "New password – %{web}" %]
+[% SET rb.accounts.mail_reset_intro = "a password change was requested for the account %{email} at %{web}. Set a new password at this address:" %]
+[% SET rb.accounts.mail_reset_note = "The link is valid for %{minutes} minutes and works only once. If you did not ask for a password change, ignore this e-mail – your password stays the same." %]
+
+[% SET rb.accounts.mail_invite_subject = "Invitation – %{web}" %]
+[% SET rb.accounts.mail_invite_intro = "the account %{email} has been created for you at %{web}. Set your password at this address:" %]
+[% SET rb.accounts.mail_invite_note = "The link is valid for %{hours} hours and works only once." %]
+
+[% SET rb.accounts.mail_exists_subject = "Registration – %{web}" %]
+[% SET rb.accounts.mail_exists_intro = "someone tried to register the address %{email} at %{web}. This address already has an account, so nothing has changed. If it was you and you do not know the password, ask for a new one at this address:" %]
+[% SET rb.accounts.mail_exists_note = "If it was not you, ignore this e-mail." %]
+
+[% # POZOR: soubor rb*.tmpl musi koncit prazdnym radkem (bug parseru) %]
+

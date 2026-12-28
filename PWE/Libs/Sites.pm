@@ -7,14 +7,25 @@ Libs::Sites - loader vzhledu (Sites), fasad nad Libs::Web
 =head1 POPIS
 
     Vzhled = Sites/<X>/<X>.pm. Do stranky se injektuje metodou Site_<X>; resi layouty, vychozi promenne
-    sablon a ulozeni messengeru. Stejny model nacitani, injektaze a samoleceni jako Libs::Pages.
+    sablon a ulozeni messengeru. Hledani, nacitani a volani modulu je spolecne vsem loaderum
+    (Libs::Loader); tato trida dodava popis typu, argumenty konstruktoru vzhledu a jeho hooky.
 
 =cut
 
 use strict;
-use Class::Inspector;
+use base qw(Libs::Loader);
 
 my ($CONF, $LOG, $VALIDATE, $DBI, $ENTITIES, $USER, $WEB, $SERVICES);
+
+# Popis typu modulu pro Libs::Loader (viz jeho POD); konstruktor ho uklada do $self->{'loader'}.
+my $TYPE = {
+    'kind'     => 'site',
+    'store'    => 'sites',
+    'root'     => 'Sites',
+    'label'    => 'SITE',
+    'loading'  => 'loading site',
+    'autoexec' => 'autoexec site :',
+};
 
 =head2 B<[Public] new($conf,$log,$validate,$dbi,$user,$web,$entities,$services)>
 
@@ -36,6 +47,7 @@ sub new {
     $ENTITIES = $entities;
 
     my $self = {
+        'loader'  => $TYPE,
         'sites'   => {},
         'methods' => {},
     };
@@ -48,6 +60,30 @@ sub new {
     return $self;
 }
 
+=head2 B<[Private] logAs($method,@args)>
+
+    Zavola $LOG->$method(@args). Libs::Loader pres ni zapisuje do logu, aby zaznam nesl balicek
+    Libs::Sites (ne Libs::Loader) a platily pro nej filtry logu podle balicku.
+
+=cut
+
+sub logAs {
+    my $self   = shift;
+    my $method = shift;
+    return $LOG->$method(@_);
+}
+
+=head2 B<[Private] loaderArguments($site)>
+
+    Argumenty konstruktoru vzhledu: singletony enginu.
+
+=cut
+
+sub loaderArguments {
+    my ($self, $site) = @_;
+    return ($CONF, $LOG, $VALIDATE, $DBI, $ENTITIES, $USER, $WEB);
+}
+
 =head2 B<[Private] loadSites()>
 
     Nacte vsechny vzhledy nalezene metodou findSites.
@@ -56,11 +92,7 @@ sub new {
 
 sub loadSites {
     my $self = shift;
-    foreach my $site ($self->findSites()) {
-        $LOG->delay("site_name_$site");
-        $self->loadSite($site);
-        $LOG->delay("site_name_$site", "Loaded site $site");
-    }
+    $self->loadModules($self->findSites());
 }
 
 =head2 B<[Private] registerServices()>
@@ -102,11 +134,7 @@ sub registerSites {
 
 sub autostarts {
     my $self = shift;
-    foreach my $site (@{$self->getLoadSitesList()}) {
-        $LOG->delay("site_autostart_$site");
-        $self->autostart($site);
-        $LOG->delay("site_autostart_$site", "Autostarting $site is completed");
-    }
+    $self->autostartModules();
 }
 
 =head2 B<[Public] newRequest()>
@@ -152,20 +180,7 @@ sub flush {
 
 sub findSites {
     my $self = shift;
-    my (@sites, %seen);
-    foreach my $root ($CONF->getModuleRoots('sites')) {
-        opendir(my $dh, $root->{'dir'}) or next;
-        foreach my $site (readdir($dh)) {
-            next if ($site =~ /^\./ or $seen{$site});
-            next unless (-d "$root->{'dir'}/$site" and -f "$root->{'dir'}/$site/$site.pm");
-            next if ($root->{'allowed'} and !$root->{'allowed'}->{$site});
-            $seen{$site} = 1;
-            push(@sites, $site);
-        }
-        closedir($dh);
-    }
-    @sites = sort { $a cmp $b } @sites;
-    return @sites;
+    return $self->findModules($CONF->getModuleRoots('sites'));
 }
 
 =head2 B<[Private] loadSite($site)>
@@ -179,91 +194,32 @@ sub findSites {
 
 sub loadSite {
     my ($self, $site) = @_;
-
-    unless (defined($site) and !ref($site) and $site =~ /\A[A-Za-z_][A-Za-z0-9_]*\z/) {
-        $LOG->error("loading site: invalid site name (must be a package name) [ SKIPPED ]");
-        return 0;
-    }
-
-    my $class = "Sites::${site}::${site}";
-
-    unless (eval { local $SIG{__DIE__} = 'DEFAULT'; require "Sites/$site/$site.pm"; 1 }) {
-        chomp($@);
-        $LOG->error("$@");
-        $LOG->error("loading site: failed to load $site");
-        return 0;
-    }
-
-    my $object = eval { local $SIG{__DIE__} = 'DEFAULT'; $class->new($CONF, $LOG, $VALIDATE, $DBI, $ENTITIES, $USER, $WEB); };
-    my $error  = $@;
-    $self->{'sites'}->{$site} = $object if (!$error and ref($object));
-
-    if ($error or !$self->isExistSite($site)) {
-        chomp($error);
-        $LOG->error("$error");
-        $LOG->error("loading site: failed construction of $site [ FAILED ]");
-        $self->unloadSite($site);
-        return 0;
-    }
-
-    # SET METHOD LIST
-    foreach my $method (@{Class::Inspector->methods($class, 'full', 'public') || []}) {
-        $method =~ s/.*\:\://;
-        $self->{'methods'}->{$site}->{$method} = 1;
-    }
-
-    $LOG->debug("Loading site: $site [ OK ]");
-
-    return 1;
+    return $self->loadModule($site);
 }
 
 =head2 B<[Private] registerService($site)>
 
-    Pro kazdou metodu Service_<Nazev> vzhledu zavola tuto metodu s objektem sluzby.
-    Neexistujici sluzba = vzhled se odregistruje (a s nim pak i stranky, ktere ho vyzaduji).
+    Pro kazdou metodu Service_<Nazev> vzhledu zavola tuto metodu s objektem sluzby
+    (v abecednim poradi nazvu metod). Neexistujici sluzba = vzhled se odregistruje (a s nim
+    pak i stranky, ktere ho vyzaduji).
 
 =cut
 
 sub registerService {
     my ($self, $site) = @_;
-
-    # REGISTR SERVICES OBJECTS
-    foreach my $method (keys %{$self->{'methods'}->{$site}}) {
-        if ($method =~ /^Service_(\S+)$/) {
-            if ($SERVICES->isExistService($1)) {
-                my $SERVICE = $SERVICES->getServiceObject($1);
-                $self->callSiteMethod($site, "Service_$1", $SERVICE);
-            } else {
-                $LOG->error("Site $site: registred service object $1 not exist!");
-                $self->unloadSite($site);
-                return 0;
-            }
-        }
-    }
+    return $self->injectModules($site, 'Service_', $SERVICES, "Site $site: registred service object");
 }
 
 =head2 B<[Private] registerSite($site)>
 
-    Pro kazdou metodu Site_<Nazev> vzhledu zavola tuto metodu s objektem jineho vzhledu.
+    Pro kazdou metodu Site_<Nazev> vzhledu zavola tuto metodu s objektem jineho vzhledu
+    (v abecednim poradi nazvu metod). Neexistujici vzhled = vzhled se odregistruje.
 
 =cut
 
 sub registerSite {
     my ($self, $site) = @_;
-
-    # REGISTR SITES OBJECTS
-    foreach my $method (keys %{$self->{'methods'}->{$site}}) {
-        if ($method =~ /^Site_(\S+)$/) {
-            if ($self->isExistSite($1)) {
-                my $SITE = $self->getSiteObject($1);
-                $self->callSiteMethod($site, "Site_$1", $SITE);
-            } else {
-                $LOG->error("Registred site object $1 not exist!");
-                $self->unloadSite($site);
-                return 0;
-            }
-        }
-    }
+    return $self->injectModules($site, 'Site_', $self, "Registred site object");
 }
 
 =head2 B<[Private] autostart($site)>
@@ -274,15 +230,7 @@ sub registerSite {
 
 sub autostart {
     my ($self, $site) = @_;
-
-    # AUTOSTART
-    if ($self->isExistSiteMethod($site, "autostart")) {
-        $LOG->info("autoexec site :$site method:autostart");
-        $self->callSiteMethod($site, "autostart");
-        return 1;
-    }
-
-    return 0;
+    return $self->autostartModule($site);
 }
 
 =head2 B<[Private] callSiteMethod($site,$method,$value)>
@@ -296,26 +244,7 @@ sub autostart {
 
 sub callSiteMethod {
     my ($self, $site, $method, $value) = @_;
-
-    my $return = undef;
-
-    return (0, undef) if (!$self->isExistSite($site));
-    return (0, undef) if (!$self->isExistSiteMethod($site, $method));
-
-    $LOG->delay("site_namemethod_$site");
-    eval { local $SIG{__DIE__} = 'DEFAULT'; $return = $self->{'sites'}->{$site}->$method($value); };
-    $LOG->delay("site_namemethod_$site", "Called site method, site:$site method: $method");
-
-    if ($@) {
-        chomp($@);
-        my $error = $@;
-        $LOG->error($error);
-        $LOG->error("SITE : $site METHOD: $method [ CRASHED ]");
-        $LOG->sendErrorReport("SITE", $site, $method, $error);
-        return (2, undef);
-    }
-
-    return (1, $return);
+    return $self->callModuleMethod($site, $method, $value);
 }
 
 =head2 B<[Private] unloadSite($site)>
@@ -327,11 +256,7 @@ sub callSiteMethod {
 
 sub unloadSite {
     my ($self, $site) = @_;
-
-    delete $self->{'sites'}->{$site};
-    delete $self->{'methods'}->{$site};
-
-    $LOG->info("Unloading site: $site [ OK ]");
+    return $self->unloadModule($site);
 }
 
 =head2 B<[Public] getLoadSitesList()>
@@ -341,10 +266,8 @@ sub unloadSite {
 =cut
 
 sub getLoadSitesList {
-    my $self   = shift;
-    my $result = [];
-    foreach (keys %{$self->{'sites'}}) { push(@{$result}, $_); }
-    return $result;
+    my $self = shift;
+    return $self->getLoadedList();
 }
 
 =head2 B<[Public] getSiteObject($site)>
@@ -355,12 +278,7 @@ sub getLoadSitesList {
 
 sub getSiteObject {
     my ($self, $site) = @_;
-    if ($self->isExistSite($site)) {
-        return $self->{'sites'}->{$site};
-    } else {
-        $LOG->error("Unknown site " . (defined($site) ? $site : '(undef)') . " !");
-        return undef;
-    }
+    return $self->getModuleObject($site);
 }
 
 =head2 B<[Public] isExistSite($site)>
@@ -371,8 +289,7 @@ sub getSiteObject {
 
 sub isExistSite {
     my ($self, $site) = @_;
-    return 1 if (defined($self->{'sites'}->{$site}));
-    return 0;
+    return $self->isLoaded($site);
 }
 
 =head2 B<[Public] isExistSiteMethod($site,$method)>
@@ -383,10 +300,7 @@ sub isExistSite {
 
 sub isExistSiteMethod {
     my ($self, $site, $method) = @_;
-    return 0 if (!$self->isExistSite($site));
-    return 0 if (!defined($self->{'methods'}->{$site}));
-    return 0 if (!defined($self->{'methods'}->{$site}->{$method}));
-    return 1;
+    return $self->hasModuleMethod($site, $method);
 }
 
 =head2 B<[Private] KOMODO()>

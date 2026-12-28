@@ -6,33 +6,31 @@ obecným chartem [nxs-universal-chart](https://github.com/nixys/nxs-universal-ch
 specifické pro PWE: všechno, co se nasadí, popisuje soubor s hodnotami `values-<název>.yml`.
 Nasazení i kontrolu dělají cíle `make k8s-*` (skript `PWE/tools/k8s.sh`).
 
-Jsou dva druhy nasazení a liší se jen tím, odkud se image bere:
+Image webu se staví Dockerfilem webu (`webapps/<web>/Dockerfile`, zakládá ho `make new`) z kořene
+repozitáře — závislostní image `pwe-<profil>` (web bez databáze `pwe-base`) + engine z pracovní
+kopie + web — a nahrává se do tvého registru. Hotový image webu repozitář neobsahuje ani
+nepublikuje: nasazuje se vždy vlastní web.
 
-- **Vzorové nasazení** používá hotový image vzorového webu z registru (`pwe-example-static`,
-  `pwe-example-mariadb` …). Staví a publikuje ho pipeline, takže se pro nasazení **nic nestaví**.
-- **Vlastní web** má vlastní image. Staví se Dockerfilem webu (`webapps/<web>/Dockerfile`) z kořene
-  repozitáře — závislostní image `pwe-<profil>` (web bez databáze `pwe-base`) + engine z pracovní
-  kopie + web — a nahrává se do tvého registru, viz [Vlastní web](#vlastní-web).
+Celý postup od nového webu po běžící nasazení:
 
-V repozitáři jsou dvě hotová vzorová nasazení:
+```bash
+make new WEB=mujweb.web ARGS='--title "Můj web" --db mariadb'      # web (bez databáze: bez --db)
+cp kubernetes/local.env.example kubernetes/local.env               # kontext, doména, registr
+cp kubernetes/values-template-mariadb.yml kubernetes/values-mujweb.yml
+cp kubernetes/secrets-template-mariadb.example.yml kubernetes/secrets-mujweb.example.yml
+$EDITOR kubernetes/local.env kubernetes/values-mujweb.yml          # generic.pweWeb, generic.pweImage
+make k8s-image  K8S=mujweb                                         # sestaví a nahraje image webu
+make k8s-deploy K8S=mujweb                                         # nasadí release pwe-mujweb
+make k8s-test   K8S=mujweb                                         # ověří web přes HTTPS
+```
 
-| Název | Image | Co se nasadí | Adresa |
-| --- | --- | --- | --- |
-| `example-static` | `ghcr.io/kukam/pwe-example-static` (`pwe-base` + engine + `example.web`, bez databáze) | web | `https://pwe-example-static.<doména>` |
-| `example-mariadb` | `ghcr.io/kukam/pwe-example-mariadb` (`pwe-mariadb` + engine + `example-db.web`) | web + MariaDB | `https://pwe-example-mariadb.<doména>` |
-| `example-mysql` | `ghcr.io/kukam/pwe-example-mysql` (`pwe-mysql` + engine + `example-db.web`) | web + MySQL | `https://pwe-example-mysql.<doména>` |
-| `example-postgres` | `ghcr.io/kukam/pwe-example-postgres` (`pwe-postgres` + engine + `example-db.web`) | web + PostgreSQL | `https://pwe-example-postgres.<doména>` |
+Jednotlivé kroky popisuje oddíl [Postup](#postup).
 
-Název nasazení odpovídá názvu image bez předpony `pwe-`: release, adresa webu i namespace se pak jmenují
-stejně (`pwe-example-<varianta>`). Každé nasazení má vlastní namespace.
-
-Chart, manifesty a postup byly ověřeny nasazením obou vzorových webů do clusteru s Kubernetes 1.32,
-ingress-nginx a cert-managerem (certifikát Let's Encrypt přes DNS-01), s Helm 3.22 — tehdy s image
-vzorových webů z jiného registru a s enginem naslouchajícím na všech rozhraních podu. Současné
-uspořádání (image `pwe-example-*` sestavené šablonou webu, engine jen na `127.0.0.1`) je ověřené
-vyrenderováním manifestů (`helm template`, `helm lint`) a spuštěním podů podle nich v Dockeru nad
-místně sestavenými image; **v clusteru zatím ne**. S Helm 4 a s jinými ingress controllery nasazení
-ověřené není.
+Manifesty vycházejí z nasazení ověřeného v clusteru s Kubernetes 1.32, ingress-nginx
+a cert-managerem (certifikát Let's Encrypt přes DNS-01), s Helm 3.22. Vzory hodnot v tomto adresáři
+jsou ověřené vyrenderováním manifestů (`helm template`) a image webu z generátoru kouřovými
+kontrolami (`make images-check`); nasazení webu z generátoru podle tohoto návodu **v clusteru
+ověřené není**. S Helm 4 a s jinými ingress controllery nasazení ověřené není.
 
 > **Zásada:** skript nikdy nepoužije „aktuální kontext“ `kubectl`. Cluster se vybírá jen proměnnou
 > `KUBE_CONTEXT` a každý příkaz `helm` i `kubectl` ji dostane výslovně. I v tomto návodu má každý
@@ -42,12 +40,19 @@ ověřené není.
 
 | Soubor | K čemu je |
 | --- | --- |
-| `values-example-static.yml` | hodnoty chartu pro web bez databáze |
-| `values-example-mariadb.yml` | hodnoty chartu pro web s databází MariaDB |
-| `secrets-example-mariadb.example.yml` | vzor souboru s hesly databáze |
+| `values-template-static.yml` | vzor hodnot chartu pro web bez databáze |
+| `values-template-mariadb.yml`, `values-template-mysql.yml`, `values-template-postgres.yml` | vzor hodnot chartu pro web s databází MariaDB, MySQL a PostgreSQL (web + databáze v clusteru) |
+| `secrets-template-mariadb.example.yml`, `secrets-template-mysql.example.yml`, `secrets-template-postgres.example.yml` | vzor souboru s hesly databáze k hodnotám téhož profilu |
 | `local.env.example` | vzor místního nastavení (kontext, doména, registr) |
 | `local.env` | tvoje místní nastavení — **není v gitu** (`.gitignore`) |
+| `values-<název>.yml` | hodnoty tvého nasazení — kopie vzoru s názvem webu a image |
+| `secrets-<název>.example.yml` | vzor hesel tvého nasazení — kopie vzoru hesel (jen web s databází) |
 | `secrets-<název>.yml` | skutečná hesla — **nejsou v gitu**, založí se při prvním nasazení |
+
+Názvy `template-*` jsou **vzory, ne nasazení**: web (`mujweb.web`) a image (`mujweb`) v nich jsou
+zástupné. Jde s nimi jen `make k8s-template K8S=template-<profil>` (vypíše manifesty; digest image se
+v registru nezjišťuje); ostatní cíle skončí chybou `je vzor hodnot, ne nasazeni` s radou, jak vzor
+zkopírovat. Vlastní nasazení se proto nesmí jmenovat `template-…`.
 
 ## Co se v clusteru vytvoří
 
@@ -60,11 +65,11 @@ Ingress pwe-<název>-web            HTTPS, certifikát vystaví cert-manager (Se
             └─ kontejner fcgi          engine PWE, FastCGI na 127.0.0.1:7779 (jen uvnitř podu)
 NetworkPolicy pwe-<název>-web      do podů webu zvenku jen port 80
 
-jen generic:
-StatefulSet pwe-example-mariadb-mariadb    MariaDB, 1 pod, svazek 1 Gi (PVC data-pwe-example-mariadb-mariadb-0)
-Service pwe-example-mariadb-mariadb        port 3306, dostupná jen uvnitř clusteru
-NetworkPolicy pwe-example-mariadb-mariadb  databáze přijímá spojení jen od podů webu
-Secret pwe-example-mariadb-db              hesla databáze
+jen web s databází (příklad pro MariaDB):
+StatefulSet pwe-<název>-mariadb    MariaDB, 1 pod, svazek 1 Gi (PVC data-pwe-<název>-mariadb-0)
+Service pwe-<název>-mariadb        port 3306, dostupná jen uvnitř clusteru
+NetworkPolicy pwe-<název>-mariadb  databáze přijímá spojení jen od podů webu
+Secret pwe-<název>-db              hesla databáze
 ```
 
 - **Jeden pod = nginx + engine.** Proces enginu obsluhuje jeden požadavek najednou; souběžnost
@@ -80,8 +85,8 @@ Secret pwe-example-mariadb-db              hesla databáze
 - **Web bez databáze** si stav návštěvníka ukládá do souborů v podu, proto ingress drží návštěvníka
   u stejného podu (cookie `pwe-pod`). **Web s databází** má stav v databázi; schéma si při prvním
   startu založí engine sám (migrace `conf/mariadb.dbversion`).
-- **Nahrané soubory** (`uploadfile/`) jsou v obou příkladech jen v podu a zaniknou s ním. Pro
-  skutečný web použij sdílený svazek — viz [Škálování a data](#škálování-a-data).
+- **Nahrané soubory** (`uploadfile/`) jsou podle vzorů jen v podu a zaniknou s ním. Web, který
+  nahrávání používá, potřebuje sdílený svazek — viz [Škálování a data](#škálování-a-data).
 - **Sondy** enginu se spouštějí uvnitř kontejneru (`exec`) a zkoušejí spojení na `127.0.0.1:7779`.
   Engine otevře FastCGI socket až po připojení k databázi a migracích schématu. Do té doby ho hlídá
   jen `startupProbe` (až 10 minut), takže ho liveness sonda nezabije uprostřed migrace. Před
@@ -94,77 +99,72 @@ Secret pwe-example-mariadb-db              hesla databáze
   (order 50, `selector: all()`) tam povoluje veškerý provoz mezi pody dřív, než se pravidla
   namespace vyhodnotí. Ochrana portu enginu na nich proto nestojí (viz výše); databázi pak před
   ostatními pody chrání jen heslo. Ověření ve vlastním clusteru: z podu mimo release zkus spojení
-  na `pwe-example-mariadb-mariadb.<namespace>:3306` — nesmí se navázat.
-- Pody nemají token service accountu, kontejnery běží bez linuxových oprávnění (engine jako root
-  bez capabilities, nginx jen s těmi, které potřebuje) a s profilem seccomp `RuntimeDefault`.
+  na `pwe-<název>-mariadb.<namespace>:3306` — nesmí se navázat.
+- Pody nemají token service accountu, kontejnery běží bez linuxových oprávnění (engine bez
+  capabilities, nginx jen s těmi, které potřebuje) a s profilem seccomp `RuntimeDefault`.
+- **Engine neběží jako root.** Image webu končí instrukcí `USER 10001:10001` a tomuto uživateli patří
+  jen pracovní adresáře webu (`ramdisk/`, `sessions/`, `uploadfile/`, `log/`) — kód enginu, kód webu
+  ani `conf/` proces přepsat nemůže. Oba kontejnery z image PWE (`fcgi` a initContainer `static`) mají
+  `runAsNonRoot: true`; uid se bere z image, `runAsUser` hodnoty nenastavují. Svazky `emptyDir` jsou
+  zapisovatelné pro každého, takže `uploadfile` ani kopie statiky nic dalšího nepotřebují; trvalý
+  svazek ano — viz [Škálování a data](#škálování-a-data). Image sestavený starší šablonou (bez `USER`) kubelet s tímto
+  nastavením nespustí (`CreateContainerConfigError`, viz [Řešení potíží](#řešení-potíží)).
 
 ## Image a tagy
 
 - **Závislostní image** `pwe-base`, `pwe-mariadb`, `pwe-mysql`, `pwe-postgres` a `pwe-debugger` nesou
   jen běhové knihovny (a ovladač databáze). **Engine ani web v nich není**, takže se nasadit nedají:
-  jsou základem image webu a ve vývojovém stacku dostávají engine mountem repozitáře.
-- **Image vzorových webů** `pwe-example-static`, `pwe-example-mariadb`, `pwe-example-mysql`
-  a `pwe-example-postgres` jsou závislostní image + engine v `/PWE/PWE` + vzorový web ve
-  `/PWE/webapps/`. Vznikají stejnou šablonou jako image vlastního webu — přímo z
-  `webapps/example.web/Dockerfile` a `webapps/example-db.web/Dockerfile` — a jsou samy spustitelné.
-  Do registru je publikuje pipeline; `make images` je staví jen do místního Dockeru.
-- Image `pwe` (samotný engine) a `pwe-static` byly **zrušeny**: engine se do image webu kopíruje
-  z repozitáře a web bez databáze běží nad `pwe-base`. Přehled všech image:
-  [`docs/17-nasazeni.md`](../docs/17-nasazeni.md).
-- **Každý image má právě dva tagy:** `<verze>` (obsah `PWE/VERSION`, např. `2.2.1`) a `latest`.
-  Tagy podle větve gitu neexistují. Image publikuje pipeline GitHub Actions z výchozí větve
-  repozitáře (a z větví vyjmenovaných v proměnné repozitáře `PUBLISH_BRANCHES`) pro `linux/amd64`
-  i `linux/arm64`.
-- **Oba tagy se přepisují** (i tag verze, dokud se `PWE/VERSION` nezvýší). Proto se **nasazuje podle
-  digestu**: `make k8s-deploy` si v registru zjistí digest tagu a pody dostanou odkaz
+  jsou základem image webu a ve vývojovém stacku dostávají engine mountem repozitáře. Každý má právě
+  dva tagy: `<verze>` (obsah `PWE/VERSION`, např. `3.2.0`) a `latest`; publikuje je pipeline GitHub
+  Actions pro `linux/amd64` i `linux/arm64`. Přehled: [`docs/17-nasazeni.md`](../docs/17-nasazeni.md).
+- **Image webu** = závislostní image + engine v `/PWE/PWE` + web ve `/PWE/webapps/<web>`. Staví ho
+  `make k8s-image` z `webapps/<web>/Dockerfile` a nahrává do registru `K8S_REGISTRY` pod názvem
+  `generic.pweImage` a tagem `K8S_IMAGE_TAG` (výchozí `latest`). Je sám spustitelný; podrobnosti jsou
+  v oddílu [Image webu](#image-webu).
+- **Tag se smí přepsat** (`latest` vždy, vlastní tag novým `make k8s-image`). Proto se **nasazuje
+  podle digestu**: `make k8s-deploy` si v registru zjistí digest tagu a pody dostanou odkaz
   `<image>:<tag>@sha256:…`. V clusteru tak běží přesně to, co bylo v registru v okamžiku nasazení,
   a nový image pod stejným tagem vyvolá při dalším `make k8s-deploy` výměnu podů.
 
 Který image se nasadí, určují tyto proměnné (prostředí nebo `kubernetes/local.env`):
 
-| Proměnná | Vzorové nasazení (`example-*`) | Vlastní web |
-| --- | --- | --- |
-| `K8S_REGISTRY` — registr, ve kterém image je; `make k8s-deploy` v něm zjišťuje digest | registr s image vzorových webů; výchozí `PWE_IMAGE_REGISTRY`, tedy `ghcr.io/kukam` | **povinný:** registr, do kterého `make k8s-image` nahrává image webu |
-| `K8S_PULL_REGISTRY` — registr, ze kterého image tahá cluster | výchozí `K8S_REGISTRY`; jiný jen s proxy cache, a to **zrcadlem téhož registru** (digest se zjišťuje v `K8S_REGISTRY`) | totéž |
-| `K8S_IMAGE_TAG` — tag nasazovaného image | výchozí `PWE_IMAGE_TAG`, jinak verze z `PWE/VERSION` | výchozí `latest`; na `PWE_IMAGE_TAG` nezávisí |
-| `PWE_IMAGE_REGISTRY`, `PWE_IMAGE_TAG` — registr a tag image PWE | výchozí registr a tag nasazovaného image `pwe-example-<profil>` | závislostní image `pwe-<profil>` (web bez databáze `pwe-base`), nad kterým se image webu staví; engine se bere z pracovní kopie |
-| `K8S_PLATFORM`, `K8S_BUILDER` | nepoužijí se (nic se nestaví) | platforma a builder image webu |
+| Proměnná | Význam |
+| --- | --- |
+| `K8S_REGISTRY` | **povinný:** registr, do kterého `make k8s-image` nahrává image webu a ve kterém `make k8s-deploy` zjišťuje jeho digest; výchozí hodnotu nemá |
+| `K8S_PULL_REGISTRY` | registr, ze kterého image tahá cluster; výchozí `K8S_REGISTRY`, jiný jen s proxy cache, a to **zrcadlem téhož registru** (digest se zjišťuje v `K8S_REGISTRY`) |
+| `K8S_IMAGE_TAG` | tag image webu; výchozí `latest`, na `PWE_IMAGE_TAG` nezávisí |
+| `PWE_IMAGE_REGISTRY`, `PWE_IMAGE_TAG` | registr a tag závislostního image `pwe-<profil>` (web bez databáze `pwe-base`), nad kterým se image webu staví; výchozí `ghcr.io/kukam` a verze z `PWE/VERSION`. Engine se bere z pracovní kopie |
+| `K8S_PLATFORM`, `K8S_BUILDER` | platforma a builder image webu |
 
-Druh nasazení pozná skript podle `generic.pweImage` ve values. **Vzorové nasazení** je právě jeden
-z těchto čtyř názvů a `pweWeb` i `pweProfile` mu musí odpovídat:
+Web, profil a název image čte skript z bloku `generic` ve values:
 
-| `pweImage` | `pweWeb` | `pweProfile` |
-| --- | --- | --- |
-| `pwe-example-static` | `example.web` | `static` |
-| `pwe-example-mariadb` | `example-db.web` | `mariadb` |
-| `pwe-example-mysql` | `example-db.web` | `mysql` |
-| `pwe-example-postgres` | `example-db.web` | `postgres` |
+- `pweWeb` — adresář webu ve `webapps/`,
+- `pweProfile` — `static` (web bez databáze), `mariadb`, `mysql` nebo `postgres`; jiná hodnota skončí
+  chybou `neni profil PWE`. Určuje závislostní image a soubor `conf/<profil>.conf` a musí odpovídat
+  Dockerfilu webu i databázi ve values,
+- `pweImage` — název image webu bez registru a tagu: malá písmena, číslice a znaky `. _ - /` (jinak
+  `neni nazev image`).
 
-Values, ve kterých web nebo profil názvu neodpovídá, skript odmítne (`generic.pweImage '…' je image
-vzoroveho webu …, ale generic.pweWeb je '…'`, resp. `… je image vzoroveho webu s profilem …, ale
-generic.pweProfile je '…'`). Jakýkoli jiný název je image **vlastního webu** — kromě **vyhrazených
-názvů**, které skript odmítne také (`generic.pweImage '…' je vyhrazeny nazev image PWE (…)`):
+**Vyhrazené názvy** skript jako `pweImage` odmítne (`generic.pweImage '…' je vyhrazeny nazev image
+PWE (…)`):
 
 - závislostní image `pwe-base`, `pwe-mariadb`, `pwe-mysql`, `pwe-postgres` a `pwe-debugger`,
-- všechny názvy `pwe-example-*`,
-- zrušené image `pwe` a `pwe-static`.
+- zrušené image `pwe`, `pwe-static` a všechny názvy `pwe-example-*`.
 
 Bez toho by `make k8s-image` nahrál image webu pod jménem image PWE a v registru, kde image PWE jsou
-(nebo kde zůstaly staré tagy zrušených image), by přepsal jeho tag. Platí to i pro název s cestou
-(`muj-ucet/pwe-base`). `pweImage` je název bez registru a tagu — malá písmena, číslice a znaky
-`. _ - /` (jinak `neni nazev image`); `pweProfile` je `static`, `mariadb`, `mysql` nebo `postgres`
-(jinak `neni profil PWE`).
+(nebo kde zůstaly tagy zrušených image), by přepsal jeho tag. Platí to i pro název s cestou
+(`muj-ucet/pwe-base`).
 
 > **Pozor na společný `local.env`:** `K8S_REGISTRY`, `K8S_PULL_REGISTRY` i `K8S_IMAGE_TAG` zapsané
-> v `kubernetes/local.env` platí pro **všechna** nasazení, i vzorová. Kdo má vlastní web i vzorová
-> nasazení v různých registrech, předává registr na příkazové řádce — a **s ním i
-> `K8S_PULL_REGISTRY`**, pokud ho `local.env` nastavuje. Proxy cache patří k jednomu registru
-> a `K8S_PULL_REGISTRY` ze souboru platí dál, takže se samotným jiným `K8S_REGISTRY` by se digest
-> zjistil v jednom registru a cluster by image tahal z proxy cache jiného (pody v `ImagePullBackOff`):
+> v `kubernetes/local.env` platí pro **všechna** nasazení. Kdo má weby v různých registrech, předává
+> registr na příkazové řádce — a **s ním i `K8S_PULL_REGISTRY`**, pokud ho `local.env` nastavuje.
+> Proxy cache patří k jednomu registru a `K8S_PULL_REGISTRY` ze souboru platí dál, takže se samotným
+> jiným `K8S_REGISTRY` by se digest zjistil v jednom registru a cluster by image tahal z proxy cache
+> jiného (pody v `ImagePullBackOff`):
 >
 > ```bash
-> make k8s-deploy K8S=example-static K8S_REGISTRY=ghcr.io/kukam K8S_PULL_REGISTRY=harbor.example.com/ghcr/kukam
 > make k8s-deploy K8S=mujweb K8S_REGISTRY=docker.io/muj-ucet K8S_PULL_REGISTRY=harbor.example.com/dockerhub/muj-ucet
+> make k8s-deploy K8S=druhyweb K8S_REGISTRY=ghcr.io/muj-ucet K8S_PULL_REGISTRY=harbor.example.com/ghcr/muj-ucet
 > ```
 >
 > (Když cluster na registr dosáhne přímo, nastav `K8S_PULL_REGISTRY` na tentýž registr jako
@@ -177,12 +177,12 @@ Bez toho by `make k8s-image` nahrál image webu pod jménem image PWE a v regist
 
 Na tvém stroji:
 
-- `docker` s `buildx` — `make k8s-deploy` jím v registru zjišťuje digest image
-  (`docker buildx imagetools inspect`), u vlastního webu jím `make k8s-image` staví a nahrává image.
-  K registru, který není veřejný, musí být `docker` přihlášen (`docker login`),
+- `docker` s `buildx` — `make k8s-image` jím staví a nahrává image webu a `make k8s-deploy` jím
+  v registru zjišťuje jeho digest (`docker buildx imagetools inspect`). K registru musí být `docker`
+  přihlášen (`docker login`),
 - `helm` 3.8 nebo novější ([instalace](https://helm.sh/docs/intro/install/); chart je v registru
   OCI); ověřeno s Helm 3.22, s Helm 4 ne,
-- `kubectl` s kontextem cílového clusteru, `make`, `curl`.
+- `kubectl` s kontextem cílového clusteru, `make`, `curl` a Perl (jen jádro) pro `make new`.
 
 V clusteru (ověření v závorce):
 
@@ -194,15 +194,28 @@ V clusteru (ověření v závorce):
 - DNS záznam `pwe-<název>.<doména>` mířící na ingress (adresa je po nasazení ve sloupci `ADDRESS`
   výpisu `make k8s-status`),
 - pro nasazení s databází výchozí `StorageClass` (`kubectl --context <kontext> get storageclass`, jedna označená
-  `(default)`; jinak doplň `storageClassName` do `statefulSets.mariadb.volumeClaimTemplates`),
+  `(default)`; jinak doplň `storageClassName` do `statefulSets.<databáze>.volumeClaimTemplates`),
 - uzly s architekturou `amd64` nebo `arm64` (`kubectl --context <kontext> get nodes -L kubernetes.io/arch`)
-  a přístup k registru s image: veřejný repozitář, nebo soukromý repozitář a přihlašovací Secret —
-  viz [Soukromý registr](#soukromý-registr). Když cluster na registr nedosáhne přímo, použij proxy
-  cache (`K8S_PULL_REGISTRY`) nebo vlastní registr (`K8S_REGISTRY`).
+  a přístup k registru s image webu: soukromý repozitář a přihlašovací Secret — viz
+  [Soukromý registr](#soukromý-registr). Když cluster na registr nedosáhne přímo, použij proxy
+  cache (`K8S_PULL_REGISTRY`).
 
 ## Postup
 
-### 1. Místní nastavení
+### 1. Web
+
+Web zakládá generátor; vznikne v `webapps/<web>/` i s `Dockerfile`, ze kterého se staví image webu:
+
+```bash
+make new WEB=mujweb.web ARGS='--title "Můj web"'                  # web bez databáze
+make new WEB=mujweb.web ARGS='--title "Můj web" --db mariadb'     # web s databází (mariadb, mysql, postgres)
+make check WEB=mujweb.web
+```
+
+Web, který už existuje, potřebuje jen `Dockerfile` z aktuální šablony (`make check` na starší
+upozorní) — viz [Image webu](#image-webu).
+
+### 2. Místní nastavení
 
 Jednou:
 
@@ -217,11 +230,11 @@ $EDITOR kubernetes/local.env
 | `K8S_NAMESPACE` | namespace (výchozí = název releasu `pwe-<název>`, každé nasazení má vlastní; založí se při prvním nasazení). Hodnota z `local.env` by platila pro všechna nasazení — předávej ji jen na příkazové řádce. Jinak než touto proměnnou se nenastavuje — `-n` a `--namespace` v `ARGS` skript odmítne |
 | `K8S_DOMAIN` | doména; nasazení `<název>` poběží na `https://pwe-<název>.<K8S_DOMAIN>` (jinou adresu určuje `generic.pweHost` ve values) |
 | `K8S_ISSUER` | `ClusterIssuer` cert-manageru |
-| `K8S_REGISTRY` | registr, ve kterém nasazovaný image je — viz [Image a tagy](#image-a-tagy). Pro vzorová nasazení ho nech prázdný (výchozí `ghcr.io/kukam`), pro vlastní web je povinný, např. `docker.io/muj-ucet` |
+| `K8S_REGISTRY` | registr, do kterého se image webu nahrává a ve kterém se zjišťuje jeho digest — viz [Image a tagy](#image-a-tagy). **Povinný**, např. `docker.io/muj-ucet` |
 | `K8S_PULL_REGISTRY` | registr, ze kterého image tahá cluster — jen když se liší (proxy cache). Musí to být zrcadlo registru `K8S_REGISTRY`; s jiným `K8S_REGISTRY` změň i tuto proměnnou (viz [Image a tagy](#image-a-tagy)) |
-| `K8S_IMAGE_TAG` | tag nasazovaného image — viz [Image a tagy](#image-a-tagy). Výchozí: vzorová nasazení verze enginu z `PWE/VERSION`, vlastní web `latest` |
-| `K8S_PLATFORM` | platforma image vlastního webu (výchozí `linux/amd64`) |
-| `K8S_HELM_ARGS` | další argumenty pro `helm`, např. `--set-string generic.pweMirror=harbor.example.com/dockerhub/library/` (předpona registru pro image třetích stran — nginx a databázi — platná pro všechna nasazení; image PWE se berou z `ghcr.io/kukam`); dělí se na mezerách, hodnoty s mezerou nejdou |
+| `K8S_IMAGE_TAG` | tag image webu (výchozí `latest`) — viz [Image a tagy](#image-a-tagy) |
+| `K8S_PLATFORM` | platforma image webu (výchozí `linux/amd64`) |
+| `K8S_HELM_ARGS` | další argumenty pro `helm`, např. `--set-string generic.pweMirror=harbor.example.com/dockerhub/library/` (předpona registru pro image třetích stran — nginx a databázi — platná pro všechna nasazení); dělí se na mezerách, hodnoty s mezerou nejdou |
 | `K8S_TIMEOUT` | jak dlouho `make k8s-deploy` čeká na připravené pody (výchozí `10m`) |
 | `K8S_TAIL` | počet řádků logu na kontejner pro `make k8s-logs` (výchozí `100`) |
 | `K8S_MAX_LOG_REQUESTS` | z kolika kontejnerů smí `make k8s-logs` číst současně (výchozí `20`; zvyš při větším počtu podů) |
@@ -231,9 +244,10 @@ $EDITOR kubernetes/local.env
 | `K8S_NEW_SECRETS=1` | výjimka: vygenerovat nová hesla i pro release, který už existuje nebo jehož stav v clusteru nejde zjistit (viz [Hesla](#hesla)) |
 | `K8S_DELETE_WITHOUT_SECRETS=1` | výjimka: `make k8s-delete` odinstaluje release s hesly, i když na tomto stroji chybí `secrets-<název>.yml` (viz [Odinstalování](#odinstalování)) |
 
+
 V `local.env` se píše `KLÍČ=hodnota`, uvozovky kolem hodnoty a mezery se odstraní. Neprázdná
 proměnná prostředí má přednost, takže každou hodnotu lze přepsat i na příkazové řádce:
-`make k8s-deploy K8S=example-static KUBE_CONTEXT=jiny`.
+`make k8s-deploy K8S=mujweb KUBE_CONTEXT=jiny`.
 
 Cluster se vybírá **jen** proměnnou `KUBE_CONTEXT` a namespace jen `K8S_NAMESPACE`. Proměnné,
 kterými by je `helm` nebo `kubectl` vybraly jinak — všechny `HELM_KUBE*` (`HELM_KUBEAPISERVER`,
@@ -242,35 +256,72 @@ spuštěním zruší, ať přišly z prostředí, nebo z `local.env`, a oznámí
 nepouziji`). `KUBECONFIG` se respektuje: určuje jen soubor s kontexty, kontext v něm vybírá vždy
 `KUBE_CONTEXT`.
 
-Vzorovým nasazením stačí `KUBE_CONTEXT`, `K8S_DOMAIN` a `K8S_ISSUER`.
+Bez `KUBE_CONTEXT`, `K8S_DOMAIN` (nebo `generic.pweHost`), `K8S_ISSUER` a `K8S_REGISTRY` se nic
+nenasadí.
 
-### 2. Nasazení
+### 3. Hodnoty nasazení
+
+Zkopíruj vzor podle profilu webu pod názvem svého nasazení. Název smí obsahovat jen malá písmena,
+číslice a pomlčky a určuje release `pwe-<název>`, namespace i výchozí adresu webu:
 
 ```bash
-make k8s-deploy K8S=example-static       # helm upgrade --install, čeká na připravené pody
-make k8s-status K8S=example-static       # pody, služba, ingress, svazky, certifikát
-make k8s-test   K8S=example-static       # ověří web přes HTTPS včetně platnosti certifikátu
+# web bez databáze
+cp kubernetes/values-template-static.yml kubernetes/values-mujweb.yml
+
+# web s databází (stejně mysql a postgres)
+cp kubernetes/values-template-mariadb.yml kubernetes/values-mujweb.yml
+cp kubernetes/secrets-template-mariadb.example.yml kubernetes/secrets-mujweb.example.yml
 ```
 
-Žádný image se nestaví: nasadí se `ghcr.io/kukam/pwe-example-static:<verze>` s verzí z `PWE/VERSION`
-(`make k8s-image K8S=example-static` jen oznámí, že není co stavět, a skončí kódem 0). Image s tímto tagem
-musí být v registru — publikuje ho pipeline z výchozí větve (`make images` ho staví jen do místního
-Dockeru). Nejnovější publikovaný image bez ohledu na verzi v pracovní kopii nasadí
-`K8S_IMAGE_TAG=latest make k8s-deploy K8S=example-static`.
+V bloku `generic` souboru `values-mujweb.yml` nastav:
+
+| Klíč | Hodnota |
+| --- | --- |
+| `pweWeb` | adresář webu ve `webapps/`, např. `mujweb.web` |
+| `pweImage` | název image webu, např. `mujweb` (ne [vyhrazený název](#image-a-tagy)) |
+| `pweHost` | celá adresa webu, např. `www.mujweb.cz`; prázdné = `pwe-mujweb.<K8S_DOMAIN>` |
+
+`pweProfile` nech podle vzoru — musí odpovídat Dockerfilu webu (`make new` bez `--db` = `static`,
+jinak profil databáze). Soubor `secrets-mujweb.example.yml` se neupravuje: skutečná hesla z něj při
+prvním nasazení vygeneruje skript (viz [Hesla](#hesla)).
+
+Co se nasadí, ukáže `make k8s-template K8S=mujweb` (ke clusteru se nepřipojuje).
+
+Vlastní weby mají vlastní git mimo tento repozitář. Values svého webu verzuj v jeho repozitáři
+(např. `webapps/mujweb.web/kubernetes/values.yml`) a do `kubernetes/` dej symbolický odkaz
+`values-mujweb.yml`; soubor s hesly (`secrets-mujweb.yml`) do gitu nepatří nikde.
+
+### 4. Image webu
+
+```bash
+make k8s-image K8S=mujweb
+```
+
+Sestaví `<K8S_REGISTRY>/<pweImage>:<K8S_IMAGE_TAG>` (výchozí tag `latest`) pro platformu
+`K8S_PLATFORM` (výchozí `linux/amd64`) a nahraje ho do registru. `docker` musí být k registru
+přihlášen. Co image obsahuje a co dělat, když je závislostní image jen místní nebo pro jinou
+platformu, popisuje oddíl [Image webu](#image-webu).
+
+### 5. Nasazení
+
+```bash
+make k8s-deploy K8S=mujweb       # helm upgrade --install, čeká na připravené pody
+make k8s-status K8S=mujweb       # pody, služba, ingress, svazky, certifikát
+make k8s-test   K8S=mujweb       # ověří web přes HTTPS včetně platnosti certifikátu
+```
+
+U webu s databází založí první nasazení `kubernetes/secrets-mujweb.yml` s náhodnými hesly —
+**soubor si uschovej** (viz [Hesla](#hesla)).
 
 Certifikát vystavuje cert-manager až po nasazení; s ověřením přes DNS to trvá obvykle 1–3 minuty.
 Do té doby ingress odpovídá výchozím certifikátem a `make k8s-test` hlásí chybu certifikátu.
-
-Pro web s databází je postup stejný s `K8S=example-mariadb` (image `pwe-example-mariadb`). Při prvním nasazení
-skript založí `kubernetes/secrets-example-mariadb.yml` s náhodnými hesly — **soubor si uschovej** (viz
-[Hesla](#hesla)).
 
 ### Přehled cílů
 
 | Příkaz | Co udělá |
 | --- | --- |
-| `make k8s-image K8S=<název>` | vlastní web: sestaví image webu a nahraje ho do registru; vzorové nasazení: nic nestaví, jen to oznámí |
-| `make k8s-template K8S=<název>` | vypíše manifesty, které by se nasadily; ke clusteru se nepřipojuje, v registru jen zjišťuje digest (výpis obsahuje hesla — nikam ho nevkládej) |
+| `make k8s-image K8S=<název>` | sestaví image webu a nahraje ho do registru |
+| `make k8s-template K8S=<název>` | vypíše manifesty, které by se nasadily; ke clusteru se nepřipojuje, v registru jen zjišťuje digest (výpis obsahuje hesla — nikam ho nevkládej). Jde i se vzorem (`K8S=template-<profil>`), pak se nezjišťuje ani digest |
 | `make k8s-deploy K8S=<název>` | nasadí nebo aktualizuje release `pwe-<název>` |
 | `make k8s-deploy K8S=<název> ARGS=--dry-run=server` | zkouška nasucho: cluster manifesty jen zkontroluje, hesla se nezakládají (použije se vzor). Pozná se i v `K8S_HELM_ARGS`; `--dry-run=none` a `--dry-run=false` jsou skutečné nasazení, jinou hodnotu než `client`, `server` a `true` skript odmítne |
 | `make k8s-status K8S=<název>` | stav releasu |
@@ -300,57 +351,42 @@ Krátké přepínače s hodnotou projdou, i když jejich hodnota tato písmena o
   stroji, ze kterého se nasazuje, `docker` s přístupem k registru. Když digest zjistit nejde (image
   v registru není, registr je nedostupný nebo `docker` není přihlášen), nasazení skončí chybou;
   s `K8S_ALLOW_TAG=1` nasadí jen podle tagu — nový image pod stejným tagem pak pody nevymění.
-- **Vzorové nasazení** aktualizuje další `make k8s-deploy K8S=<název>`: když pipeline mezitím
-  publikovala nový image pod stejným tagem, pody se vymění; po zvýšení `PWE/VERSION` se nasadí tag
-  nové verze.
-- **Vlastní web:** `make k8s-image K8S=<název> && make k8s-deploy K8S=<název>` — po změně webu i po
-  aktualizaci enginu (engine se do image bere z pracovní kopie). Pro produkci použij neměnný tag,
-  např. `K8S_IMAGE_TAG=1.4.0` (u obou příkazů), ne `latest`.
+- **Nová verze webu nebo enginu:** `make k8s-image K8S=<název> && make k8s-deploy K8S=<název>`
+  (engine se do image bere z pracovní kopie). Pro produkci použij neměnný tag, např.
+  `K8S_IMAGE_TAG=1.4.0` (u obou příkazů), ne `latest`.
 - Návrat k předchozí verzi: `helm --kube-context <kontext> -n pwe-<název> rollback pwe-<název>`.
 
 ## Nasazení bez make
 
 `make k8s-deploy` jen skládá příkaz `helm`. Totéž ručně — digest tagu vypíše
-`docker buildx imagetools inspect ghcr.io/kukam/pwe-example-static:2.2.1 --format '{{.Manifest.Digest}}'`:
+`docker buildx imagetools inspect docker.io/muj-ucet/mujweb:1.4.0 --format '{{.Manifest.Digest}}'`:
 
 ```bash
-helm upgrade --install pwe-example-static oci://registry.nixys.ru/nuc/nxs-universal-chart --version 3.2.2 \
-    --kube-context <kontext> --namespace pwe --create-namespace --wait --timeout 10m \
-    -f kubernetes/values-example-static.yml \
-    --set-string generic.pweImageTag=2.2.1@sha256:<digest> \
+helm upgrade --install pwe-mujweb oci://registry.nixys.ru/nuc/nxs-universal-chart --version 3.2.2 \
+    --kube-context <kontext> --namespace pwe-mujweb --create-namespace --wait --timeout 10m \
+    -f kubernetes/values-mujweb.yml \
+    --set-string generic.pweRegistry=docker.io/muj-ucet \
+    --set-string generic.pweImageTag=1.4.0@sha256:<digest> \
     --set-string generic.pweDomain=example.com \
     --set-string generic.pweIssuer=letsencrypt
 ```
 
-Pro nasazení s databází přidej `-f kubernetes/secrets-example-mariadb.yml`. Registr je ve values (`generic.pweRegistry`,
-výchozí `ghcr.io/kukam`), jiný předá `--set-string generic.pweRegistry=…`.
+Pro nasazení s databází přidej `-f kubernetes/secrets-mujweb.yml`.
 
-Bez `generic.pweImageTag` se nasadí výchozí hodnota z values, tedy tag `latest` bez digestu. To se
-hodí jen na zkoušku: chart nastavuje `imagePullPolicy: IfNotPresent`, takže uzel, který už image
-`latest` má, si novější nestáhne, a nový image pod stejným tagem pody nevymění.
+Bez `generic.pweRegistry` a `generic.pweImageTag` platí hodnoty z values souboru — ve vzoru zástupný
+registr `docker.io/muj-ucet` a tag `latest` bez digestu. Tag bez digestu se hodí jen na zkoušku:
+chart nastavuje `imagePullPolicy: IfNotPresent`, takže uzel, který už image `latest` má, si novější
+nestáhne, a nový image pod stejným tagem pody nevymění.
 
-## Vlastní web
+## Image webu
 
-Image vlastního webu vzniká z `webapps/<web>/Dockerfile`, který zakládá `make new`. Staví se vždy
+Image webu vzniká z `webapps/<web>/Dockerfile`, který zakládá `make new`. Staví se vždy
 z kořene repozitáře a skládá se ze tří částí: **závislostní image** `<registr>/pwe-<profil>:<tag>`
 (web bez databáze `pwe-base`; jen knihovny a ovladač databáze), **engine zkopírovaný z pracovní
 kopie** (adresář `PWE/` do `/PWE/PWE`) a **web** (`/PWE/webapps/<web>`). Podrobnosti:
 [`docs/17-nasazeni.md`](../docs/17-nasazeni.md).
 
-1. Zkopíruj `values-example-static.yml` (web bez databáze) nebo `values-example-mariadb.yml` a
-   `secrets-example-mariadb.example.yml` (web s databází MariaDB) pod vlastním názvem:
-   `values-mujweb.yml`, `secrets-mujweb.example.yml`.
-2. V bloku `generic` nastav `pweWeb` (adresář webu ve `webapps/`) a `pweImage` (název image webu,
-   např. `mujweb` — **ne** `pwe-example-…` ani jiný [vyhrazený název](#image-a-tagy)). `pweProfile`
-   nech podle vzoru (`static` v kopii `values-example-static.yml`, `mariadb` v kopii `values-example-mariadb.yml`):
-   musí odpovídat Dockerfilu webu. Případně nastav `pweHost` — celou adresu webu, např.
-   `www.mujweb.cz` (prázdné = `pwe-mujweb.<K8S_DOMAIN>`).
-3. Nastav `K8S_REGISTRY` na registr, do kterého smíš nahrávat (viz [Soukromý registr](#soukromý-registr)),
-   a přihlas k němu `docker`.
-4. `make k8s-image K8S=mujweb && make k8s-deploy K8S=mujweb && make k8s-test K8S=mujweb`.
-
-`make k8s-image` sestaví image `<K8S_REGISTRY>/<pweImage>:<K8S_IMAGE_TAG>` (výchozí tag `latest`)
-pro platformu `K8S_PLATFORM` (výchozí `linux/amd64`) a nahraje ho:
+`make k8s-image` staví image z těchto částí:
 
 - **Engine** v image je vždy ten z pracovní kopie (kontext sestavení je kořen repozitáře); jeho
   verzi říká soubor `/PWE/PWE/VERSION` v image.
@@ -369,8 +405,8 @@ Závislostní image musí existovat pro platformu clusteru:
 
   ```bash
   docker build --platform linux/amd64 --target mariadb \
-      -t ghcr.io/kukam/pwe-mariadb:2.2.1-amd64 -f PWE/docker/Dockerfile .
-  PWE_IMAGE_TAG=2.2.1-amd64 make k8s-image K8S=mujweb
+      -t ghcr.io/kukam/pwe-mariadb:3.2.0-amd64 -f PWE/docker/Dockerfile .
+  PWE_IMAGE_TAG=3.2.0-amd64 make k8s-image K8S=mujweb
   ```
 
   (`--target` je stage závislostního image: `base` pro web bez databáze — image `pwe-base` —, jinak
@@ -386,8 +422,8 @@ skončilo nesrozumitelnou chybou (`no match for platform in manifest`), nebo by 
 s binárkami jiné architektury a pody by v clusteru padaly na `exec format error`.
 
 **Dockerfile z dřívější šablony** `make k8s-image` odmítne (`webapps/<web>/Dockerfile je z drivejsi
-sablony (…)`). Pozná ho podle základu, který už neexistuje (image `pwe` jako zdroj enginu,
-`pwe-static`), nebo podle mazání vzorového webu ze základního image. Závislostní image engine
+sablony (…)`). Pozná ho podle základu, který neexistuje (image `pwe` jako zdroj enginu,
+`pwe-static`), nebo podle mazání webu ze základního image. Závislostní image engine
 neobsahují: sestavení by skončilo zavádějící chybou, a kde v místním Dockeru zůstal starý tag,
 prošlo by a web by dostal starý engine. Nový Dockerfile získáš tak, že web vygeneruješ jinam a
 převezmeš z výsledku jen `Dockerfile` (vlastní úpravy přenes ručně):
@@ -397,10 +433,6 @@ PWE/tools/new-webapp.pl mujweb.web --db mariadb --dir /tmp/mujweb-novy     # web
 cp /tmp/mujweb-novy/Dockerfile webapps/mujweb.web/Dockerfile
 make check WEB=mujweb.web                                                  # úplná kontrola Dockerfile proti šabloně
 ```
-
-Vlastní weby mají vlastní git mimo tento repozitář. Values svého webu verzuj v jeho repozitáři
-(např. `webapps/mujweb.web/kubernetes/values.yml`) a do `kubernetes/` dej symbolický odkaz
-`values-mujweb.yml`; soubor s hesly (`secrets-mujweb.yml`) do gitu nepatří nikde.
 
 Tajné hodnoty webu (hesla SMTP, klíče platební brány) nepatří do values souboru ani do image: dej je
 do `secrets-<název>.yml` (blok `secrets`) a do kontejneru je předej přes `envsFromSecret`, soubory
@@ -414,11 +446,10 @@ klíče a dočasná data (kořenový `.dockerignore`). Kdo image stáhne, má zd
 web proto nahrávej do **soukromého** repozitáře (Docker Hub zakládá nový repozitář jako veřejný,
 pokud ho předem nezaložíš jako soukromý).
 
-Cluster pak potřebuje přihlašovací Secret v namespace a odkaz na něj ve values (totéž platí pro
-vzorová nasazení, když image vzorových webů nejsou v registru veřejné):
+Cluster pak potřebuje přihlašovací Secret v namespace a odkaz na něj ve values:
 
 ```bash
-kubectl --context <kontext> create namespace pwe     # pokud ještě neexistuje
+kubectl --context <kontext> create namespace pwe-<název>     # pokud ještě neexistuje
 kubectl --context <kontext> -n pwe-<název> create secret docker-registry regcred \
     --docker-server=<registr> --docker-username=<uživatel> --docker-password=<token>
 ```
@@ -431,25 +462,26 @@ generic:
 
 Tato varianta v clusteru ověřená není.
 
-### Jiná databáze než MariaDB
+### Databáze
 
-`values-example-mariadb.yml` nasazuje MariaDB (blok `statefulSets.mariadb`, proměnné `MARIADB_*`, port
-3306). `pweProfile` určuje ovladač databáze: u vlastního webu závislostní image `pwe-<profil>`, nad
-kterým se image webu staví, a soubor `conf/<profil>.conf`; u vzorového nasazení musí odpovídat
-názvu image. Hotové hodnoty pro ostatní databáze jsou v `values-example-mysql.yml` (MySQL 8.4, proměnné
-`MYSQL_*`) a `values-example-postgres.yml` (PostgreSQL 18, proměnné `POSTGRES_*`, port 5432, svazek
-`/var/lib/postgresql`) — vlastní web s touto databází začni kopií příslušného souboru a jeho vzoru hesel.
-Ručně pro PostgreSQL (`postgres`) nebo MySQL (`mysql`) je potřeba přepsat blok
-`statefulSets` (image, proměnné, port, cestu svazku, sondy), `PWE_CONF_dbi_db1_host` a klíče
-v `secrets-<název>.example.yml`. Se změnou `pweProfile` změň u vzorového nasazení i `pweImage` na
-`pwe-example-<nový profil>` (např. `pwe-example-postgres`); u vlastního webu zůstává název image
-webu. Image vzorového webu, který profilu neodpovídá, skript odmítne (`generic.pweImage '…' je image
-vzoroveho webu s profilem …, ale generic.pweProfile je '…'`). Tyto varianty ověřené nejsou.
+Každý databázový vzor nasazuje k webu jeden pod databáze (blok `statefulSets`) a `pweProfile` v něm
+odpovídá ovladači: závislostnímu image `pwe-<profil>`, nad kterým se image webu staví, a souboru
+`conf/<profil>.conf` webu.
+
+| Vzor | Databáze | Proměnné hesel | Port | Svazek |
+| --- | --- | --- | --- | --- |
+| `values-template-mariadb.yml` | MariaDB 11.8 | `MARIADB_*` | 3306 | `/var/lib/mysql` |
+| `values-template-mysql.yml` | MySQL 8.4 | `MYSQL_*` | 3306 | `/var/lib/mysql` |
+| `values-template-postgres.yml` | PostgreSQL 18 | `POSTGRES_*` | 5432 | `/var/lib/postgresql` |
+
+Web založený s `--db <profil>` začni kopií vzoru téhož profilu a jeho vzoru hesel. Varianty MySQL
+a PostgreSQL jsou ověřené jen vyrenderováním manifestů.
 
 **Databáze mimo cluster:** smaž blok `statefulSets`, `PWE_CONF_dbi_db1_host` nastav na její adresu
 (jiný port: přidej `PWE_CONF_dbi_db1_port`), `generic.pweDbName` a `pweDbUser` podle té databáze
-a před prvním nasazením si sám založ `secrets-<název>.yml` s jejím heslem v `MARIADB_PASSWORD`
-(jinak skript vygeneruje náhodné).
+a před prvním nasazením si sám založ `secrets-<název>.yml` s jejím heslem v proměnné hesla podle
+vzoru (`MARIADB_PASSWORD`, `MYSQL_PASSWORD`, resp. `POSTGRES_PASSWORD`; jinak skript vygeneruje
+náhodné).
 
 ## Konfigurace enginu
 
@@ -467,20 +499,20 @@ lze jen klíč, který v konfiguraci webu existuje. Příklady už ve values sou
 | `PWE_CONF_dbi_db1_loglevel=0`, `PWE_CONF_dbi_db1_logfile=/dev/null` | vypne trasování DBI: s `loglevel` 1 by se každé SQL včetně vázaných hodnot (e-maily, hashe hesel) zapisovalo do souboru v kontejneru, bez rotace |
 | `TZ` | časové pásmo pro start enginu; pro požadavky ho předává nginx podu (`fastcgi_param TZ`). Obojí z `generic.pweTimezone` (image běží v UTC) |
 
-`PWE_CONF_pwe_home` a `PWE_PROFILE` se nenastavují: má je zapečené image webu (image vzorového webu
-ukazuje na svůj vzorový web, image vlastního webu na svůj web). `PWE_CONF_pwe_core=/PWE/PWE` má už
-základ `pwe-base`. Pracovní adresáře webu (`ramdisk/`, `sessions/`, `uploadfile/`, `log/`) a symlink
-`conf/database.conf` zakládá Dockerfile webu při sestavení.
+`PWE_CONF_pwe_home` a `PWE_PROFILE` se nenastavují: má je zapečené image webu.
+`PWE_CONF_pwe_core=/PWE/PWE` má už základ `pwe-base`. Pracovní adresáře webu (`ramdisk/`, `sessions/`, `uploadfile/`, `log/`) a symlink
+`conf/database.conf` zakládá Dockerfile webu při sestavení; pracovní adresáře při něm dostává
+uživatel image (uid a gid 10001), pod kterým engine běží.
 
 ## Hesla
 
-`secrets-example-mariadb.yml` obsahuje heslo správce databáze a heslo uživatele, pod kterým se připojuje
-engine. MariaDB si obě hesla zapíše do svého svazku **při prvním startu**; pozdější změna v souboru
-je v databázi sama nezmění.
+`secrets-<název>.yml` obsahuje heslo správce databáze a heslo uživatele, pod kterým se připojuje
+engine (PostgreSQL jen jedno heslo). Databáze si hesla zapíše do svého svazku **při prvním startu**;
+pozdější změna v souboru je v databázi sama nezmění.
 
 - Soubor **není v gitu** — na jiný stroj (kolega, CI) ho musíš přenést sám.
 - Dokud release běží, obnovíš ho z clusteru:
-  `helm --kube-context <kontext> -n pwe-example-mariadb get values pwe-example-mariadb -o yaml` (klíč `secrets`).
+  `helm --kube-context <kontext> -n pwe-<název> get values pwe-<název> -o yaml` (klíč `secrets`).
 - Když soubor chybí a release nebo jeho svazek databáze v clusteru už existuje, `make k8s-deploy`
   nová hesla **nevygeneruje** a skončí chybou s touto radou. Nová hesla vynutíš `K8S_NEW_SECRETS=1`
   — databáze ve svazku ale zůstane se starými.
@@ -495,7 +527,7 @@ je v databázi sama nezmění.
   nezakládá a použije vzor; `--dry-run=none` a `--dry-run=false` jsou skutečné nasazení se
   skutečnými hesly.
 - Po nechtěném nasazení s jinými hesly vrátí původní Secret
-  `helm --kube-context <kontext> -n pwe-example-mariadb rollback pwe-example-mariadb`.
+  `helm --kube-context <kontext> -n pwe-<název> rollback pwe-<název>`.
 - `make k8s-delete` odmítne release odinstalovat, když na stroji soubor s hesly chybí — viz
   [Odinstalování](#odinstalování).
 - Když soubor ztratíš i s releasem a svazek zůstane, změň heslo přímo v databázi, nebo svazek smaž
@@ -508,6 +540,10 @@ je v databázi sama nezmění.
   najednou.
 - **Web bez databáze:** stav návštěvníka je v souborech podu (`pwe.save_opt_to = file`) a zaniká
   s podem. Ingress proto drží návštěvníka u jednoho podu (anotace `affinity: cookie`).
+- **Limit počtu pokusů (služba `Throttle`):** web s databází počítá v tabulce `throttle`, společné všem
+  podům. Web bez databáze počítá v souborech podu — každý pod má vlastní počítadlo a skutečný limit je
+  násobkem počtu podů; kde na limitu záleží, nastav ho na ingressu (ingress-nginx: anotace
+  `nginx.ingress.kubernetes.io/limit-rpm`).
 - **Nahrané soubory:** aby je viděly všechny pody a přežily jejich výměnu, nahraď ve
   `values-<název>.yml` svazek `uploadfile` typu `emptyDir` sdíleným svazkem (položky `nginx-conf`
   a `static` v seznamu `volumes` ponech — samostatný soubor přes `-f` by seznam nahradil celý):
@@ -532,26 +568,40 @@ je v databázi sama nezmění.
   ```
 
   Bez anotace `keep` smaže `make k8s-delete` svazek i s nahranými soubory. U webu s databází pak
-  nejsou potřeba anotace `affinity` a `session-cookie-name` u ingressu. Tato varianta v clusteru
-  ověřená není.
-- **Databáze:** jeden pod MariaDB se svazkem 1 Gi z výchozí třídy úložiště
-  (`statefulSets.mariadb.volumeClaimTemplates`). Je to minimum pro vzorový web, ne vysoká
+  nejsou potřeba anotace `affinity` a `session-cookie-name` u ingressu. Engine běží pod uid 10001
+  a do svazku musí smět zapisovat: kořen trvalého svazku obvykle patří rootovi, proto k němu přidej
+  `fsGroup` podu (kubelet svazku nastaví skupinu 10001 a právo zápisu pro ni; `seccompProfile`
+  v témže bloku ponech):
+
+  ```yaml
+  deployments:
+    web:
+      securityContext:
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+  ```
+
+  Úložiště bez podpory změny vlastníka (některé exporty NFS) potřebuje práva nastavit na své straně
+  (adresář zapisovatelný pro uid nebo gid 10001). Tato varianta v clusteru ověřená není.
+- **Databáze:** jeden pod databáze se svazkem 1 Gi z výchozí třídy úložiště
+  (`statefulSets.<databáze>.volumeClaimTemplates`). Je to minimum pro malý web, ne vysoká
   dostupnost; zálohy řeš zvlášť.
 
 ## Odinstalování
 
 ```bash
-make k8s-delete K8S=example-mariadb
+make k8s-delete K8S=mujweb
 ```
 
 Odstraní release (pody, služby, ingress, ConfigMap, Secret s hesly). **Zůstává** svazek databáze
-(`data-pwe-example-mariadb-mariadb-0`), svazky s anotací `keep` a Secret s certifikátem
-(`pwe-example-mariadb-web-tls`) — nové nasazení na ně naváže; skript je po odinstalování vypíše. Úplné
+(u MariaDB `data-pwe-mujweb-mariadb-0`), svazky s anotací `keep` a Secret s certifikátem
+(`pwe-mujweb-web-tls`) — nové nasazení na ně naváže; skript je po odinstalování vypíše. Úplné
 smazání včetně dat:
 
 ```bash
-kubectl --context <kontext> -n pwe-example-mariadb delete pvc data-pwe-example-mariadb-mariadb-0
-kubectl --context <kontext> -n pwe-example-mariadb delete secret pwe-example-mariadb-web-tls
+kubectl --context <kontext> -n pwe-mujweb delete pvc data-pwe-mujweb-mariadb-0
+kubectl --context <kontext> -n pwe-mujweb delete secret pwe-mujweb-web-tls
 ```
 
 **Pojistka hesel:** hesla databáze jsou jen v `secrets-<název>.yml` a v releasu. Když soubor na
@@ -561,48 +611,62 @@ vzor `secrets-<název>.example.yml`) bez místního `secrets-<název>.yml` skon�
 neodinstaluje. Hesla nejdřív ulož (výstup obsahuje hesla — nikam ho nevkládej):
 
 ```bash
-helm --kube-context <kontext> -n pwe-example-mariadb get values pwe-example-mariadb -o yaml     # klíč secrets
+helm --kube-context <kontext> -n pwe-mujweb get values pwe-mujweb -o yaml     # klíč secrets
 ```
 
 nebo soubor zkopíruj ze stroje, odkud se nasazovalo. Když data ani hesla nepotřebuješ, odinstaluj
-release výslovně: `make k8s-delete K8S=example-mariadb K8S_DELETE_WITHOUT_SECRETS=1`. Zkouška nasucho
+release výslovně: `make k8s-delete K8S=mujweb K8S_DELETE_WITHOUT_SECRETS=1`. Zkouška nasucho
 (`ARGS=--dry-run`) pojistku nepotřebuje — nic neodinstaluje.
 
 `make k8s-delete` odinstaluje vždy jen release daného nasazení. V `ARGS` smí být jen přepínače helmu
 (`ARGS='--timeout 5m'`); název dalšího releasu skript odmítne (`argument '…' by helm vzal jako dalsi
 release`), protože by obešel pojistku hesel — další nasazení odinstaluj samostatným příkazem.
 
+## Přechod ze vzorových nasazení
+
+Nasazení `example-static`, `example-mariadb`, `example-mysql` a `example-postgres` (image
+`pwe-example-*` se vzorovým webem) skript nezná: jejich values soubory v repozitáři nejsou a image se
+nepublikují. Release, který z nich v clusteru zůstal, odinstaluj přímo helmem — nejdřív si ověř
+kontext a namespace:
+
+```bash
+helm --kube-context <kontext> -n pwe-example-mariadb status pwe-example-mariadb
+helm --kube-context <kontext> -n pwe-example-mariadb uninstall pwe-example-mariadb
+kubectl --context <kontext> -n pwe-example-mariadb get pvc,secret        # svazek databáze a certifikát zůstávají
+```
+
+Místní soubory `kubernetes/secrets-example-*.yml` s hesly těchto releasů skript nepoužívá a nemaže;
+smaž je sám, až svazek databáze nebudeš potřebovat.
+
 ## Řešení potíží
 
 | Projev | Příčina a řešení |
 | --- | --- |
 | `neni nastaven KUBE_CONTEXT` | skript záměrně nepoužívá aktuální kontext; doplň `KUBE_CONTEXT` do `kubernetes/local.env` |
-| `make k8s-image`: `nasazeni … je vzorove … nic se nestavi` | není to chyba: vzorové nasazení bere hotový image vzorového webu z registru, pokračuj `make k8s-deploy` |
 | `prepinac '…' neni povolen` | přepínač v `ARGS` nebo `K8S_HELM_ARGS` by změnil cluster, kontext, přihlášení nebo namespace — nastav `KUBE_CONTEXT`, resp. `K8S_NAMESPACE` (viz [Přehled cílů](#přehled-cílů)) |
 | `[k8s] promenne HELM_KUBE… se nepouziji` | v prostředí nebo v `local.env` je proměnná, kterou by `helm` či `kubectl` vybraly cluster nebo namespace jinak; skript ji zrušil — není to chyba, ale proměnnou raději odstraň |
-| `make k8s-deploy` vzorového nasazení: `digest image …/pwe-example-<profil>:<tag> nelze zjistit` | image vzorového webu s tímto tagem v registru není (verze z `PWE/VERSION` ještě nebyla publikována — zkus `K8S_IMAGE_TAG=latest`; `make images` staví jen do místního Dockeru), `docker` k registru nemá přístup (`docker login`), nebo `K8S_REGISTRY` v `local.env` míří na registr vlastního webu — pak `K8S_REGISTRY=ghcr.io/kukam make k8s-deploy …` a k němu `K8S_PULL_REGISTRY=<zrcadlo ghcr.io/kukam, nebo ghcr.io/kukam>`, pokud `local.env` nastavuje i `K8S_PULL_REGISTRY` (viz [Image a tagy](#image-a-tagy)); výjimka `K8S_ALLOW_TAG=1` |
-| `make k8s-deploy` vlastního webu: `digest image … nelze zjistit` | image webu v registru není (`make k8s-image`), nebo chybí `docker` či `K8S_REGISTRY`; výjimka `K8S_ALLOW_TAG=1` |
+| `make k8s-deploy`: `digest image … nelze zjistit` | image webu s tímto tagem v registru není (`make k8s-image`), `docker` k registru nemá přístup (`docker login`), nebo chybí `docker` či `K8S_REGISTRY`; výjimka `K8S_ALLOW_TAG=1` |
+| `kubernetes/values-template-….yml je vzor hodnot, ne nasazeni` | se vzorem jde jen `make k8s-template`; zkopíruj ho pod názvem svého nasazení a nastav `generic.pweWeb` a `generic.pweImage` (viz [Postup](#postup), krok 3) |
 | `digest image … nelze zjistit (docker nevypsal digest tvaru sha256:<64 hex>, ale: …)` | `docker buildx imagetools inspect` skončil úspěšně, ale nevypsal digest — jako digest se bere jen řádek přesného tvaru; digest lze předat i výslovně: `K8S_IMAGE_TAG=<tag>@sha256:<digest>` |
 | `[k8s] image se overuje v registru …, cluster ho ale taha z … (K8S_PULL_REGISTRY)` | oznámení, ne chyba: `K8S_PULL_REGISTRY` se liší od `K8S_REGISTRY`. Je to v pořádku jen tehdy, když jde o zrcadlo (proxy cache) téhož registru — jinak změň i `K8S_PULL_REGISTRY` |
-| `generic.pweImage 'pwe-example-…' je image vzoroveho webu …, ale generic.pweWeb je '…'` | ve values vlastního webu zůstal název image vzorového webu — nastav `generic.pweImage` na název image webu |
-| `generic.pweImage 'pwe-example-…' je image vzoroveho webu s profilem …, ale generic.pweProfile je '…'` | změnil se jen `pweProfile` (typicky při změně databáze) — u vzorového nasazení změň i `pweImage` na `pwe-example-<profil>`, image vlastního webu pojmenuj jinak |
-| `generic.pweImage '…' je vyhrazeny nazev image PWE (…)` | `pweImage` je závislostní image (`pwe-base`, `pwe-<profil>`, `pwe-debugger` — jen knihovny, nasadit ho nejde), název `pwe-example-*` mimo čtyři existující, nebo zrušený `pwe` či `pwe-static`. Values z dřívějšího uspořádání oprav: `pwe-static` → `pwe-example-static`, `pwe-mariadb` → `pwe-example-mariadb`; image vlastního webu pojmenuj jinak (viz [Image a tagy](#image-a-tagy)) |
+| pod webu zůstává ve stavu `CreateContainerConfigError`, v událostech `container has runAsNonRoot and image will run as root` | image webu je sestavený starší šablonou `Dockerfile` (bez instrukce `USER`; `make check` vypíše `WARN image webu bezi jako root`). Převezmi nový `Dockerfile` z generátoru a image sestav znovu; `runAsNonRoot` z hodnot neodstraňuj |
+| engine po přechodu na nový image nezapíše do trvalého svazku (`Permission denied` v logu, upload končí chybou) | svazek založil dřívější image jako root; engine teď běží pod uid 10001 — nastav `fsGroup: 10001` podu (viz [Škálování a data](#škálování-a-data)), nebo jednorázově změň vlastníka dat svazku na `10001:10001` |
+| `generic.pweImage '…' je vyhrazeny nazev image PWE (…)` | `pweImage` je závislostní image (`pwe-base`, `pwe-<profil>`, `pwe-debugger` — jen knihovny, nasadit ho nejde), nebo zrušený `pwe`, `pwe-static` či `pwe-example-*`. Image webu pojmenuj jinak, např. podle webu (viz [Image a tagy](#image-a-tagy)) |
 | `generic.pweImage '…' neni nazev image` | `pweImage` je název image bez registru a tagu (malá písmena, číslice, `. _ - /`): registr patří do `K8S_REGISTRY`, tag do `K8S_IMAGE_TAG` |
 | `generic.pweProfile '…' neni profil PWE` | `pweProfile` je `static` (web bez databáze), `mariadb`, `mysql` nebo `postgres` |
-| `make k8s-image`: `webapps/<web>/Dockerfile je z drivejsi sablony (…)` | Dockerfile webu počítá se základním image, který obsahoval engine (zrušený `pwe` nebo `pwe-static`, mazání vzorového webu) — vygeneruj nový, viz [Vlastní web](#vlastní-web) |
-| `make k8s-image`: `webapps/<web>/Dockerfile stavi nad zavislostnim image profilu (FROM .../pwe-${PWE_PROFILE}), ale generic.pweProfile … je static` | Dockerfile webu s databází se nasazuje s `pweProfile: static` — image `pwe-static` neexistuje. Nastav `pweProfile` na profil databáze (`mariadb`, `mysql`, `postgres`); u webu bez databáze je Dockerfile z dřívější šablony a vygeneruj nový, viz [Vlastní web](#vlastní-web) |
-| `docker build` image webu skončí na `Zakladni image … neobsahuje engine` | Dockerfile webu je z dřívější šablony, která engine čekala v základním image (`make k8s-image` takový Dockerfile odmítne ještě před sestavením) — vygeneruj nový, viz [Vlastní web](#vlastní-web) |
-| `make k8s-image`: `mistni image … neni pro platformu linux/amd64` | závislostní image máš místně jen pro jinou platformu — viz [Vlastní web](#vlastní-web) |
+| `make k8s-image`: `webapps/<web>/Dockerfile je z drivejsi sablony (…)` | Dockerfile webu počítá se základním image, který obsahoval engine (zrušený `pwe` nebo `pwe-static`, mazání webu ze základu) — vygeneruj nový, viz [Image webu](#image-webu) |
+| `make k8s-image`: `webapps/<web>/Dockerfile stavi nad zavislostnim image profilu (FROM .../pwe-${PWE_PROFILE}), ale generic.pweProfile … je static` | Dockerfile webu s databází se nasazuje s `pweProfile: static` — image `pwe-static` neexistuje. Nastav `pweProfile` na profil databáze (`mariadb`, `mysql`, `postgres`); u webu bez databáze je Dockerfile z dřívější šablony a vygeneruj nový, viz [Image webu](#image-webu) |
+| `docker build` image webu skončí na `Zakladni image … neobsahuje engine` | Dockerfile webu je z dřívější šablony, která engine čekala v základním image (`make k8s-image` takový Dockerfile odmítne ještě před sestavením) — vygeneruj nový, viz [Image webu](#image-webu) |
+| `make k8s-image`: `mistni image … neni pro platformu linux/amd64` | závislostní image máš místně jen pro jinou platformu — viz [Image webu](#image-webu) |
 | `make k8s-image`: `pull access denied` / `not found` u image `pwe-<profil>` nebo `pwe-base` | závislostní image s tímto tagem není místně ani v registru — `make images`, případně `PWE_IMAGE_TAG` |
 | `make k8s-deploy`: `secrets-<název>.yml chybi, ale release … uz existuje` | viz [Hesla](#hesla) |
 | `make k8s-deploy`: `stav releasu pwe-<název> v clusteru nelze zjistit (…)` nebo `svazky releasu pwe-<název> v clusteru nelze zjistit (…)` | soubor s hesly chybí a skript nedokázal ověřit, že release ani jeho svazek neexistují (v závorce je chyba `helm`, resp. `kubectl`): nedostupný cluster, překlep v `KUBE_CONTEXT`, vypršené přihlášení, chybějící oprávnění nebo program `kubectl`. Hesla se nezaložila a nic se nenasadilo — oprav příčinu a spusť nasazení znovu; výjimka `K8S_NEW_SECRETS=1` (viz [Hesla](#hesla)) |
 | `make k8s-delete`: `secrets-<název>.yml na tomto stroji chybi` | hesla databáze by po odinstalování zůstala jen ve svazku — nejdřív je ulož, nebo `K8S_DELETE_WITHOUT_SECRETS=1` (viz [Odinstalování](#odinstalování)) |
 | pod ve stavu `ImagePullBackOff` | cluster image nestáhne: image není v registru, registr je soukromý (viz [Soukromý registr](#soukromý-registr)), nebo `K8S_PULL_REGISTRY` míří jinam než na zrcadlo registru `K8S_REGISTRY` (skript na rozdíl registrů při nasazení upozorňuje, viz [Image a tagy](#image-a-tagy)); `kubectl --context <kontext> -n pwe-<název> describe pod <pod>` |
-| pod ve stavu `Init:CrashLoopBackOff` nebo `CrashLoopBackOff`, v logu `exec format error` | image je pro jinou platformu než uzly — u vlastního webu nastav `K8S_PLATFORM` a znovu `make k8s-image` |
+| pod ve stavu `Init:CrashLoopBackOff` nebo `CrashLoopBackOff`, v logu `exec format error` | image je pro jinou platformu než uzly — nastav `K8S_PLATFORM` a znovu `make k8s-image` |
 | kontejner `fcgi` se restartuje, v logu `Couldn't chmod(127.0.0.1:7779)` | image obsahuje engine starší než 2.2.1, který adresu `host:port` neumí — nasaď novější image, nebo ve values změň `FCGI_SOCKET_PATH` na `":7779"` |
-| v logu `fcgi` vzorového nasazení je `[entrypoint] VAROVANI: bezi vzorovy web … zapeceny v image … neni urcen pro verejny provoz` | není to chyba, ale upozornění: image vzorového webu je ukázka (stránky s příklady — formuláře, zakládání záznamů — jsou dostupné komukoli; text hlášky zmiňuje i nahrávání souborů, to ale ukázka od verze 3.0.0 dovolí jen přihlášenému uživateli nebo ve vývojovém režimu). Do veřejného provozu nasaď vlastní web z vlastního image, viz [Vlastní web](#vlastní-web) |
 | `make k8s-test`: chyba certifikátu | certifikát se ještě vystavuje (`make k8s-status`, sloupec `READY` u certifikátu); důvod případné chyby: `kubectl --context <kontext> -n pwe-<název> describe certificate pwe-<název>-web-tls` |
-| při prvním nasazení je v logu `fcgi` několikrát `[E] … Connect to mariadb … error:2003 Can't connect` | databáze teprve startuje; engine zkouší připojení po 1 s, nejvýš 60×. Jakmile se připojí, pokračuje; když se do té doby nepřipojí, proces skončí (`Unable connect to db1`) a Kubernetes kontejner spustí znovu |
+| při prvním nasazení je v logu `fcgi` několikrát `[E] … Connect to mariadb … error:2003 Can't connect` (u jiné databáze obdobně) | databáze teprve startuje; engine zkouší připojení po 1 s, nejvýš 60×. Jakmile se připojí, pokračuje; když se do té doby nepřipojí, proces skončí (`Unable connect to db1`) a Kubernetes kontejner spustí znovu |
 | v logu `fcgi` druhého podu je `Dbversion: migraci databaze dbid:db1 provadi jiny proces, cekam na zamek spojeni (… s)` | není to chyba: schéma právě zakládá (migruje) první pod a druhý čeká na zámek migrace; jakmile první skončí, pokračuje sám. První hláška je úrovně info (při `log.loglevel` 2 z values vidět není), po 30 s čekání se opakuje jako `[E]`. Když čekání nekončí a žádný pod nemigruje, podívej se do logu prvního podu (`make k8s-logs K8S=<název> ARGS='-c fcgi'`) |
 | pod `fcgi` se restartuje, v logu `Connect to mariadb … connect_status:0 error:1045 Access denied` | heslo v `secrets-<název>.yml` nesouhlasí se svazkem databáze — viz [Hesla](#hesla) |
 | událost `Startup probe failed: … Connection refused` krátce po startu | engine se ještě připojuje k databázi nebo provádí migrace — je to v pořádku, dokud pod do 10 minut naběhne |

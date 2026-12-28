@@ -49,7 +49,8 @@ my %AUTH_WARNED;
     $smtp->setTo('username@domain.net');
     $smtp->setSubjectUTF8($subject);
     $smtp->setBodyPlainUTF8($body);
-    my $result = $smtp->send(); # undef = OK, msg = Error    
+    my $result = $smtp->send(); # undef = OK, msg = Error
+    if ($result and $smtp->isPermanentError()) { ... }    # server zpravu odmitl natrvalo (odpoved 5xx)
     ...
 
     $smtp->setSubject($subject);
@@ -341,12 +342,17 @@ sub splitAddressList {
     Odesle zpravu. Overi adresy, povinne From/To a existenci priloh (jeste pred spojenim), pripoji se
     k SMTP (volitelne STARTTLS, AUTH), posle hlavicky, tela (multipart/alternative) a prilohy
     (multipart/mixed, base64). V obalce (MAIL FROM, RCPT TO) jsou prave ty adresy, ktere prosly overenim.
-    Vraci undef pri uspechu, jinak text chyby (nikdy die).
+    Vraci undef pri uspechu, jinak text chyby (nikdy die). Po chybe rikaji errorStep, errorCode
+    a isPermanentError, ve kterem kroku SMTP a s jakou odpovedi serveru odeslani skoncilo.
 
 =cut
 
 sub send {
     my $self = shift;
+
+    $self->{'error_step'} = undef;
+    $self->{'error_code'} = undef;
+    $self->{'error_text'} = undef;
 
     my $result = eval {
         local $SIG{__DIE__} = 'DEFAULT';
@@ -485,9 +491,58 @@ sub _send {
     return undef;
 }
 
+=head2 B<[Public] errorStep()>
+
+    Krok SMTP, ve kterem posledni send() selhal: STARTTLS, AUTH, MAIL FROM, RCPT TO, RCPT TO (cc),
+    RCPT TO (bcc) nebo DATA. undef po uspechu a po chybe pred rozhovorem se serverem (neplatna
+    adresa, chybejici priloha, nepodarene spojeni).
+
+=cut
+
+sub errorStep {
+    my $self = shift;
+    return $self->{'error_step'};
+}
+
+=head2 B<[Public] errorCode()>
+
+    Trimistny kod odpovedi serveru v kroku, ve kterem posledni send() selhal (napr. 550), jinak
+    undef. Kod 421 dava Net::SMTP i tehdy, kdyz server spojeni ukoncil nebo neodpovedel vcas.
+
+=cut
+
+sub errorCode {
+    my $self = shift;
+    return $self->{'error_code'};
+}
+
+=head2 B<[Public] isPermanentError()>
+
+    Vraci 1, kdyz server posledni zpravu odmitl natrvalo - dalsi pokus se stejnou zpravou
+    u tehoz serveru dopadne stejne: odpoved 500-559 v kroku MAIL FROM, RCPT TO nebo DATA
+    (neznamy adresat, zprava je prilis velka, odmitnuty obsah). Jinak 0. Za trvale odmitnuti se
+    nepocita chyba, kterou opravi nastaveni serveru nebo webu, ne zprava: kody 530-539 (server
+    vyzaduje prihlaseni nebo sifrovani) a rozsireny stavovy kod 5.7.x (politika serveru: zakazane
+    preposilani, blokovana adresa klienta, SPF).
+
+=cut
+
+sub isPermanentError {
+    my $self = shift;
+
+    my ($step, $code, $text) = ($self->{'error_step'}, $self->{'error_code'}, $self->{'error_text'});
+    return 0 unless (defined($step) and defined($code));
+    return 0 unless ($step =~ /\A(?:MAIL FROM|RCPT TO|DATA)/);
+    return 0 unless ($code =~ /\A5[0-5][0-9]\z/);
+    return 0 if ($code =~ /\A53/);
+    return 0 if (defined($text) and $text =~ /\A5\.7\.[0-9]{1,3}(?:\s|\z)/);
+    return 1;
+}
+
 =head2 B<[Private] _fail($smtp,$step)>
 
-    Vraci text chyby SMTP kroku $step s odpovedi serveru (vzdy neprazdny retezec).
+    Zapamatuje si krok $step a odpoved serveru (errorStep, errorCode, isPermanentError) a vraci
+    text chyby s kodem a textem odpovedi (vzdy neprazdny retezec).
 
 =cut
 
@@ -496,7 +551,15 @@ sub _fail {
     my $message = $smtp->message();
     $message = '' unless (defined($message));
     $message =~ s/\s+\z//;
-    return "SMTP $step failed" . (length($message) ? ": $message" : "");
+    my $code = $smtp->code();
+    $code = undef unless (defined($code) and $code =~ /\A[1-5][0-9]{2}\z/);
+
+    $self->{'error_step'} = $step;
+    $self->{'error_code'} = $code;
+    $self->{'error_text'} = $message;
+
+    my $reply = join(' ', grep { length($_) } ((defined($code) ? $code : ''), $message));
+    return "SMTP $step failed" . (length($reply) ? ": $reply" : "");
 }
 
 =head2 B<[Private] _buildHeader()>

@@ -14,12 +14,10 @@
 #   bash PWE/tools/lib/images.sh pwe_image_version
 #   bash PWE/tools/lib/images.sh pwe_image_names
 #
-# Image PWE (pwe_image_names):
-#   zavislostni image   pwe-base, pwe-mariadb, pwe-mysql, pwe-postgres, pwe-debugger - jen knihovny, zadny
-#                       kod enginu a zadny web (engine dostavaji mountem repozitare, nebo ho prida image webu)
-#   vzorove weby        pwe-example-static, pwe-example-mariadb, pwe-example-mysql, pwe-example-postgres
-#                       = zavislostni image + engine + vzorovy web
-# Profil static (web bez databaze) bezi nad pwe-base, databazove profily nad pwe-<profil> (pwe_profile_image).
+# Image PWE (pwe_image_names) jsou zavislostni image pwe-base, pwe-mariadb, pwe-mysql, pwe-postgres
+# a pwe-debugger: jen knihovny, zadny kod enginu a zadny web (engine dostavaji mountem repozitare, nebo ho
+# prida image webu). Profil static (web bez databaze) bezi nad pwe-base, databazove profily nad pwe-<profil>
+# (pwe_profile_image).
 #
 # Tagy: kazdy image PWE ma prave dva - <verze> (obsah PWE/VERSION) a latest. Tagy podle vetve gitu
 # neexistuji: vychozi tag nastroju je verze enginu v pracovni kopii a na gitu ani na vetvi nezavisi.
@@ -126,17 +124,15 @@ pwe_image() {
     printf '%s/%s:%s\n' "$(pwe_image_registry)" "${name}" "${tag}"
 }
 
-# pwe_image_names [deps|examples|all] - vypise jmena image PWE (bez registru a tagu), jedno na radek, v poradi,
-# v jakem se stavi a kontroluji: deps = zavislostni image, examples = image vzorovych webu, all (vychozi) =
-# vsech 9. Cil sestaveni (build-images.sh, docker-bake.hcl) = jmeno bez predpony "pwe-". Neznama skupina =
-# hlaska na stderr, kod 2. (Perl: PWE::ToolEnv::image_names.)
+# pwe_image_names [deps|all] - vypise jmena image PWE (bez registru a tagu), jedno na radek, v poradi, v jakem
+# se stavi a kontroluji. Skupina deps (zavislostni image) i all (vychozi) davaji tentyz seznam. Cil sestaveni
+# (build-images.sh, docker-bake.hcl) = jmeno bez predpony "pwe-". Neznama skupina = hlaska na stderr, kod 2.
+# (Perl: PWE::ToolEnv::image_names.)
 pwe_image_names() {
     case "${1:-all}" in
-        deps)     printf '%s\n' pwe-base pwe-mariadb pwe-mysql pwe-postgres pwe-debugger ;;
-        examples) printf '%s\n' pwe-example-static pwe-example-mariadb pwe-example-mysql pwe-example-postgres ;;
-        all)      pwe_image_names deps && pwe_image_names examples ;;
+        deps | all) printf '%s\n' pwe-base pwe-mariadb pwe-mysql pwe-postgres pwe-debugger ;;
         *)
-            printf '%s\n' "Neznama skupina image '${1}' (deps | examples | all)" >&2
+            printf '%s\n' "Neznama skupina image '${1}' (deps | all)" >&2
             return 2
             ;;
     esac
@@ -157,12 +153,12 @@ pwe_profile_image() {
     esac
 }
 
-# pwe_image_removed_note <jmeno image> - pro image zruseny pri prestavbe image (pwe, pwe-static) vypise, co ho
-# nahrazuje, a vrati 0; pro kazde jine jmeno nevypise nic a vrati 1. Jen pro rady v hlaskach.
+# pwe_image_removed_note <jmeno image> - pro zruseny image (pwe, pwe-static) vypise, co ho nahrazuje, a vrati 0;
+# pro kazde jine jmeno nevypise nic a vrati 1. Jen pro rady v hlaskach.
 pwe_image_removed_note() {
     case "${1:-}" in
         pwe)        printf '%s\n' "image pwe byl zrusen: engine se do image webu kopiruje z repozitare (webapps/<web>/Dockerfile), nastroje a vyvojovy stack ho berou z mountu repozitare" ;;
-        pwe-static) printf '%s\n' "image pwe-static byl zrusen: web bez databaze bezi nad pwe-base, vzorovy web bez databaze je image pwe-example-static" ;;
+        pwe-static) printf '%s\n' "image pwe-static byl zrusen: web bez databaze bezi nad pwe-base" ;;
         *)          return 1 ;;
     esac
 }
@@ -182,8 +178,7 @@ pwe_tool_image() {
 # pwe_image_missing_hint <image> [nastroj] - kdyz <image> neni v lokalnim Dockeru, vypise na stderr radu
 # (radky zacinaji "[<nastroj>]", vychozi tools): docker ho zkusi stahnout z registru; jak ho sestavit (image PWE:
 # make images ARGS=<cil>, jiny image: make images); a ktere tagy tehoz repozitare v lokalnim Dockeru jsou.
-# U zruseneho image (pwe, pwe-static ze starsiho usporadani) misto rady k sestaveni rekne, ze byl zrusen a co
-# ho nahrazuje. Kdyz image mistne je (nebo chybi prikaz docker), nevypise nic. Vzdy vraci 0 - je to jen rada,
+# U zruseneho image (pwe, pwe-static) misto rady k sestaveni rekne, ze byl zrusen a co ho nahrazuje. Kdyz image mistne je (nebo chybi prikaz docker), nevypise nic. Vzdy vraci 0 - je to jen rada,
 # beh volajiciho neprerusuje. Stejny text vypisuje PWE::ToolEnv::_image_missing_note().
 pwe_image_missing_hint() {
     local image="${1:?Pouziti: pwe_image_missing_hint <image> [nastroj]}"
@@ -228,7 +223,7 @@ if [ -n "${BASH_SOURCE[0]:-}" ] && [ "${BASH_SOURCE[0]}" = "$0" ]; then
             "$@"
             ;;
         *)
-            echo "Pouziti: bash $0 pwe_image_registry | pwe_image_tag | pwe_image_version | pwe_image_tag_valid <tag> | pwe_image_git_repo | pwe_image <nazev> | pwe_image_names [deps|examples|all] | pwe_profile_image <profil> | pwe_tool_image | pwe_image_missing_hint <image> [nastroj]" >&2
+            echo "Pouziti: bash $0 pwe_image_registry | pwe_image_tag | pwe_image_version | pwe_image_tag_valid <tag> | pwe_image_git_repo | pwe_image <nazev> | pwe_image_names [deps|all] | pwe_profile_image <profil> | pwe_tool_image | pwe_image_missing_hint <image> [nastroj]" >&2
             exit 2
             ;;
     esac

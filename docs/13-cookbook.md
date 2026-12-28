@@ -34,21 +34,33 @@ sub error {
 ```
 
 `rb.tmpl`: `rb.msg.error_exist__email`, `rb.msg.error_exist__fullname`, `rb.msg.error_email`,
-`rb.msg.ok_form`. Formulář má skrytá pole `page`/`func`, token proti CSRF a pro AJAX
-`<script>$(function(){ AjaxFormAppender($("#idformulare")); });</script>`:
+`rb.msg.ok_form`. Formulář má skrytá pole `page`/`func`, token proti CSRF a pro AJAX atribut
+`data-pwe-ajaxform`:
 
 ```html
-<form id="idformulare" action="[% script_name %]" method="POST">
+<form id="idformulare" action="[% script_name %]" method="POST" data-pwe-ajaxform>
   <input type="hidden" name="page" value="X" />
   <input type="hidden" name="func" value="form" />
   [% INCLUDE templates/csrf.html %]
-  <input type="email" name="email" value="[% parameters.email | html %]" class="form-control" />
-  …
+  [% INCLUDE templates/form_field.html field={ name='email' type='email' label=rb.X.email required=1 } %]
+  [% INCLUDE templates/form_field.html field={ name='fullname' label=rb.X.fullname required=1 maxlength=128 } %]
+  <button type="submit" class="btn btn-primary">[% rb.X.send | html %]</button>
 </form>
 ```
 
 Token kontroluje engine (`http.csrf_check => 1`, recept [19](#19-csrf-token-pro-změnové-akce));
-`fullname` v textu zprávy tiskni přes `| html`.
+`fullname` v textu zprávy tiskni přes `| html`. `templates/form_field.html` vrátí do pole odeslanou
+hodnotu a pod pole s chybou vypíše její text (`rb.msg.error_email`) —
+[06](06-sablony-a-i18n.md#pole-formuláře-templatesform_fieldhtml).
+
+Bez vlastní šablony `msg.html` přidá zprávu `$WEB->addMessage` (hodnoty z `vars` převádí pro HTML sama;
+text `rb.msg.ok_form = "Děkujeme, %{fullname}."`):
+
+```perl
+$WEB->addMessage(level => 'success', key => 'ok_form', vars => {fullname => $fullname});
+$WEB->redirect($WEB->url(page => 'X', func => 'default'));    # zpráva přesměrování přežije
+return;
+```
 
 ## 2. Upload souboru
 
@@ -92,6 +104,25 @@ Co je potřeba nastavit a hlídat:
   soubory se zkontrolují dřív, než se první zapíše — při chybě se neuloží žádný.
 - **Chybové klíče** (`$err`): `error_parameter_is_empty`, `error_file_type`, `error_file_size`,
   `error_file_count`, `error_file_is_exist`, `error_file_write` — texty patří do `rb.msg.*` stránky.
+- **Nepovinný soubor**: `error_parameter_is_empty` znamená jen „soubor nepřišel“. U pole, které
+  vyplněné být nemusí, ji neber jako chybu a pokračuj bez souboru:
+
+  ```perl
+  my ($err, @files) = $USER->saveUploadFile('photo', $home, $updir . "naradi/", 0,
+      {ext => ['jpg', 'jpeg', 'png', 'webp'], max_size => 5 * 1048576, max_files => 1, rename => 'random'});
+  return $self->error([$err]) if ($err and $err ne 'error_parameter_is_empty');
+  my $photo = $files[0];                  # undef = formulář přišel bez souboru
+  ```
+
+- **Cílový adresář** (`$home` + třetí argument, tedy i podadresář `uploadfile/naradi/`) založí
+  `saveUploadFile` sama včetně nadřazených adresářů — `mkdir` do kódu nepatří.
+- **Log**: formulář odeslaný bez souboru je záznam `[I]`; chybu, kterou způsobil návštěvník (nepovolený
+  typ, velký soubor, příliš mnoho souborů, existující název), zapíše engine úrovní z
+  `log.validation_level` (výchozí `[W]`) stejně jako chybu validace. `[E]` je jen chyba aplikace —
+  soubor nebo adresář nejde zapsat, vlastní funkce `rename` vrátila nepovolený název.
+- **Pole ve formuláři** piš ručně (`<input type="file" class="form-control" name="photo"
+  accept="image/jpeg,image/png,image/webp">`): šablona `templates/form_field.html` zvláštní podobu pro
+  soubor nemá — `type='file'` vykreslí obyčejný `<input>` bez atributů `accept` a `multiple`.
 - **Akce s uploadem nepatří anonymnímu návštěvníkovi** bez dalšího omezení: dej jí skupinu
   (`$self->{'func'}->{'form'} = ['admin']`) nebo aspoň přísné limity.
 - **Servírování**: nahrané soubory jsou na `uploadfile/<soubor>`. Ve vývojovém stacku je vydává nginx
@@ -143,13 +174,12 @@ sub toggle {
 Tlačítko v šabloně je malý formulář odesílaný AJAXem (ne odkaz — odkaz posílá GET):
 
 ```html
-<form id="toggle-[% t.id | html %]" action="[% script_name %]" method="POST" class="d-inline">
+<form id="toggle-[% t.id | html %]" action="[% script_name %]" method="POST" class="d-inline" data-pwe-ajaxform>
   <input type="hidden" name="page" value="X" /><input type="hidden" name="func" value="toggle" />
   <input type="hidden" name="id" value="[% t.id | html %]" /><input type="hidden" name="done" value="t" />
   [% INCLUDE templates/csrf.html %]
   <input type="submit" class="btn btn-sm btn-outline-success" name="save" value="[% rb.btn_done | html %]" />
 </form>
-<script>$(function(){ AjaxFormAppender($("#toggle-[% t.id | js %]")); });</script>
 ```
 
 Čtení (detail, řazení, stránkování) může zůstat odkazem přes `templates/href.tmpl` s `ajaxjson=1`
@@ -185,6 +215,8 @@ sub setlanguage {
 ```
 
 Odkazy: `?page=default&func=setlanguage&lang=EN`; texty v `rb_EN.tmpl` každého modulu.
+S `http.detect_language => 1` dostane návštěvník, který si ještě nevybral, jazyk podle prohlížeče
+([06](06-sablony-a-i18n.md#jazyk-podle-prohlížeče)).
 
 ## 7. Chráněná akce a podmíněné tlačítko
 
@@ -195,7 +227,7 @@ $self->{'method'}->{'remove'} = ['POST'];                   # mazání jen metod
 
 ```html
 [% IF group.admin %]
-<form action="[% script_name %]" method="POST" class="d-inline" onsubmit="return confirm('[% rb.confirm_remove | js %]');">
+<form action="[% script_name %]" method="POST" class="d-inline" data-pwe-confirm="[% rb.confirm_remove | html %]">
   <input type="hidden" name="page" value="X" /><input type="hidden" name="func" value="remove" />
   <input type="hidden" name="id" value="[% t.id | html %]" />
   [% INCLUDE templates/csrf.html %]
@@ -212,37 +244,97 @@ Jak se uživatel do skupiny `admin` dostane: [11 — Uživatelé a práva](11-uz
 ## 8. Odeslání e-mailu
 
 ```perl
-# conf/web.conf: pwe.smtp_servers => ["smtp_primary"], sekce smtp_primary => { host => "smtp.example.cz", port => 25, ... }
-# core_services => [..., "Email"], core_entities => [..., "MailQueue"], tabulka mailqueue v dbversion (SQL v POD PWE/Entities/MailQueue/MailQueue.pm)
+# conf/web.conf: pwe.core_services => [..., "Email"], pwe.smtp_servers => ["smtp_primary"],
+# sekce smtp_primary => { host => "smtp.example.cz", port => 25, ... } a sekce email (úložiště fronty).
+# Web s databází a email.storage => "db" navíc: core_entities => [..., "MailQueue"] a tabulka mailqueue
+# v dbversion (SQL v POD PWE/Entities/MailQueue/MailQueue.pm). Web bez databáze nepotřebuje nic dalšího.
 
 sub Service_Email { my ($self, $input) = @_; $EMAIL = $input; }
 
-$EMAIL->addEmailToQueue(
-    from    => $CONF->getValue('web', 'email_admin', 'root@localhost'),
-    to      => $email,
-    subject => 'Nový úkol',
-    text    => "Content-Type: text/html; charset=UTF-8\n\n" . $WEB->genTmpl("Pages/X/email.html", task => $task),
+my $ok = $EMAIL->sendTemplate(
+    to       => $email,                                  # ověřeno pravidlem is_email
+    template => "Pages/ukoly/email.html",
+    subject  => 'ukoly.email_subject',                   # rb.ukoly.email_subject v Pages/ukoly/rb*.tmpl
+    vars     => { task => $task },
 );
 ```
 
+```
+[%# Pages/ukoly/email.html %]
+[% PROCESS templates/resource_bundle.tmpl %]
+<p>[% rb.ukoly.email_new | html %]: <b>[% task.title | html %]</b></p>
+```
+
 E-mail se **zařadí do fronty**; odešle ho `$EMAIL->sendAllEmail()` — volej z cron akce (recept 9).
-Přímé odeslání bez fronty umí `Libs::Send` (vytvoření objektu `new Libs::Send($CONF->getValue('smtp_primary'))`,
-`setFrom/setTo/setSubjectUTF8/setBodyHtmlUTF8/send`), ale ve webu se preferuje služba `Email`.
+`sendTemplate` vrací 1, nebo `undef` (důvod je v logu); výjimkou neskončí. Odesílatel je `email.from`
+z konfigurace (jinak `web.email_from`, `web.company_email`, `web.email_admin`), textovou část pro klienty
+bez HTML služba odvodí z HTML, nebo ji vezme ze souboru `Pages/ukoly/email.txt.tmpl`, když existuje.
+Hodnoty v šabloně escapuj jako na stránce (`| html`).
+
+Zprávu sestavenou v kódu zařadí `$EMAIL->addEmailToQueue(from => …, to => …, subject => …, text => …)`;
+`text` pak musí začínat hlavičkou `Content-Type` a prázdným řádkem. Přímé odeslání bez fronty umí
+`Libs::Send`, ve webu se ale používá služba `Email`.
 
 ## 9. Volání stránky z příkazové řádky (cron)
 
-Engine spuštěný bez FastCGI socketu obslouží jeden request z prostředí a skončí:
+Úlohu cronu napiš jako akci stránky s atributem `cli` — engine ji zavolá jen z příkazové řádky, přes
+webserver odpoví 404 ([04](04-stranky.md#cli--akce-jen-pro-příkazovou-řádku)):
 
-```bash
-# v kontejneru webu (např. docker exec do pwe-fcgi-1, nebo CMD cron kontejneru se stejným image)
-cd /PWE/webapps/<web> && . vars && QUERY_STRING='page=cron&func=minute' perl /PWE/PWE/pwe.fcgi
-# z hostitele ve vývoji
-make cgi WEB=<web> Q='page=cron&func=minute'
+```perl
+# Pages/cron/cron.pm, new()
+$self->{'func'}->{'minute'} = [];
+$self->{'cli'}->{'minute'}  = 1;          # jen z příkazové řádky
+$self->{'rules'}->{'minute'}->{'limit'} = [ ['is_regx', 'error_limit', 'parameter', qr/\A[0-9]{1,4}\z/] ];   # nepovinný
+
+sub minute {
+    my $self = shift;
+    my $sent = $EMAIL->sendAllEmail(limit => $USER->getParam('limit', 0, 50));
+    $WEB->printHttpHeader('type' => 'plain', 'cookie' => 0);
+    print "sent: $sent\n";
+    return;
+}
 ```
 
-Stránka `cron` s akcemi (`minute`, `hour`, `day`) volá služby (`$EMAIL->sendAllEmail()`); výstup
-tiskni `type => 'plain'`. Je-li dostupná i přes web, chraň ji tajným klíčem z konfigurace porovnaným
-**v konstantním čase** — `secure_compare` vrací 1, nebo `undef`, a prázdný klíč nesouhlasí nikdy:
+```bash
+# v kontejneru webu (image webu má PWE_CONF_pwe_home zapečené)
+perl /PWE/PWE/pwe.fcgi --cli page=cron func=minute limit=50
+# crontab hostitele: každou minutu v běžícím kontejneru
+* * * * * docker exec pwe-fcgi-1 perl /PWE/PWE/pwe.fcgi --cli page=cron func=minute >> /var/log/pwe-cron.log 2>&1
+# z hostitele ve vývoji (stack webu běží: make run WEB=<web>)
+make cgi WEB=<web> Q='page=cron&func=minute&limit=50' ARGS=--cli
+```
+
+Na standardní výstup jde jen tělo odpovědi (`sent: 3`), hlavičky ne. Návratový kód `0` = v pořádku,
+`4` = odpověď 4xx (překlep v názvu akce, neplatný parametr), `5` = odpověď 5xx (akce spadla, web je
+v údržbě) — `CronJob` v Kubernetes nebo `systemd` tak neúspěch poznají bez čtení výstupu. V Kubernetes
+spouštěj úlohu jako `CronJob` se stejným image a stejnými proměnnými prostředí jako web
+([17](17-nasazeni.md#úlohy-z-příkazové-řádky-cron)).
+
+Co k receptu patří:
+
+- **Kostra stránky.** Stránku bez vzhledu založí
+  `make module TYPE=page WEB=<web> NAME=cron ARGS='--site none --services Email'`
+  ([04](04-stranky.md#stránka-bez-vzhledu-api-cron-callbacky)).
+- **`make cgi` a `--cli`.** `make cgi … ARGS=--cli` spustí `pwe.fcgi --cli` v kontejneru nástrojů:
+  parametry z `Q` se oddělují znakem `&` a berou se doslova, výstup a návratový kód jsou stejné jako
+  u příkazů výše. Bez `ARGS=--cli` vypíše `make cgi` celou odpověď včetně hlaviček HTTP a končí kódem 0
+  i pro odpověď 4xx a 5xx. V obou případech platí proměnné `PWE_CONF_*` ze souboru `conf/local.env` webu
+  (SMTP účet, `PWE_CONF_http_base_url`) jako ve vývojovém stacku
+  ([16](16-nastroje.md#pwetoolspwe-cgish--jeden-request-bez-serveru)).
+- **Atribut `error`.** Akce `cli` ho mít nemusí: s `pwe.strict_validation => 1` neplatný parametr akci
+  nespustí, v logu je `[E]` a běh končí kódem 4. Engine na chybějící `error` u takové akce při startu
+  neupozorňuje.
+- **Session.** Běh s `--cli` session neukládá — řádek v tabulce `session` nevzniká a hodnoty zapsané
+  do session platí jen do konce běhu. Co má úloha předat dalšímu běhu, patří do vlastní tabulky.
+
+Akce `cli` limit `pwe.request_timeout` nemá; dlouhou úlohu omez atributem
+`$self->{'timeout'}->{'minute'} = 50;`, ať se dva běhy téže minutové úlohy nepřekrývají, a souběh
+více kontejnerů ohlídej zámkem (`$DBI->sessionLock`). Během údržby webu odpovídá 503 i request
+z příkazové řádky — úlohy, které mají běžet i tehdy, pusť přes `127.0.0.1` v `pwe.maintenance_allow`.
+
+Starší weby chrání cron dostupný přes HTTP tajným klíčem z konfigurace. Kde cron z příkazové řádky
+spustit nejde (hosting jen s HTTP), porovnávej klíč **v konstantním čase** a posílej ho v těle POST
+requestu (`curl -d 'page=cron&func=minute&key=…'`), ne v adrese, která končí v logu webserveru:
 
 ```perl
 # new()
@@ -253,18 +345,12 @@ sub minute {
     my $self = shift;
     # conf/web.conf: web => { cron_key => '' }, hodnota jen z prostředí: PWE_CONF_web_cron_key
     return 401 unless ($VALIDATE->secure_compare($USER->getParam('key', 0, ''), $CONF->getValue('web', 'cron_key', '')));
-    my $sent = $EMAIL->sendAllEmail(limit => 50);
-    $WEB->printHttpHeader('type' => 'plain', 'cookie' => 0);
-    print "sent: $sent\n";
-    return;
+    ...
 }
 ```
 
-Klíč v adrese končí v logu webserveru — pro cron přes HTTP ho posílej v těle POST requestu
-(`curl -d 'page=cron&func=minute&key=…'`), nebo cron spouštěj z příkazové řádky jako výše. Request
-spuštěný bez webserveru má `REMOTE_ADDR` 127.0.0.1 a metodu z proměnné `REQUEST_METHOD` (soubor `vars`
-nastavuje `GET`) — akci volanou z příkazové řádky proto neomezuj atributem `method` na POST. Pro URL
-v generovaných textech bez HTTP requestu slouží `$WEB->absUrl(…)` nad `http.base_url` a `http.base_scheme`.
+`secure_compare` vrací 1, nebo `undef`, a prázdný klíč nesouhlasí nikdy. Pro URL v generovaných
+textech bez HTTP requestu slouží `$WEB->absUrl(…)` nad `http.base_url` a `http.base_scheme`.
 
 Callbacky externích systémů (platební brána, webhook) smějí mít cíl v URL (`?page=objednavka&func=navrat`)
 i při POST s cizím tělem — engine vezme `page`/`func` z query stringu, když v těle nejsou ([04](04-stranky.md#post-formuláře)).
@@ -277,7 +363,7 @@ Chybu z vlastní stránky vyvoláš návratem stavového kódu — libovolného 
 return 404 unless ($task);                         # nenalezeno
 return 403 unless ($task->{'owner'} == $uid);      # přihlášený, ale cizí záznam
 return 429 if ($self->tooManyRequests());          # příliš mnoho pokusů
-return 503 if ($self->maintenance());              # odstávka
+return 503 unless ($self->sluzbaBezi());           # část webu dočasně nedostupná
 ```
 
 Stránka enginu `errorPage` pro kódy 400, 401, 403, 404, 405, 429, 500 a 503 vypíše text
@@ -310,6 +396,10 @@ $WEB->printHtmlLayout(html_main => "Pages/X/odstavka.html");
 return;
 ```
 
+Odstávku **celého webu** nepiš do stránek — zapíná ji `make maintenance WEB=<web> ARGS=on` nebo
+`pwe.maintenance => 1` a engine pak odpovídá 503 sám, bez session a databáze
+([17](17-nasazeni.md#údržba-webu)).
+
 Chybové stránky mají `robots noindex`. Zpráva (messenger), která zůstala z dřívějšího requestu, se na
 chybové stránce nezobrazí místo textu chyby — počká na další běžnou stránku.
 
@@ -329,6 +419,9 @@ S databází ukládej do session: `$USER->setValue('klic', $hodnota)` (služba �
 
 ```perl
 my $per_page = $CONF->getValue("web", "tasks_per_page", 10);    # vlastní klíč v sekci web
+my $beta     = $CONF->getBool("web", "beta", 0);                # 1/0; z prostředí i "true", "on", "yes"
+my $admins   = $CONF->getList("web", "admins", []);             # pole; z prostředí "a@x.cz,b@x.cz"
+my $api_key  = $CONF->requireValue("web", "api_key");           # bez hodnoty výjimka s názvem klíče
 $LOG->info("Imported $n rows");                                 # [I], loglevel >= 3
 $LOG->error("Payment failed: $reason");                         # [E]
 $LOG->debug(Dumper($data));                                     # [D], loglevel 4
@@ -338,26 +431,35 @@ $LOG->delay("import"); ...; $LOG->delay("import", "CSV import");   # [d] čas ú
 ## 13. Export do CSV / stažení souboru / JSON odpověď
 
 ```perl
+# soubor z disku: Content-Length, ETag, 304 na opakovany request, Range (pokracovani stahovani, video)
+return $WEB->sendFile("uploadfile/faktury/$id.pdf", name => "faktura-$cislo.pdf", inline => 1);
+
+# data slozena v pameti
+my @radky = (join(";", 'id', 'title', 'done'));
+my $SQL = $DBI->select("db1", "id, title, done FROM tasks ORDER BY id", []);
+while (my @r = $SQL->fetchrow_array) { push(@radky, join(";", map { s/"/""/g; qq("$_") } @r)); }
+$SQL->finish;
+return $WEB->sendData(join("\n", @radky) . "\n", name => 'ukoly.csv');
+
+# velky export po radcich, bez drzeni v pameti
 $WEB->printHttpHeader('type' => 'csvdown', 'csv_filename' => 'ukoly.csv');
 print join(";", 'id', 'title', 'done'), "\n";
-my $SQL = $DBI->select("db1", "id, title, done FROM tasks ORDER BY id", []);
-while (my @r = $SQL->fetchrow_array) { print join(";", map { s/"/""/g; qq("$_") } @r), "\n"; }
-$SQL->finish;
+...
 
-open(my $fh, '<', $path) or return 404;                                     # chybový kód vracej PŘED prvním výstupem
-binmode($fh);
-$WEB->printHttpHeader('type' => 'file', 'filename' => 'export.zip');        # application/octet-stream, příloha
-print while (<$fh>); close($fh);
-
-$WEB->printHttpHeader('type' => 'json', 'cookie' => 0, 'cache' => 'no-store');   # application/json; JSON API bez cookie
-print JSON::to_json({total => $stats->{'total'}});                         # JSON je ve všech image PWE (use JSON; ve službě)
+return $WEB->printJson({total => 0 + $stats->{'total'}}, 'cookie' => 0);    # application/json; JSON API bez cookie (recept 29)
 ```
 
-Název souboru v `filename`/`csv_filename` smí obsahovat diakritiku (engine ho zapíše podle RFC 6266)
-a smí pocházet z databáze — hodnotu hlavičky engine ořízne na prvním řídicím znaku. Všechno, co
-může selhat (otevření souboru, dotaz), udělej před `printHttpHeader()`: chybový kód vrácený až po
-odeslání hlaviček už chybovou stránku nepřipojí a klient dostane useknutou odpověď
-([04](04-stranky.md#akce)).
+- `sendFile` vrací 404 ještě před prvním výstupem, když soubor chybí nebo leží mimo `pwe.sendfile_roots`
+  (bez klíče jen `pwe.upload_dir`) — cesta složená z parametru requestu tak nevydá `conf/` ani zdrojový kód.
+  Soubory, které nemá vidět každý, drž mimo `pwe.assets_dir` a posílej je akcí s kontrolou práv.
+- `inline => 1` zobrazí v prohlížeči jen obrázky, PDF, text, zvuk a video; HTML a SVG jdou vždy jako
+  příloha (nahraný soubor nesmí běžet jako stránka webu).
+- Název souboru smí obsahovat diakritiku (engine ho zapíše podle RFC 6266) a smí pocházet z databáze —
+  hodnotu hlavičky engine ořízne na prvním řídicím znaku.
+- Za nginx může soubor vydat webserver: `pwe.accel_prefix => "/chranene/"`
+  ([17 — Nasazení](17-nasazeni.md#soubory-přes-x-accel-redirect)).
+- Tiskneš-li tělo sám (`csvdown`), udělej všechno, co může selhat, před `printHttpHeader()`: chybový kód
+  vrácený až po odeslání hlaviček už chybovou stránku nepřipojí ([04](04-stranky.md#akce)).
 
 ## 14. Vlastní validátor s přístupem do DB
 
@@ -392,15 +494,21 @@ Uprav `Sites/Admin/layout_body.html` (jiné menu) a ve stránkách administrace 
 `sub Site_Admin { $WEB = $_[1] }` místo `Site_Default`. Stránka může mít oba injektory a vybrat
 vzhled podle skupiny.
 
-## 17. URL slug a formátování ceny
+## 17. URL slug, cena, datum a množné číslo
 
 ```perl
 my $slug = $WEB->convertToRewrite("Příliš žluťoučký kůň");      # prilis_zlutoucky_kun
 ```
 
 ```
-[% INCLUDE templates/niceprice.tmpl price = item.price round = 2 currency = "Kč" %]
+[% item.price | money('CZK') %]                       1 234,50 Kč    (EN: CZK 1,234.50)
+[% item.created | date('datetime') %]                 5. 3. 2026 07:08
+[% pwe.plural(kosik.pocet, rb.kosik.polozky) | html %]    3 položky
 ```
+
+Tvary množného čísla jsou pole v `rb.tmpl`: `[% SET rb.kosik.polozky = ["%d položka", "%d položky",
+"%d položek"] %]`. Formát se řídí jazykem requestu; v Perlu `$WEB->formatMoney`, `formatDate`,
+`plural` a `rb` ([06](06-sablony-a-i18n.md#čísla-měna-a-datum-podle-jazyka)).
 
 ## 18. Jednorázová inicializace a cache ve službě
 
@@ -435,7 +543,7 @@ $self->{'method'}->{'save'} = ['POST'];
 </form>
 ```
 
-AJAX: formuláře přes `AjaxFormAppender` a odkazy přes `templates/href.tmpl` posílají token samy
+AJAX: formuláře s atributem `data-pwe-ajaxform` a odkazy přes `templates/href.tmpl` posílají token samy
 (hlavička `X-CSRF-Token`), pokud má layout v `<head>` řádek `[% INCLUDE templates/meta.html %]`
 (vygenerovaný vzhled ho má) nebo je na stránce formulář s polem `csrf_token`. Vlastní `$.ajax`:
 
@@ -460,18 +568,21 @@ může tento kód odstranit — do té doby obě kontroly fungují vedle sebe (v
 ## 20. Vlastní stránkování bez `DBTable`
 
 ```perl
-my $per_page = 12;
-my $strana   = int($USER->getParam("strana", 0, 1) || 1);
-my $total    = $CATALOG->countProducts(category_slug => $slug, q => $q);
-my $pages    = int(($total + $per_page - 1) / $per_page) || 1;
-$strana = $pages if ($strana > $pages);
-my $items = $CATALOG->getProducts(category_slug => $slug, q => $q, order => $razeni, limit => $per_page, offset => ($strana - 1) * $per_page);
-$WEB->printHtmlLayout(html_main => "Pages/katalog/main.html", items => $items, strana => $strana, pages => $pages, query => {kategorie => $slug, q => $q, razeni => $razeni});
+my $total = $CATALOG->countProducts(category_slug => $slug, q => $q);
+my $pager = $WEB->paginate(total => $total, per_page => 12, page => $USER->getParam("p", 0, 1));
+my $items = $CATALOG->getProducts(category_slug => $slug, q => $q, order => $razeni, limit => $pager->{'limit'}, offset => $pager->{'offset'});
+$WEB->printHtmlLayout(html_main => "Pages/katalog/main.html", items => $items, pager => $pager, query => {page => 'katalog', kategorie => $slug, q => $q, razeni => $razeni});
 ```
 
-V šabloně generuj odkazy `?page=katalog&func=default&kategorie=[% query.kategorie | uri %]&q=[% query.q | uri %]&strana=[% n %]`
-(filtr `| uri` v URL, `| html` v textu). `strana` validuj `is_integer`, řazení mapuj na pevné SQL fragmenty
-([09](09-databaze-a-entity.md#vlastní-sql-stránkování-hledání-náhodné-pořadí)).
+```
+<p>[% pager.first %]–[% pager.last %] / [% pager.total | number %]</p>
+[% INCLUDE templates/pagination.html pager = pager  args = query %]
+```
+
+`paginate` snese jakoukoli hodnotu `page` z requestu (text, stranu za koncem) a šablona sestaví odkazy
+přes `pwe.url`, takže parametry filtru jsou zakódované. Řazení mapuj na pevné SQL fragmenty
+([09](09-databaze-a-entity.md#vlastní-sql-stránkování-hledání-náhodné-pořadí)); popis výsledku
+a šablony je v [06](06-sablony-a-i18n.md#stránkování).
 
 ## 21. Upload obrázku s kontrolou obsahu
 
@@ -498,41 +609,89 @@ jako obsah, ostatní typy jako přílohu.
 
 ## 22. E-mail v jazyce objednávky
 
-Při generování z administrace nebo cronu nemá request jazyk zákazníka. Šablona e-mailu si texty načte sama
-([06](06-sablony-a-i18n.md#šablona-v-jiném-jazyce-než-má-uživatel-e-maily)) a předmět se renderuje stejně:
+E-mail zákazníkovi vzniká i tam, kde request jazyk zákazníka nemá — v administraci nebo v úloze
+z příkazové řádky. Jazyk e-mailu proto určuje volba `lang`, ne jazyk requestu:
 
 ```perl
-my %vars = (order => $order, shop_name => $CONF->getValue("web", "shop_name", "Shop"), lang => $order->{'lang'});
-my $subject = $WEB->genTmpl("Pages/objednavka/email_subject.html", %vars, kind => 'confirm');
-$subject =~ s/\s+/ /g; $subject =~ s/^\s+|\s+$//g;
-$EMAIL->addEmailToQueue(from => $from, to => $order->{'email'}, subject => $subject,
-    text => "Content-Type: text/html; charset=UTF-8\n\n" . $WEB->genTmpl("Pages/objednavka/email_confirm.html", %vars));
+my $ok = $EMAIL->sendTemplate(
+    to           => $order->{'email'},
+    template     => "Pages/objednavka/email_confirm.html",
+    subject      => 'objednavka.email_subject_confirm',   # "Potvrzení objednávky %{cislo}" / "Order %{cislo} confirmed"
+    subject_vars => { cislo => $order->{'number'} },
+    vars         => { order => $order, shop_name => $CONF->getValue("web", "shop_name", "Shop") },
+    lang         => $order->{'lang'},
+);
 ```
+
+Šablona si texty načte řádkem `[% PROCESS templates/resource_bundle.tmpl %]` a dostane texty stránky
+`objednavka` v jazyce objednávky, ať `sendTemplate` volá kterákoli stránka; stejným jazykem se řídí
+předmět, `use_language` a filtry `number`, `money` a `date`. Jazyk requestu zůstává po volání stejný —
+stránka administrace se dál vykreslí v jazyce správce. Texty jiné stránky zpřístupní volba
+`page => 'nazevStranky'`.
 
 Absolutní odkazy v e-mailu neskládejte z `HTTP_HOST` (hlavičku určuje klient a e-mail může vzniknout
 i mimo request, např. v cronu) — čtěte veřejnou URL enginu z konfigurace webu (v e-shopu klíč
 `web.shop_url`, např. `https://www.example.com/pwe.fcgi`, přepsatelný `PWE_CONF_web_shop_url`)
 s fallbackem na `http.base_url` + `/pwe.fcgi`.
 
-## 23. Externí HTTPS API a RSA podpis (platební brána)
+## 23. Externí HTTPS API a webhook (služba `Http`)
 
-Image enginu má `HTTP::Tiny` + `IO::Socket::SSL` (HTTPS), `JSON`, `Crypt::OpenSSL::RSA` a CLI `openssl`.
-Vzor klienta brány (ČSOB eAPI) včetně podpisů, ověření odpovědi a vestavěného simulátoru (služba
-`Services/Payment`) popisuje [22 — Platební brána ČSOB](22-platebni-brana-csob.md).
+Cizí API volej službou `Http` z enginu (`'Http'` v `pwe.core_services`), ne přímo `HTTP::Tiny`: hlídá
+čas celého volání a velikost odpovědi, ověřuje certifikát a chybu vrací jako hodnotu, ne výjimkou.
 
 ```perl
-my $res = HTTP::Tiny->new(timeout => 30)->post("$api/payment/init", {content => to_json(\%req), headers => {'Content-Type' => 'application/json'}});
-return $self->fail('error_gateway') unless ($res->{'success'});
-my $data = from_json($res->{'content'});
+# Services/Kurzy/Kurzy.pm
+my ($CONF, $LOG, $VALIDATE, $DBI, $ENTITIES, $USER, $WEB, $HTTP);
+
+sub Service_Http { my ($self, $input) = @_; $HTTP = $input; }
+
+# Vrací kurz měny, nebo undef, když API neodpovědělo nebo odpovědělo jinak, než má.
+sub rate {
+    my ($self, $currency) = @_;
+
+    my $r = $HTTP->get($CONF->getValue('kurzy', 'url', '') . '/v1/rates',
+        query   => { base => 'CZK', symbol => $currency },      # služba hodnoty zakóduje sama
+        bearer  => $CONF->getValue('kurzy', 'token', ''),       # token jen z PWE_CONF_kurzy_token
+        timeout => 5,
+    );
+    return undef unless ($r->{'ok'});                           # chybu už služba zapsala do logu
+
+    my $rate = ((ref($r->{'data'}) eq 'HASH') ? $r->{'data'}->{'rate'} : undef);
+    return ((defined($rate) and !ref($rate) and $rate =~ /\A[0-9]+(?:\.[0-9]+)?\z/) ? $rate : undef);
+}
+
+# Oznámení do cizího systému (webhook). Vrací 1, když ho server přijal.
+sub notify {
+    my ($self, $text) = @_;
+
+    my $r = $HTTP->postJson($CONF->getValue('kurzy', 'webhook', ''), { text => $text },
+        json     => 0,       # server odpovídá textem „ok“, ne JSON
+        timeout  => 3,
+        log_path => 0,       # adresa webhooku má tajný klíč v cestě
+    );
+    $LOG->error("Kurzy: webhook neprijal oznameni ($r->{'error'}, kod $r->{'status'})") unless ($r->{'ok'});
+    return $r->{'ok'};
+}
 ```
 
-Klíče a tajemství drž mimo git (`PWE_CONF_csob_*`), návratové parametry z prohlížeče nikdy nevěř bez ověření
-podpisu a serverového dotazu na stav.
+- `$r->{'ok'}` je 1 jen pro celou odpověď 2xx (a platný JSON, když se čekal). Podle `$r->{'error'}`
+  jde rozlišit, co dál: `timeout` a `connect` = zkusit později, `http` = server odmítl (`status`, tělo
+  chyby v `data` nebo `content`), `json` = odpověď není to, co má být.
+- Data z cizího API jsou vstup jako každý jiný: před použitím ověř typ a tvar (`ref`, regulární výraz),
+  v šabloně je tiskni přes `| html`.
+- Adresu, kterou zadal návštěvník, volej s `public_only => 1`
+  ([08 — Služby](08-sluzby.md#http--klient-http)).
+- Volání trvá — po jeho dobu je proces enginu obsazený. Dej mu krátký `timeout`, výsledek drž ve službě
+  `Cache` (recept 30) a akci, která ho spouští, dej limit (`$self->{'throttle'}`).
+- Klíče a tajemství drž mimo git (`PWE_CONF_kurzy_token`). Platební brána s podpisem RSA
+  (`Crypt::OpenSSL::RSA`), ověřením odpovědi a simulátorem je popsaná v
+  [22 — Platební brána ČSOB](22-platebni-brana-csob.md); návratovým parametrům z prohlížeče nikdy nevěř
+  bez ověření podpisu a serverového dotazu na stav.
 
 ## 24. Společné přihlášení zákazníka i správce (jeden formulář, jedno odhlášení)
 
-Vzor z e-shopu: správce (jméno a heslo z `web.admin_login`/`web.admin_password`) i zákazník
-(e-mail + heslo z tabulky `customers`) se přihlašují **jedním formulářem** `?page=ucet&func=default`;
+Vzor z e-shopu: správce (jméno z `web.admin_login`, hash hesla z `web.admin_password_hash`) i zákazník
+(e-mail + hash hesla z tabulky `customers`) se přihlašují **jedním formulářem** `?page=ucet&func=default`;
 po přihlášení správce přibudou v menu položky administrace a jediné tlačítko „Odhlásit se“ odhlásí
 obě role.
 
@@ -540,15 +699,16 @@ obě role.
 # Services/UserAccount/UserAccount.pm
 sub login {                                          # vraci 'admin' | 'customer' | undef (lastError)
     my ($self, $login, $password) = @_;
-    my $ip = $USER->getIP();
-    if ($self->loginLocked($ip)) { $self->{'error'} = 'error_login_locked'; return undef; }   # (a) zamek IP
-    if ($self->verifyAdmin($login, $password)) {     # (b) obe porovnani $VALIDATE->secure_compare, vzdy obe (konstantni cas)
+    my %limit = (limit => 5, window => 900);
+    my $key   = $THROTTLE->key('ip');
+    unless ($THROTTLE->peek('login', $key, %limit)->{'allowed'}) { $self->{'error'} = 'error_login_locked'; return undef; }   # (a) zamek IP
+    if ($self->verifyAdmin($login, $password)) {     # (b) jmeno secure_compare, heslo $USER->verifyPassword proti hashi z konfigurace - vzdy oboji
         $self->setAdminSession();                    #     session.admin = 't', skupina 'admin', regenerate (novy token CSRF vznikne sam)
-        $self->clearLoginFails($ip);
+        $THROTTLE->reset('login', $key);
         return 'admin';
     }
-    ...                                              # (c) zakaznik: Customer podle e-mailu, verifyPassword (PBKDF2)
-    unless ($ok) { $self->loginFailed($ip); $self->{'error'} = 'error_login'; return undef; }   # (d)
+    ...                                              # (c) zakaznik: Customer podle e-mailu, $USER->verifyPassword($password, $C->password_hash)
+    unless ($ok) { $THROTTLE->hit('login', $key, %limit); $self->{'error'} = 'error_login'; return undef; }   # (d)
     return 'customer';                               #     pocitadlo IP se u zakaznika NEnuluje
 }
 sub logout { ... $SESSION->destroySession(), skupiny -> guest ... }
@@ -565,9 +725,9 @@ Pravidla, která se osvědčila:
 - chráněná stránka (`access => ['admin']`) má veřejnou jen akci `default`, která nepřihlášeného
   přesměruje na `?page=ucet&func=default&next=admin`; ostatní akce vrací engine 401 (přihlášenému
   zákazníkovi bez skupiny `admin` 403);
-- zámek proti hádání hesla **v DB** (tabulka `login_fails` klíčovaná IP, UPDATE → INSERT → při
-  duplicitě znovu UPDATE), ne v paměti procesu (FastCGI běží ve více procesech) a bez `sleep`
-  (blokování procesu je levný DoS); záznam maže jen úspěšné přihlášení správce;
+- zámek proti hádání hesla dělá služba `Throttle` z enginu (recept 28) — ne paměť procesu (FastCGI
+  běží ve více procesech) a ne `sleep` (blokování procesu je levný DoS); počítadlo maže jen úspěšné
+  přihlášení správce;
 - po každém přihlášení `Services::Session::regenerate()`, při odhlášení `destroySession()` — token
   proti CSRF se mění se sid;
 - akce `login` i `logout` mají `method => ['POST']`;
@@ -646,3 +806,407 @@ hodnoty se escapují v šabloně, do `setMeta` patří čistý text. Stránku mi
 `$WEB->setMeta(robots => 'noindex')`. Absolutní adresy bere `absUrl` z `http.base_url` (se schématem
 je závazná — doporučeno pro kanonické adresy) a jazyk dokumentu z proměnné `lang_code`
 ([06 — Šablony](06-sablony-a-i18n.md#metadata-stránky-templatesmetahtml)).
+
+## 28. Limit pokusů a hash hesla
+
+Akce, kterou jde zneužít opakováním (kontaktní formulář, odeslání e-mailu, registrace, drahý výpočet),
+dostane limit jedním řádkem v `new()` — engine nad limitem odpoví **429** s `Retry-After` a akci
+nezavolá ([04 — Stránky](04-stranky.md#throttle--limit-počtu-volání)):
+
+```perl
+$self->{'throttle'}->{'send'} = { limit => 5, window => 600 };                      # 5 zpráv za 10 minut z jedné IP
+$self->{'throttle'}->{'code'} = { limit => 3, window => 3600, by => 'param:email' }; # 3 kódy za hodinu na jednu adresu
+```
+
+Přihlášení, které počítá jen špatná hesla, a uložení hesla jako hash:
+
+```perl
+# Pages/ucet/ucet.pm
+sub Service_Throttle { my ($self, $input) = @_; $THROTTLE = $input; }
+
+sub login {
+    my $self  = shift;
+    my %limit = (limit => 5, window => 900);
+    my $key   = $THROTTLE->key('ip', 'param:email');
+
+    my $state = $THROTTLE->peek('login', $key, %limit);
+    unless ($state->{'allowed'}) {
+        $WEB->setMessenger("Pages/ucet/locked.html", seconds => $state->{'retry_after'});
+        return $self->back();
+    }
+
+    my $C = $ENTITIES->createEntityObject('Customer', {where => "email = ?", conds => [$USER->getParam('email', 0, '')]});
+    unless ($USER->verifyPassword($USER->getParam('password', 0, ''), ($C->id ? $C->password_hash : undef))) {
+        $THROTTLE->hit('login', $key, %limit);
+        $WEB->setMessenger("Pages/ucet/msg.html", msg_error => ['error_login']);
+        return $self->back();
+    }
+    $THROTTLE->reset('login', $key);
+    ...                                              # nové sid, uid do session, přesměrování
+}
+
+sub setPassword {                                    # pravidlo: ['is_password', 'error_password', 'parameter']
+    my $self = shift;
+    my $hash = $USER->hashPassword($USER->getParam('password', 0, '')) or return 500;
+    ...                                              # $C->password_hash($hash); flush; commit
+}
+```
+
+- chybová zpráva je pro špatné jméno i špatné heslo stejná a `verifyPassword` se volá i pro účet, který
+  neexistuje — odpověď trvá stejně dlouho;
+- `hit` a `reset` u počítadla v databázi volej před vlastními zápisy, nebo až po jejich `commit`
+  ([08 — Služby](08-sluzby.md#throttle--limit-počtu-pokusů));
+- hash hesla správce do konfigurace vytvoří `make passwd`
+  ([11 — Uživatelé a práva](11-uzivatele-a-prava.md#hesla)).
+
+## 29. JSON API pro vlastní JavaScript nebo jinou aplikaci
+
+```perl
+# new(): akce prijima a vraci JSON, chyby validace jdou klientovi jako { error: { fields: {...} } }
+$self->{'func'}->{$_} = [] foreach (qw(seznam pridat));
+$self->{'method'}->{'pridat'} = ['POST'];
+$self->{'json'}->{$_} = 1 foreach (qw(seznam pridat));
+$self->{'defined'}->{'pridat'} = { parameters => ['title'] };
+$self->{'rules'}->{'pridat'}->{'title'} = [ ['is_regx', 'error_title', 'parameter', '\A.{1,128}\z'] ];
+$self->{'throttle'}->{'pridat'} = { limit => 30, window => 60 };
+$self->{'cors'}->{'seznam'} = { origins => ['https://app.example.cz'] };    # jen kdyz API vola skript z jine adresy
+
+sub seznam {
+    my $self = shift;
+    my @rows = map { { id => 0 + $_->{'id'}, title => $_->{'title'}, done => ($_->{'done'} ? \1 : \0) } } @{$TASKS->list()};
+    return $WEB->printJson({ items => \@rows, total => scalar(@rows) });
+}
+
+sub pridat {
+    my $self = shift;
+    my $id = $TASKS->add($USER->getParam('title', 0, ''));
+    $DBI->commit('db1');
+    return $WEB->printJson({ id => 0 + $id }, status => 201);
+}
+```
+
+- klíče těla `{"title": "…"}` čte akce přes `$USER->getParam`, vnořená data přes `$USER->getJsonBody()`;
+- klient posílá `Content-Type: application/json` a token v hlavičce `X-CSRF-Token`
+  ([10 — AJAX](10-ajax.md#json-api));
+- odmítnutí enginem (405, 403, 415, 429, chyba validace 400) i kód vrácený akcí (`return 404;`) přijdou
+  jako JSON `{ "error": { "status": …, "reason": …, "fields": {…} } }`;
+- atribut `error` akce `json` mít nemusí — chyba validace je odpověď 400 s klíčem `fields` a engine na
+  chybějící `error` při startu neupozorňuje;
+- kostru stránky bez vzhledu založí `make module TYPE=page WEB=mujweb.web NAME=api ARGS='--site none'`;
+- z příkazové řádky: `make cgi WEB=mujweb.web Q='page=ukoly&func=seznam'`.
+
+## 30. Cache drahého dotazu a její invalidace
+
+Menu, číselník nebo přehled, který se skládá z několika dotazů a mění se jen občas, nemusí vznikat
+s každým requestem. Služba `Cache` z enginu (`'Cache'` v `pwe.core_services`) ho podrží pět minut pro
+všechny procesy kontejneru; po změně dat se zahodí hned.
+
+```perl
+# Services/Menu/Menu.pm
+my ($CONF, $LOG, $VALIDATE, $DBI, $ENTITIES, $USER, $WEB, $CACHE);
+
+sub Service_Cache { my ($self, $input) = @_; $CACHE = $input; }
+
+sub getMenu {
+    my ($self, $lang) = @_;
+    return $CACHE->fetch("menu:$lang", 300, sub { return $self->loadMenu($lang); });
+}
+
+sub loadMenu {                                   # volá se, jen když hodnota v cache není
+    my ($self, $lang) = @_;
+
+    my $SQL = $DBI->select('db1', "id, title, url FROM menu WHERE lang = ? ORDER BY position", [$lang]);
+    return undef if ($DBI->error('db1'));        # undef se neuloží, příští request dotaz zopakuje
+    my @items;
+    while (my $row = $SQL->fetchrow_hashref()) { push(@items, { %{$row} }); }
+    $SQL->finish();
+    return \@items;                              # pole hashů = data; objekt ani $SQL uložit nejde
+}
+
+sub saveItem {
+    my ($self, %item) = @_;
+
+    my $M = $ENTITIES->createEntityObject('MenuItem', $item{'id'});
+    $M->title($item{'title'});
+    $M->flush;
+    if ($M->error) { $M->rollback; return undef; }
+    $M->commit;
+
+    $CACHE->clear("menu:");                      # až po commit: menu všech jazyků
+    return 1;
+}
+```
+
+- klíč nese vše, na čem hodnota závisí — tady jazyk; kdyby se menu lišilo podle skupiny uživatele,
+  patří do klíče i ta (`"menu:$lang:$group"`), jinak host uvidí položky správce;
+- `fetch` vrací pokaždé kopii, stránka si ji smí upravit (označit aktivní položku) a cache nezmění;
+- prázdné menu (`[]`) se uloží, `undef` ne — když dotaz selže, vrať `undef` a příští request to zkusí
+  znovu;
+- web ve více kontejnerech: `clear` platí jen v kontejneru, který změnu provedl, ostatní ukazují staré
+  menu do vypršení (tady nejvýš 5 minut) — podle toho vol `ttl`
+  ([08 — Služby](08-sluzby.md#cache--sdílená-cache-dat)).
+
+## 31. Galerie: miniatura po nahrání a odkaz na originál
+
+Stránka `galerie` se službou `Images` (`'Images'` v `pwe.core_services`, nahrávání zapnuté —
+`pwe.cgi_disableupload => 0`, recept 2). První miniatura obrázek celý dekóduje, takže zároveň ověří, že
+nahraný soubor obrázek opravdu je.
+
+```perl
+sub Service_Images { my ($self, $input) = @_; $IMAGES = $input; }
+
+# v new():
+#   $self->{'func'}->{'upload'}   = [];
+#   $self->{'error'}->{'upload'}  = "error";
+#   $self->{'method'}->{'upload'} = ['POST'];
+
+my %NAHLED = (w => 400, h => 300, fit => 'cover');           # velikost určuje kód, ne request
+
+sub upload {
+    my $self = shift;
+    my ($err, @files) = $USER->saveUploadFile('image', $CONF->getHome(), 'uploadfile/galerie/', 0,
+        {ext => ['jpg', 'jpeg', 'png', 'webp', 'gif'], max_size => 10 * 1048576, max_files => 1, rename => 'random'});
+    return $self->fail('error_upload') if ($err or !@files);
+
+    my $src = "uploadfile/galerie/$files[0]";
+    unless (defined($IMAGES->thumbnail($src, %NAHLED))) {     # není obrázek, je poškozený nebo příliš velký
+        my $why = $IMAGES->error();
+        unlink($CONF->getHome() . $src);
+        return $self->fail(($why eq 'too_large') ? 'error_image_size' : 'error_image_type');
+    }
+
+    my $i = $IMAGES->info($src);
+    $GALLERY->add(file => $files[0], width => $i->{'width'}, height => $i->{'height'});   # do DB jen název souboru
+    $WEB->redirect($WEB->url(page => 'galerie', func => 'default'));
+    return;
+}
+
+sub default {
+    my $self = shift;
+    my @items;
+    foreach my $row (@{$GALLERY->list()}) {
+        my $src = "uploadfile/galerie/$row->{'file'}";
+        push(@items, {original => $src, thumb => $IMAGES->thumbnail($src, %NAHLED), title => $row->{'title'}});
+    }
+    $WEB->setIDP("galerie");
+    $WEB->printHttpHeader();
+    $WEB->printHtmlHeader();
+    $WEB->printHtmlLayout(html_main => "Pages/galerie/main.html", items => \@items);
+    return;
+}
+
+sub remove {                                                  # POST, id ověřené pravidlem
+    my $self = shift;
+    my $row  = $GALLERY->get($USER->getParam('id', 0, 0)) or return 404;
+    my $src  = "uploadfile/galerie/$row->{'file'}";
+    $GALLERY->remove($row->{'id'});
+    unlink($CONF->getHome() . $src);
+    $IMAGES->purge($src);                                     # miniatury všech velikostí
+    $WEB->redirect($WEB->url(page => 'galerie', func => 'default'));
+    return;
+}
+```
+
+```html
+[% FOREACH i IN items %]
+  [% NEXT UNLESS i.thumb %]
+  <a href="[% i.original | html %]"><img src="[% i.thumb | html %]" width="400" height="300" alt="[% i.title | html %]" loading="lazy"></a>
+[% END %]
+```
+
+Formulář `enctype="multipart/form-data"` s `[% INCLUDE templates/csrf.html %]`. Opakované volání
+`thumbnail` ve výpisu jen najde hotový soubor; miniatury, které nikdo nepoužívá, maže `$IMAGES->cleanup()`
+z cronu (recept 9). Podrobnosti: [08 — Služby](08-sluzby.md#images--miniatury-obrázků).
+
+## 32. Auditní záznam změny a id requestu pro podporu
+
+```perl
+sub delete {                                          # $self->{'method'}->{'delete'} = ['POST'];
+    my $self = shift;
+    my $id = $USER->getParam("id", 0, 0);
+
+    $ORDERS->delete($id);                             # služba webu
+    $DBI->commit('db1');
+    $LOG->audit('order.delete', id => $id, reason => $USER->getParam("reason", 0, ""));
+
+    $WEB->addMessage(level => 'success', key => 'ok_deleted');
+    $WEB->redirect($WEB->url(page => 'objednavky', func => 'default'));
+    return;
+}
+```
+
+V logu je řádek `[A] Pages::objednavky::objednavky:57 :: audit event:order.delete uid:5 id:17 reason:"…"`
+— píše se i s `log.loglevel => 1` a `uid` přihlášeného uživatele doplní log sám. Auditní záznam piš až
+po `commit`: záznam o změně, která se nezapsala, mate.
+
+Aby šel dohledat request, který návštěvník nahlásí, zapni `http.request_id_header => 1` (odpověď nese
+`X-Request-Id`) a id vypiš na chybové stránce nebo v patičce:
+
+```perl
+$WEB->printHtmlLayout(html_main => "Pages/X/main.html", request_id => $LOG->getRequestId());
+```
+
+Podrobnosti a log ve formátu JSON pro sběrače: [16 — Nástroje a ladění](16-nastroje.md#auditní-záznamy).
+
+## 33. Měření návštěvnosti až po souhlasu s cookies
+
+`conf/web.conf`:
+
+```perl
+consent => { categories => ["analytics"], cookie => "pwe_consent", days => 180, version => 1 },
+http    => { …, csp => "default-src 'self'; script-src 'self' https://stats.example.cz; connect-src 'self' https://stats.example.cz; …" },
+```
+
+Layout (`Sites/Default/layout_footer.html` — web z generátoru má lištu i odkaz hotové):
+
+```html
+<a href="#" data-pwe-consent-action="open">[% rb.consent.open || consent.labels.open %]</a>
+<script type="text/plain" data-pwe-consent="analytics" src="https://stats.example.cz/a.js" async></script>
+[% INCLUDE templates/cookie_consent.html %]
+```
+
+Skript s `type="text/plain"` prohlížeč nespustí; `pwe.js` ho spustí ve chvíli, kdy návštěvník kategorii
+povolí, a pak na každé stránce. Vlastní kód navěs na událost:
+
+```js
+document.addEventListener('pwe:consent', function (e) { if (e.detail.analytics) { mereni.start(); } });
+```
+
+Na serveru (událost odesílaná z Perlu službou `Http`): `return unless ($WEB->hasConsent('analytics'));`.
+Podrobnosti: [06 — Souhlas s cookies](06-sablony-a-i18n.md#souhlas-s-cookies-templatescookie_consenthtml).
+
+## 34. Hezké adresy článků
+
+`conf/web.conf`:
+
+```perl
+http => {
+    …,
+    routes => [
+        { path => "/clanky/:strana?", page => "clanek" },
+        { path => "/clanek/:slug",    page => "clanek", func => "detail" },
+    ],
+    routes_redirect => 1,     # stare adresy ?page=clanek&func=detail&slug=.. presmeruje (301)
+},
+```
+
+Stránka čte `slug` jako každý jiný parametr a validuje ho:
+
+```perl
+$self->{'func'}->{'detail'}  = [];
+$self->{'error'}->{'detail'} = "notFound";
+$self->{'rules'}->{'detail'}->{'slug'} = [['is_regx', 'error_slug', 'parameter', qr/\A[a-z0-9-]{1,80}\z/]];
+
+sub detail {
+    my $self = shift;
+    my $clanek = $CLANKY->bySlug($USER->getParam('slug', 0, ''));
+    return 404 unless ($clanek);
+    $WEB->setMeta(title => $clanek->{'title'}, canonical => $WEB->absUrl(page => 'clanek', func => 'detail', slug => $clanek->{'slug'}));
+    …
+}
+
+sub notFound { return 404; }
+```
+
+Šablony — odkazy `pwe.url`, soubory od kořene webu:
+
+```html
+<link rel="stylesheet" href="[% web_root | html %]static/css/site.css?v=[% start_time | uri | html %]" />
+<a href="[% pwe.url(page='clanek', func='detail', slug=c.slug) | html %]">[% c.title | html %]</a>
+[% INCLUDE templates/pagination.html pager=pager param='strana' args={ page='clanek' } %]
+```
+
+Stránkování vede na `/clanky/2`, `/clanky/3`. Po změně ověř `make check WEB=<web>` (zápis cest, existence
+stránek, relativní odkazy v layoutu). Podrobnosti: [04 — Hezké adresy](04-stranky.md#hezké-adresy-httproutes).
+
+## 35. `sitemap.xml` a `robots.txt`
+
+`conf/web.conf` — služba `Sitemap` a stránka `sitemap` z enginu, adresy v kořeni webu:
+
+```perl
+pwe  => { …, core_pages => ["errorPage", "systemPage", "sitemap"], core_services => ["Throttle", "Sitemap"] },
+http => {
+    …,
+    base_url => "https://www.example.cz",
+    routes   => [
+        { path => "/sitemap.xml", page => "sitemap", func => "xml" },
+        { path => "/robots.txt",  page => "sitemap", func => "robots" },
+    ],
+},
+sitemap => { pages => ["default", "kontakt"], disallow => ["/pwe.fcgi?page=kosik"] },
+```
+
+Soubor `robots.txt` v kořeni webu smaž — má před cestou přednost (název `robots.txt` v `pwe.assets_file`
+zůstat smí). `http.base_url` piš **se schématem**: s holým hostem by adresy v obou souborech nesly host
+z hlavičky `Host` requestu (`make check` na to upozorní). Úvodní stránku zapiš jako kořen webu položkou
+`{ loc => "/" }` — `"default"` dá adresu `…/pwe.fcgi?page=default` a cesta `/` v `http.routes` být
+nemůže:
+
+```perl
+sitemap => { pages => [{ loc => "/" }, "kontakt"], disallow => ["/pwe.fcgi?page=kosik"] },
+```
+
+Články doplní služba, která je zná:
+
+```perl
+# Services/Clanky/Clanky.pm
+sub Service_Sitemap {
+    my ($self, $sitemap) = @_;
+    $sitemap->addSource('clanky', sub {
+        return [map { { page => 'clanek', func => 'detail', slug => $_->{'slug'}, lastmod => $_->{'changed'} } } @{$self->published()}];
+    });
+}
+```
+
+Kontrola: `make cgi WEB=<web> Q='page=sitemap&func=xml'`. Zkušební prostředí skryj před vyhledávači
+proměnnou `PWE_CONF_sitemap_disallow_all=1` (klíč `disallow_all` musí v `conf/web.conf` být).
+Podrobnosti: [08 — Sitemap](08-sluzby.md#sitemap--sitemapxml-a-robotstxt).
+
+## 36. Účty: přihlášení, registrace a stránka jen pro přihlášené
+
+Přihlášení e-mailem a heslem, registrace s potvrzením e-mailu a zapomenuté heslo jsou v enginu hotové
+([11 — Účty](11-uzivatele-a-prava.md#účty)). Web je zapne v konfiguraci (web z
+`make new … --db <profil> --accounts` to má hotové):
+
+```perl
+# conf/web.conf
+pwe => {
+    core_pages    => [..., "account"],
+    core_services => [..., "Session", "Throttle", "Email", "Accounts"],
+    core_entities => [..., "Session", "MailQueue", "Account"],
+},
+accounts => { registration => 1 },        # 0 = účty zakládá jen kód webu
+```
+
+Stránka jen pro přihlášené požaduje skupinu `user` a účet čte ze služby účtu:
+
+```perl
+$self->{'func'}->{'default'} = ['user'];             # host dostane 401, přihlášený stránku
+
+sub Service_UserAccount { my ($self, $input) = @_; $USER = $input; }
+
+sub default {
+    my $self = shift;
+    my $ucet = $USER->getAccount();                  # { uid, email, name, groups, lang, … }
+    $WEB->setIDP("muj");
+    $WEB->printHttpHeader();
+    $WEB->printHtmlHeader();
+    $WEB->printHtmlLayout(html_main => "Pages/muj/main.html", ucet => $ucet);
+    return;
+}
+```
+
+V šabloně `[% ucet.email | html %]`; odkaz na přihlášení a účet je `[% pwe.url(page='account') | html %]`.
+Akci správce označí `['admin']` a účet se skupinou `admin` založí kód webu pozvánkou — majitel si heslo
+nastaví odkazem z e-mailu:
+
+```perl
+sub Service_Accounts { $ACCOUNTS = $_[1]; }
+
+my $vysledek = $ACCOUNTS->create(email => $email, name => $jmeno, groups => ['admin'], invite => 1);
+# { ok => 1, uid => … } | { error => 'email' | 'name' | 'groups' | 'exists' | 'error' }
+```
+
+Vzhled a texty formulářů web změní stejnojmenným souborem ve svém `Pages/account/` (například jen
+`login.html`, nebo celou kopií `rb.tmpl` s upravenými texty), texty e-mailů v `Services/Accounts/rb.tmpl`. E-maily s odkazy čekají ve
+frontě, dokud je neodešle `$EMAIL->sendAllEmail()` (recept 9).

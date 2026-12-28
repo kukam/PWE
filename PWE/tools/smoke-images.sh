@@ -1,23 +1,32 @@
 #!/bin/bash
 # Kourove kontroly image PWE: kazdy image obsahuje to, co ma, a nic, co mit nema.
 #
-#   PWE/tools/smoke-images.sh [--platform <platforma>] [--pull never|always] [--tree|--no-tree] [jmeno image ...]
+#   PWE/tools/smoke-images.sh [--platform <platforma>] [--pull never|always] [--tree|--no-tree] [--no-web] [jmeno image ...]
 #
-#   PWE/tools/smoke-images.sh                              # vsech 9 image z lokalniho Dockeru (po make images)
-#   PWE/tools/smoke-images.sh pwe-base pwe-example-static  # jen vybrane image (lze psat i base, mariadb, example-static...)
+#   PWE/tools/smoke-images.sh                              # vsech 5 image z lokalniho Dockeru (po make images) a image webu z generatoru
+#   PWE/tools/smoke-images.sh pwe-base pwe-mariadb         # jen vybrane image (lze psat i base, mariadb, debugger...)
+#   PWE/tools/smoke-images.sh --no-web                     # jen zavislostni image, bez sestaveni image webu
 #   PWE/tools/smoke-images.sh --platform linux/arm64       # image jine platformy (na stroji amd64 bezi v emulaci QEMU)
 #   PWE/tools/smoke-images.sh --pull always                # image z registru misto lokalnich
 #   PWE_IMAGE_TAG=latest PWE/tools/smoke-images.sh --pull always --platform linux/arm64   # publikovany image s tagem latest
 #                                                          # (bez srovnani s pracovni kopii, viz --tree)
 #
 # Image (bez jmena = vsechny; pwe_image_names v PWE/tools/lib/images.sh):
-#   zavislostni image   pwe-base pwe-mariadb pwe-mysql pwe-postgres pwe-debugger - jen knihovny, zadny kod enginu, zadny web
-#   vzorove weby        pwe-example-static pwe-example-mariadb pwe-example-mysql pwe-example-postgres
-#                       = zavislostni image + engine + vzorovy web (example.web nad pwe-base, example-db.web nad pwe-<profil>)
-# Kontroluji se vzdy v tomto poradi (zavislostni image pred vzorovymi, ktere se s nimi srovnavaji), kazdy jednou.
+#   pwe-base pwe-mariadb pwe-mysql pwe-postgres pwe-debugger - zavislostni image: jen knihovny, zadny kod enginu, zadny web
+# Kontroluji se vzdy v tomto poradi, kazdy jednou.
 # Registr a tag urcuje PWE/tools/lib/images.sh: PWE_IMAGE_REGISTRY (vychozi ghcr.io/kukam) a PWE_IMAGE_TAG
 # (vychozi = verze enginu z PWE/VERSION; kazdy image ma tagy <verze> a latest). Stejny skript spousti pipeline
 # .github/workflows/images.yml nad cerstve sestavenymi image pred publikaci (linux/amd64 i linux/arm64).
+#
+# Image webu z generatoru: zavislostni image web neobsahuji, sablonu Dockerfile webu (PWE/tools/new-webapp.pl)
+# proto kontroly overuji sestavenim. Po kontrolach pwe-base zalozi skript generatorem web bez databaze, po
+# kontrolach pwe-mariadb web s databazi (--db mariadb), sestavi jeho Dockerfile nad kontrolovanym image (stejny
+# registr a tag) s enginem z pracovni kopie a vysledek zkontroluje - radky "web-static" a "web-mariadb".
+# Web vznika v adresari webapps/pwe-smoke-<pid>-<profil>.web (git ho ignoruje) a image jen v lokalnim Dockeru
+# pod jmenem pwe-smoke-web:<pid>-<profil>; oboji skript po sobe uklidi, i pri chybe nebo preruseni. Generator
+# bezi na hostiteli (potrebuje perl, staci jadro). Image se stavi builderem s ovladacem docker - jen ten vidi
+# image z lokalniho Dockeru; jmenuje se jako aktualni kontext dockeru (default, v Docker Desktop desktop-linux),
+# jiny urci promenna PWE_SMOKE_BUILDER.
 #
 # Volby:
 #   --platform P    platforma kontejneru (docker run --platform), napr. linux/arm64; bez volby vychozi platforma
@@ -26,80 +35,80 @@
 #                   image z registru. Chybejici image = FAIL a jeho dalsi kontroly se preskoci.
 #   --pull always   kazdy image se pred kontrolou stahne z registru (docker pull). POZOR: nahradi lokalni image
 #                   pod stejnym tagem.
-#   --tree          srovnani image s pracovni kopii se provede vzdy - pro image sestaveny z teto pracovni kopie,
-#                   u ktereho to skript sam nepozna (napr. --pull always hned po publikaci, nebo tag latest).
-#   --no-tree       srovnani s pracovni kopii se neprovede nikdy.
+#   --tree          srovnani entrypointu v image s pracovni kopii se provede vzdy - pro image sestaveny z teto
+#                   pracovni kopie, u ktereho to skript sam nepozna (napr. --pull always hned po publikaci, nebo
+#                   tag latest).
+#   --no-tree       srovnani entrypointu s pracovni kopii se neprovede nikdy.
 #                   Bez techto voleb se srovnava jen image, ktery pracovni kopii odpovida: mistni image
 #                   (--pull never) s tagem = verze pracovni kopie (obsah PWE/VERSION; stary image = FAIL).
 #                   Image s jinym tagem (PWE_IMAGE_TAG: jina verze, latest) a image stazeny z registru
 #                   (--pull always) by srovnani hlasilo jako chybny, i kdyz je v poradku: misto nej se
-#                   vypise "SKIP <image>: ..." a u vzorovych image se overi jen vnitrni soulad (VERSION tvaru
-#                   X.Y.Z = popisek version).
-#                   Srovnava se OBSAH souboru (kontrolni soucet a velikost), ne jen jejich seznam: image
-#                   sestaveny pred posledni zmenou enginu, vzoroveho webu nebo entrypointu = FAIL (make images).
+#                   vypise "SKIP <image>: ...". Srovnava se OBSAH souboru (kontrolni soucet a velikost).
+#                   Image webu z generatoru se s pracovni kopii srovnava vzdy - stavi se z ni v tomto behu.
+#   --no-web        image webu z generatoru se nestavi ani nekontroluji: jen zavislostni image. Skript pak
+#                   nepotrebuje perl ani docker buildx a do pracovni kopie nic nezapisuje.
 #
 # Co se kontroluje (prikazy bezi pres entrypoint image, bez site):
-#   vsechny image   kontejner se spusti; Perl moduly zakladu jdou nacist; programy a soubory zakladu existuji
+#   vsechny zavislostni image
+#                   kontejner se spusti; Perl moduly zakladu jdou nacist; programy a soubory zakladu existuji
 #                   (/usr/bin/sass, /usr/bin/identify, /usr/bin/convert, openssl, casova zona Europe/Prague);
-#                   popisek title = jmeno image. Jen u image, ktery odpovida pracovni kopii (viz --tree):
-#                   /usr/local/bin/entrypoint.sh = PWE/docker/entrypoint.sh pracovni kopie.
-#   zavislostni image (pwe-base, pwe-mariadb, pwe-mysql, pwe-postgres, pwe-debugger)
 #                   v image NENI kod enginu (/PWE/PWE neexistuje) ani zadny web (/PWE/webapps je prazdny);
-#                   ENV PWE_CONF_pwe_core=/PWE/PWE a zadne PWE_CONF_pwe_home ani PWE_PROFILE; popisek version
-#                   je prazdny (verzi enginu nesou jen image, ktere engine obsahuji)
+#                   ENV PWE_CONF_pwe_core=/PWE/PWE a zadne PWE_CONF_pwe_home ani PWE_PROFILE; popisek title =
+#                   jmeno image, popisek version je prazdny (verzi enginu rika az image webu souborem
+#                   /PWE/PWE/VERSION); proces bezi jako root (uzivatele nastavuje az image webu). Jen u image,
+#                   ktery odpovida pracovni kopii (viz --tree): /usr/local/bin/entrypoint.sh =
+#                   PWE/docker/entrypoint.sh pracovni kopie.
 #   pwe-base        convert a identify nad skutecnym obrazkem, sass prelozi scss, openssl a TZ funguji;
 #                   zadny ovladac databaze
 #   pwe-mariadb     DBD::mysql a DBD::MariaDB;   pwe-mysql   DBD::mysql;   pwe-postgres   DBD::Pg
 #                   (a zadny ovladac jineho profilu)
 #   pwe-debugger    vsechny tri ovladace, Perl::LanguageServer >= 2.6.2, perlcritic, perltidy, curl
-#   image vzorovych webu (pwe-example-static, pwe-example-mariadb, pwe-example-mysql, pwe-example-postgres)
-#                   vychazi ze zavislostniho image tehoz tagu (pwe-base, pwe-<profil>): jeho vrstvy jsou zacatkem
-#                   vrstev image (jen kdyz se zaklad kontroluje v tomtez behu; jinak SKIP);
-#                   ovladace databaze sveho zakladu (pwe-example-static zadny);
-#                   engine: perl -c pwe.fcgi; obsah /PWE (jen LICENSE, PWE a webapps) a /PWE/PWE (bez t/ a
-#                   docker/); popisky title a version = VERSION v image. Jen u image, ktery odpovida pracovni
-#                   kopii: VERSION a popisek version = PWE/VERSION; soubory enginu v image (seznam i obsah) =
-#                   pracovni kopie PWE/ bez t/, docker/ a bez toho, co vynechava .dockerignore (stary image nebo
-#                   polozka enginu mimo COPY v Dockerfile webu = FAIL);
-#                   vzorovy web (pwe-example-static: example.web, ostatni: example-db.web) tak, jak ho zalozilo
-#                   sestaveni: ENV PWE_CONF_pwe_home, PWE_PROFILE a PWE_CONF_pwe_development=0, pracovni adresar, soubory webu, prazdne
-#                   pracovni adresare, conf/database.conf -> <profil>.conf (pwe-example-static zadny),
-#                   v /PWE/webapps nic dalsiho; bez varovani entrypointu. Kontejner te kontroly bezi
-#                   s --read-only jen proto, aby entrypoint nemohl nic zalozit (adresare a symlink tak musi
-#                   pochazet ze sestaveni) - engine se v ni nespousti. U image, ktery odpovida pracovni kopii,
-#                   navic soubory vzoroveho webu (seznam i obsah) = pracovni kopie;
-#                   entrypoint pri startu serveru (FCGI_SOCKET_PATH) varuje, ze bezi vzorovy web (ukazka se
-#                   strankami prikladu dostupnymi komukoli - neni urcena pro verejny provoz)
-#   pwe-example-static
-#                   vychozi prikaz image obslouzi jeden request v rezimu CGI a vrati stranku vzoroveho webu
-#                   (HTML, bez chyby v logu) - jednou bezne a jednou s korenovym souborovym systemem jen pro
-#                   cteni: --read-only a tmpfs pres pracovni adresare webu (ramdisk, sessions, uploadfile, log),
-#                   do kterych engine zapisuje. Jen s --read-only, bez zapisovatelnych pracovnich adresaru,
-#                   engine request neobslouzi.
-#   pwe-example-mariadb, pwe-example-mysql, pwe-example-postgres
-#                   bez databaze (kontroly bezi bez site) se overi jen to, co bez ni jde: vychozi prikaz image
+#   image webu z generatoru (web-static nad pwe-base, web-mariadb nad pwe-mariadb)
+#                   generator web zalozi a jeho Dockerfile se nad kontrolovanym image sestavi; kontejner se
+#                   spusti; vrstvy zakladniho image jsou zacatkem vrstev image webu;
+#                   engine: perl -c pwe.fcgi; obsah /PWE (jen LICENSE, PWE a webapps) a /PWE/PWE (bez t/, docker/
+#                   a tools/); VERSION = PWE/VERSION; soubory enginu v image (seznam i obsah) = pracovni kopie
+#                   PWE/ bez t/, docker/, tools/ a bez toho, co vynechava .dockerignore (polozka enginu mimo COPY
+#                   v sablone Dockerfile webu = FAIL); popisky title = nazev webu, base.name = zakladni image;
+#                   sestaveni: ENV PWE_CONF_pwe_home, PWE_PROFILE a PWE_CONF_pwe_development=0, pracovni adresar,
+#                   soubory webu, prazdne pracovni adresare, conf/database.conf -> <profil>.conf (web bez
+#                   databaze zadny), v /PWE/webapps nic dalsiho. Kontejner te kontroly bezi s --read-only jen
+#                   proto, aby entrypoint nemohl nic zalozit (adresare a symlink tak musi pochazet ze sestaveni)
+#                   - engine se v ni nespousti; soubory webu v image (seznam i obsah) = web z generatoru bez
+#                   toho, co vynechava .dockerignore; entrypoint pri startu serveru (FCGI_SOCKET_PATH) nic
+#                   nevypise;
+#                   proces nebezi jako root: uid a gid 10001 (USER v Dockerfile webu), zapisovatelne jsou jen
+#                   pracovni adresare webu (ramdisk, sessions, uploadfile, log), ne kod enginu, kod webu ani conf/
+#   web-static      vychozi prikaz image obslouzi jeden request v rezimu CGI a vrati stranku webu (HTML, bez
+#                   chyby v logu) - jednou bezne a jednou s korenovym souborovym systemem jen pro cteni:
+#                   --read-only a tmpfs pres pracovni adresare webu (ramdisk, sessions, uploadfile, log), do
+#                   kterych engine zapisuje. Jen s --read-only, bez zapisovatelnych pracovnich adresaru, engine
+#                   request neobslouzi.
+#   web-mariadb     bez databaze (kontroly bezi bez site) se overi jen to, co bez ni jde: vychozi prikaz image
 #                   nacte konfiguraci profilu a ovladac a skonci az na pripojeni k databazi
-#                   ("Connect to <profil> dbid:db1 ..." a "Unable connect to db1"). Beh s --read-only se
-#                   u databazovych profilu neoveruje: bez databaze engine skonci driv, nez do pracovnich
-#                   adresaru zapise, takze by kontrola prosla i bez nich a nic by nerekla.
+#                   ("Connect to mariadb dbid:db1 ..." a "Unable connect to db1"). Beh s --read-only se
+#                   u webu s databazi neoveruje: bez databaze engine skonci driv, nez do pracovnich adresaru
+#                   zapise, takze by kontrola prosla i bez nich a nic by nerekla.
 #
 # Vystup: jeden radek na kontrolu, "OK   <image>: <popis>" nebo "FAIL <image>: <popis>" a pod nim odsazeny
 # duvod (vystup prikazu); "SKIP <image>: <popis>" = kontrola se neprovadi (duvod pod nim). V GitHub Actions
 # se k selhani prida anotace ::error a k preskocene kontrole ::warning.
-# Navratovy kod: 0 = vsechny kontroly prosly, 1 = aspon jedna selhala, 2 = spatne pouziti nebo chybi docker.
+# Navratovy kod: 0 = vsechny kontroly prosly, 1 = aspon jedna selhala, 2 = spatne pouziti, chybi docker nebo
+# (pro image webu z generatoru) perl.
 set -u
 # shellcheck disable=SC1007   # "CDPATH= cd": prazdny CDPATH jen pro tento prikaz (jinak cd vypisuje cil na stdout)
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
 # shellcheck source-path=SCRIPTDIR source=lib/images.sh disable=SC1091
 . "$ROOT/PWE/tools/lib/images.sh"
 
-# Vsechny image v poradi kontrol: zavislostni image, pak image vzorovych webu (pwe_image_names).
+# Vsechny image v poradi kontrol (pwe_image_names).
 ALL_IMAGES="$(pwe_image_names all | tr '\n' ' ')"
 ALL_IMAGES="${ALL_IMAGES% }"
 
-# Vzorovy web, ktery image vzoroveho webu obsahuje (pwe-example-static bez databaze, ostatni s databazi).
-STATIC_WEB="example.web"
-DB_WEB="example-db.web"
+# Docasny web z generatoru a jeho image (kontroly image webu): nazev webu i tag image nesou cislo procesu,
+# soubezne behy nad stejnou pracovni kopii se tak nepotkaji.
+WEB_PREFIX="pwe-smoke-$$"
+WEB_IMAGE_REPO="pwe-smoke-web"
 
 # Polozky korene enginu (PWE/), ktere do image nepatri: testy, sestaveni zavislostnich image a nastroje
 # pro vyvojare (bezi na hostiteli nebo nad namountovanym repozitarem, engine je za behu nepotrebuje). Stejny seznam ma
@@ -124,6 +133,7 @@ usage() {
 PLATFORM=""
 PULL="never"
 TREE="auto"
+WEB_CHECKS=1
 IMAGES=()
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -137,18 +147,20 @@ while [ $# -gt 0 ]; do
         --pull=*)     PULL="${1#--pull=}"; shift ;;
         --tree)       TREE="always"; shift ;;
         --no-tree)    TREE="never"; shift ;;
+        --no-web)     WEB_CHECKS=0; shift ;;
         -h | --help)  usage; exit 0 ;;
         -*)           echo "Neznama volba $1 (napoveda: $0 --help)" >&2; exit 2 ;;
         *)
-            # jmeno image, nebo jmeno bez predpony "pwe-" (= cil sestaveni: base, mariadb, example-static...)
+            # jmeno image, nebo jmeno bez predpony "pwe-" (= cil sestaveni: base, mariadb, debugger...)
             name="$1"
             case " $ALL_IMAGES " in
                 *" $name "*) ;;
                 *" pwe-$name "*) name="pwe-$name" ;;
                 *)
                     case "$1" in
-                        pwe) echo "Image pwe (jen engine) byl zrusen: engine je soucasti image webu (pwe-example-*). Image: $ALL_IMAGES" >&2 ;;
-                        static | pwe-static) echo "Image pwe-static byl zrusen: web bez databaze bezi nad pwe-base, vzorovy web bez databaze je pwe-example-static. Image: $ALL_IMAGES" >&2 ;;
+                        pwe) echo "Image pwe (jen engine) byl zrusen: engine se do image webu kopiruje z repozitare (webapps/<web>/Dockerfile). Image: $ALL_IMAGES" >&2 ;;
+                        static | pwe-static) echo "Image pwe-static byl zrusen: web bez databaze bezi nad pwe-base. Image: $ALL_IMAGES" >&2 ;;
+                        example-* | pwe-example-*) echo "Image pwe-${1#pwe-} byl zrusen: image webu se stavi Dockerfilem webu (webapps/<web>/Dockerfile) nad zavislostnim image. Image: $ALL_IMAGES" >&2 ;;
                         *) echo "Neznamy image $1 (image: $ALL_IMAGES)" >&2 ;;
                     esac
                     exit 2
@@ -170,8 +182,8 @@ case "$PLATFORM" in
     */*) ;;
     *) echo "--platform: neplatna hodnota '$PLATFORM' (napr. linux/amd64 nebo linux/arm64)" >&2; exit 2 ;;
 esac
-# Poradi kontrol je vzdy poradi ALL_IMAGES (zavislostni image pred image vzorovych webu - ty se s nimi
-# srovnavaji), kazdy image jednou, i kdyz je na prikazove radce v jinem poradi nebo vickrat.
+# Poradi kontrol je vzdy poradi ALL_IMAGES, kazdy image jednou, i kdyz je na prikazove radce v jinem poradi
+# nebo vickrat.
 if [ ${#IMAGES[@]} -eq 0 ]; then
     read -r -a IMAGES <<< "$ALL_IMAGES"
 else
@@ -193,10 +205,34 @@ REGISTRY="$(pwe_image_registry)"
 TAG="$(pwe_image_tag)" || exit 2
 VERSION="$(pwe_image_version)" || exit 2
 
-# Srovnani image s pracovni kopii (PWE/VERSION, soubory enginu a vzoroveho webu, entrypoint) ma smysl jen u image,
-# ktery z ni pochazi: --tree ho vynuti, --no-tree vypne, jinak se srovnava mistni image (--pull never) s tagem,
-# pod kterym image stavi tato pracovni kopie (verze z PWE/VERSION - stejne jako build-images.sh). Tag latest
-# ma sice kazde sestaveni taky, ale v lokalnim Dockeru muze byt i stazeny z registru - bez --tree se nesrovnava.
+# web_profile_of <zavislostni image> - profil webu z generatoru, ktery se nad image stavi a kontroluje
+# (static = web bez databaze); prazdne = nad timto image se zadny web nestavi
+web_profile_of() {
+    case "$1" in
+        pwe-base)    echo "static" ;;
+        pwe-mariadb) echo "mariadb" ;;
+        *)           echo "" ;;
+    esac
+}
+
+# Image webu z generatoru, ktere tento beh sestavi a zkontroluje (web-<profil>; prazdne = zadny).
+WEB_PLANNED=""
+if [ "$WEB_CHECKS" = 1 ]; then
+    for name in "${IMAGES[@]}"; do
+        profile="$(web_profile_of "$name")"
+        [ -n "$profile" ] && WEB_PLANNED="$WEB_PLANNED web-$profile"
+    done
+    WEB_PLANNED="${WEB_PLANNED# }"
+fi
+if [ -n "$WEB_PLANNED" ] && ! command -v perl >/dev/null 2>&1; then
+    echo "[smoke-images] chybi prikaz perl: generator webu PWE/tools/new-webapp.pl bezi na hostiteli (bez image webu z generatoru: --no-web)" >&2
+    exit 2
+fi
+
+# Srovnani entrypointu v image s pracovni kopii ma smysl jen u image, ktery z ni pochazi: --tree ho vynuti,
+# --no-tree vypne, jinak se srovnava mistni image (--pull never) s tagem, pod kterym image stavi tato pracovni
+# kopie (verze z PWE/VERSION - stejne jako build-images.sh). Tag latest ma sice kazde sestaveni taky, ale
+# v lokalnim Dockeru muze byt i stazeny z registru - bez --tree se nesrovnava.
 COMPARE_TREE=1
 TREE_WHY=""
 case "$TREE" in
@@ -217,7 +253,24 @@ case "$TREE" in
 esac
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/smoke-images.XXXXXX")" || exit 2
-trap 'rm -rf "$TMP"' EXIT
+
+# Docasne weby (nazvy adresaru ve webapps/) a image webu, ktere tento beh zalozil. web_build je sem zapisuje
+# pred zalozenim, uklid tak probehne i po chybe nebo preruseni uprostred.
+WEBS_MADE=""
+IMAGES_MADE=""
+cleanup() {
+    local x
+    for x in $WEBS_MADE; do
+        case "$x" in
+            "$WEB_PREFIX"-*.web) rm -rf "$ROOT/webapps/$x" ;;
+        esac
+    done
+    for x in $IMAGES_MADE; do
+        docker image rm -f "$x" >/dev/null 2>&1 || true
+    done
+    rm -rf "$TMP"
+}
+trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
@@ -263,9 +316,18 @@ skip() {
     return 0
 }
 
-# image_ref <image> - cele jmeno image vcetne registru a tagu
+# image_ref <image> - cele jmeno image vcetne registru a tagu; u image webu z generatoru (web-<profil>)
+# jmeno docasneho image v lokalnim Dockeru
 image_ref() {
-    printf '%s/%s:%s\n' "$REGISTRY" "$1" "$TAG"
+    case "$1" in
+        web-*) printf '%s:%s-%s\n' "$WEB_IMAGE_REPO" "$$" "${1#web-}" ;;
+        *)     printf '%s/%s:%s\n' "$REGISTRY" "$1" "$TAG" ;;
+    esac
+}
+
+# web_name <web-profil> - nazev docasneho webu z generatoru (adresar ve webapps/)
+web_name() {
+    printf '%s-%s.web\n' "$WEB_PREFIX" "${1#web-}"
 }
 
 # image_label <image> <popisek> - hodnota popisku image (prazdna, kdyz popisek chybi)
@@ -296,11 +358,32 @@ machine_of() {
     esac
 }
 
-# image_ready <image> - pripravi image (--pull always: docker pull) a overi, ze je v lokalnim Dockeru,
-# ze se z nej kontejner spusti a ze bezi na pozadovane platforme. Vraci 1, kdyz dalsi kontroly image
-# nemaji smysl (image chybi nebo nejde spustit) - misto rady stejnych selhani je pak jen jedno.
-image_ready() {
+# image_runs <image> - z image se spusti kontejner a bezi na pozadovane platforme. Vraci 1, kdyz dalsi
+# kontroly image nemaji smysl (image nejde spustit) - misto rady stejnych selhani je pak jen jedno.
+image_runs() {
     local name="$1" ref out rc machine want id
+    ref="$(image_ref "$name")"
+    machine="$(docker run "${RUN_ARGS[@]}" "$ref" uname -m 2> "$TMP/run.err")"
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+        out="$(cat "$TMP/run.err")"
+        fail "$name" "kontejner se spusti pres entrypoint image" "${out:-docker run skoncil kodem $rc bez vystupu}"
+        return 1
+    fi
+    want="$(machine_of "$PLATFORM")"
+    if [ -n "$want" ] && [ "$machine" != "$want" ]; then
+        fail "$name" "kontejner bezi na platforme $PLATFORM" "uname -m vratil '$machine', ocekavano '$want'"
+        return 1
+    fi
+    id="$(docker image inspect --format '{{.Id}}' "$ref" 2>/dev/null | cut -c1-19)"
+    ok "$name" "kontejner se spusti pres entrypoint image ($machine, ${id:-id neznamo})"
+    return 0
+}
+
+# image_ready <image> - pripravi zavislostni image (--pull always: docker pull) a overi, ze je v lokalnim
+# Dockeru a ze z nej kontejner bezi (image_runs). Vraci 1, kdyz dalsi kontroly image nemaji smysl.
+image_ready() {
+    local name="$1" ref out rc
     ref="$(image_ref "$name")"
     if [ "$PULL" = "always" ]; then
         if [ -n "$PLATFORM" ]; then
@@ -318,22 +401,7 @@ image_ready() {
             "$ref neni v lokalnim Dockeru (sestaveni: make images; image z registru: --pull always)"
         return 1
     fi
-
-    machine="$(docker run "${RUN_ARGS[@]}" "$ref" uname -m 2> "$TMP/run.err")"
-    rc=$?
-    if [ "$rc" -ne 0 ]; then
-        out="$(cat "$TMP/run.err")"
-        fail "$name" "kontejner se spusti pres entrypoint image" "${out:-docker run skoncil kodem $rc bez vystupu}"
-        return 1
-    fi
-    want="$(machine_of "$PLATFORM")"
-    if [ -n "$want" ] && [ "$machine" != "$want" ]; then
-        fail "$name" "kontejner bezi na platforme $PLATFORM" "uname -m vratil '$machine', ocekavano '$want'"
-        return 1
-    fi
-    id="$(docker image inspect --format '{{.Id}}' "$ref" 2>/dev/null | cut -c1-19)"
-    ok "$name" "kontejner se spusti pres entrypoint image ($machine, ${id:-id neznamo})"
-    return 0
+    image_runs "$name"
 }
 
 # Perl: vsechny moduly z argumentu jdou nacist (vypise kazdy, ktery nejde, a proc) ...
@@ -467,6 +535,11 @@ check_deps_only() {
     check_no_web "$1"
     check_deps_env "$1"
     check_deps_labels "$1"
+    # uzivatele nastavuje az image webu (USER 10001:10001 v sablone Dockerfile webu): vyvojovy stack a nastroje
+    # bezi v zavislostnim image nad namountovanou pracovni kopii a zapisuji do jejich adresaru ramdisk/ a log/
+    # shellcheck disable=SC2016
+    check "$1" "zavislostni image bezi jako root (uzivatele nastavuje az image webu)" sh -c '
+        [ "$(id -u)" = 0 ] || { echo "proces bezi pod uid $(id -u) - instrukce USER patri do Dockerfile webu, ne do zavislostniho image"; exit 1; }'
 }
 
 # dockerignore_filter <soubor .dockerignore> - ze seznamu cest na vstupu (relativne ke koreni repozitare)
@@ -578,17 +651,17 @@ compare_lists() {
     fi
     if [ -s "$TMP/only-tree.lst" ]; then
         reason="${reason:+$reason
-}v image chybi (jsou v pracovni kopii; image je starsi, nebo polozku nekopiruje Dockerfile webu):
+}v image chybi (jsou v pracovni kopii; polozku nekopiruje Dockerfile webu - sablona v PWE/tools/new-webapp.pl):
 $(list_head "$TMP/only-tree.lst")"
     fi
     if [ -s "$TMP/only-image.lst" ]; then
         reason="${reason:+$reason
-}v image navic (v pracovni kopii nejsou, nebo do image nepatri - t/, docker/, .dockerignore; image je starsi, nebo je chyba v Dockerfile webu):
+}v image navic (v pracovni kopii nejsou, nebo do image nepatri - t/, docker/, tools/, .dockerignore; chyba v Dockerfile webu):
 $(list_head "$TMP/only-image.lst")"
     fi
     if [ -s "$TMP/differ.lst" ]; then
         reason="${reason:+$reason
-}v image maji jiny obsah nez v pracovni kopii (image je starsi nez posledni zmena - sestav znovu: make images):
+}v image maji jiny obsah nez v pracovni kopii (pracovni kopie se behem kontroly zmenila - spust kontroly znovu):
 $(list_head "$TMP/differ.lst")"
     fi
     fail "$name" "$desc" "$reason"
@@ -649,11 +722,11 @@ engine_find_prune() {
 }
 engine_find_prune
 
-# check_engine_files <image> - soubory enginu v image (seznam i obsah) musi odpovidat pracovni kopii: PWE/ bez
-# t/ (testy) a docker/ (sestaveni zavislostnich image) a bez toho, co z kontextu buildu vynechava .dockerignore.
-# Odhali polozku enginu, kterou Dockerfile webu nekopiruje, i image sestaveny ze starsiho stavu.
+# check_engine_files <image webu> - soubory enginu v image (seznam i obsah) musi odpovidat pracovni kopii: PWE/
+# bez t/ (testy), docker/ (sestaveni zavislostnich image) a tools/ (nastroje pro vyvojare) a bez toho, co
+# z kontextu buildu vynechava .dockerignore. Odhali polozku enginu, kterou sablona Dockerfile webu nekopiruje.
 check_engine_files() {
-    local name="$1" desc="soubory enginu v /PWE/PWE = pracovni kopie PWE/ (seznam i obsah; bez t/, docker/ a .dockerignore)"
+    local name="$1" desc="soubory enginu v /PWE/PWE = pracovni kopie PWE/ (seznam i obsah; bez t/, docker/, tools/ a .dockerignore)"
     image_file_sums "$name" /PWE/PWE "$desc" || return 0
     sums_list "" < "$TMP/image.raw" > "$TMP/image.lst"
     (cd "$ROOT" && find PWE "${ENGINE_PRUNE[@]}" \( -type f -o -type l \) -print) \
@@ -661,47 +734,44 @@ check_engine_files() {
     compare_lists "$name" "$desc" "$ROOT/PWE"
 }
 
-# check_web_files <image> <web> - soubory vzoroveho webu v image (seznam i obsah) musi odpovidat pracovni kopii
+# check_web_files <image webu> <web> - soubory webu v image (seznam i obsah) musi odpovidat webu z generatoru
 # webapps/<web> bez toho, co vynechava .dockerignore (docasne adresare, conf/database.conf, conf/local.env).
 # Symlink conf/database.conf v image zaklada az Dockerfile webu - do srovnani se nepocita (jeho pritomnost
-# overuje check_sample_web).
+# overuje check_web_state).
+TAB="$(printf '\t')"
 check_web_files() {
     local name="$1" web="$2" desc
-    desc="soubory vzoroveho webu v /PWE/webapps/$web = pracovni kopie webapps/$web (seznam i obsah; bez .dockerignore)"
+    desc="soubory webu v /PWE/webapps/$web = web z generatoru webapps/$web (seznam i obsah; bez .dockerignore)"
     image_file_sums "$name" "/PWE/webapps/$web" "$desc" || return 0
-    sums_list "" < "$TMP/image.raw" | LC_ALL=C grep -v '^conf/database\.conf	' > "$TMP/image.lst"
+    sums_list "" < "$TMP/image.raw" | LC_ALL=C grep -v "^conf/database\.conf$TAB" > "$TMP/image.lst"
     (cd "$ROOT" && find "webapps/$web" \( -type f -o -type l \) -print 2>/dev/null) \
         | dockerignore_filter "$ROOT/.dockerignore" | tree_sums "webapps/$web/" > "$TMP/tree.lst"
     compare_lists "$name" "$desc" "$ROOT/webapps/$web"
 }
 
-# check_engine_labels <image> <verze> <odkud verze je> - popisky image s enginem: title a verze enginu (tag
-# <verze> nesmi ukazovat na jiny kod); commit a cas buildu se jen vypisuji (lokalni build z rozpracovaneho
-# stromu commit nema)
-check_engine_labels() {
-    local name="$1" want="$2" source="$3" title version revision created reason=""
+# check_web_labels <image webu> <web> <zakladni image> - popisky ze sablony Dockerfile webu: title = nazev webu
+# a base.name = image, nad kterym je image webu sestaveny (popisky zakladniho image o image webu neplati)
+check_web_labels() {
+    local name="$1" web="$2" base="$3" title base_name want reason=""
     title="$(image_label "$name" org.opencontainers.image.title)"
-    version="$(image_label "$name" org.opencontainers.image.version)"
-    if [ "$title" != "$name" ]; then
-        reason="popisek org.opencontainers.image.title je '$title', ocekavano '$name'"
+    base_name="$(image_label "$name" org.opencontainers.image.base.name)"
+    want="$(image_ref "$base")"
+    if [ "$title" != "$web" ]; then
+        reason="popisek org.opencontainers.image.title je '$title', ocekavano '$web'"
     fi
-    if [ "$version" != "$want" ]; then
+    if [ "$base_name" != "$want" ]; then
         reason="${reason:+$reason
-}popisek org.opencontainers.image.version je '$version', ocekavano '$want' ($source)"
+}popisek org.opencontainers.image.base.name je '$base_name', ocekavano '$want'"
     fi
-    revision="$(image_label "$name" org.opencontainers.image.revision)"
-    created="$(image_label "$name" org.opencontainers.image.created)"
     if [ -z "$reason" ]; then
-        ok "$name" "popisky image: title=$name, version=$want (revision=${revision:-neuvedena}, created=${created:-neuveden})"
+        ok "$name" "popisky image: title=$web, base.name=$want"
     else
-        fail "$name" "popisky image: title=$name, version=$want" "$reason"
+        fail "$name" "popisky image: title=$web, base.name=$want" "$reason"
     fi
 }
 
-# check_engine_version <image> - verze enginu v image (/PWE/PWE/VERSION) a popisky image. Image, ktery odpovida
-# pracovni kopii (COMPARE_TREE), se s ni srovna: VERSION a popisek version = PWE/VERSION, soubory enginu.
-# U ostatnich (image jine verze, tag latest, image z registru) se overi jen vnitrni soulad image: VERSION ma
-# tvar X.Y.Z a popisek version rika totez.
+# check_engine_version <image webu> - verze enginu v image (/PWE/PWE/VERSION) = PWE/VERSION pracovni kopie,
+# ze ktere se image v tomto behu sestavil
 check_engine_version() {
     local name="$1" image_version out rc
     image_version="$(docker run "${RUN_ARGS[@]}" "$(image_ref "$name")" cat /PWE/PWE/VERSION 2> "$TMP/version.err")"
@@ -712,24 +782,11 @@ check_engine_version() {
         return 0
     fi
     image_version="$(printf '%s' "$image_version" | tr -d '[:space:]')"
-
-    if [ "$COMPARE_TREE" = 1 ]; then
-        if [ "$image_version" = "$VERSION" ]; then
-            ok "$name" "VERSION = $VERSION (PWE/VERSION pracovni kopie)"
-        else
-            fail "$name" "VERSION = $VERSION (PWE/VERSION pracovni kopie)" "v image je verze $image_version, v pracovni kopii $VERSION"
-        fi
-        check_engine_labels "$name" "$VERSION" "PWE/VERSION"
-        check_engine_files "$name"
-        return 0
-    fi
-
-    if [[ "$image_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-        ok "$name" "VERSION v image = $image_version (tvar X.Y.Z)"
+    if [ "$image_version" = "$VERSION" ]; then
+        ok "$name" "VERSION = $VERSION (PWE/VERSION pracovni kopie)"
     else
-        fail "$name" "VERSION v image ma tvar X.Y.Z" "v image je verze '$image_version'"
+        fail "$name" "VERSION = $VERSION (PWE/VERSION pracovni kopie)" "v image je verze $image_version, v pracovni kopii $VERSION"
     fi
-    check_engine_labels "$name" "$image_version" "VERSION v image"
 }
 
 # image_layers <image> - vypise vrstvy image (RootFS.Layers), jednu na radek; navratovy kod = kod dockeru
@@ -737,29 +794,12 @@ image_layers() {
     docker image inspect --format '{{range .RootFS.Layers}}{{println .}}{{end}}' "$(image_ref "$1")" 2>/dev/null | LC_ALL=C grep -v '^$'
 }
 
-# check_base_layers <image vzoroveho webu> <zakladni image> - image vzoroveho webu vychazi ze zavislostniho
-# image tehoz tagu: vrstvy zakladu jsou zacatkem jeho vrstev. Rozdil = image nepochazeji z jednoho sestaveni
-# (vzorovy image sestaven nad starsim zakladem, nebo po zmene zakladu sestaven jen nektery cil). Srovnava se
-# jen tehdy, kdyz se v tomto behu kontroluje i zaklad (ten je pak overeny a pri --pull always cerstve
-# stazeny); jinak SKIP.
-READY_IMAGES=" "
+# check_base_layers <image webu> <zakladni image> - image webu vychazi z kontrolovaneho zavislostniho image:
+# vrstvy zakladu jsou zacatkem jeho vrstev. Rozdil = sestaveni vzalo jiny image tehoz jmena (napr. builder,
+# ktery lokalni image nevidi, ho stahl z registru).
 check_base_layers() {
     local name="$1" base="$2" desc n
-    desc="vychazi z image $base tehoz tagu (vrstvy zakladu jsou zacatkem vrstev image)"
-    case " ${IMAGES[*]} " in
-        *" $base "*) ;;
-        *)
-            skip "$name" "$desc" "image $base se v tomto behu nekontroluje (srovnani: spust bez vyberu image, nebo pridej $base)"
-            return 0
-            ;;
-    esac
-    case "$READY_IMAGES" in
-        *" $base "*) ;;
-        *)
-            skip "$name" "$desc" "image $base neni k dispozici (viz jeho kontroly vyse)"
-            return 0
-            ;;
-    esac
+    desc="vychazi z kontrolovaneho image $base (vrstvy zakladu jsou zacatkem vrstev image)"
     image_layers "$base" > "$TMP/base.layers"
     image_layers "$name" > "$TMP/image.layers"
     n="$(wc -l < "$TMP/base.layers" | tr -d '[:space:]')"
@@ -767,7 +807,7 @@ check_base_layers() {
         && [ "$(head -n "$n" "$TMP/image.layers")" = "$(cat "$TMP/base.layers")" ]; then
         ok "$name" "$desc: $n vrstev zakladu"
     else
-        fail "$name" "$desc" "vrstvy image $(image_ref "$base") nejsou zacatkem vrstev image $(image_ref "$name") - image nepochazeji z jednoho sestaveni; sestav znovu vsechny: make images
+        fail "$name" "$desc" "vrstvy image $(image_ref "$base") nejsou zacatkem vrstev image $(image_ref "$name") - sestaveni vzalo jiny zaklad (builder s ovladacem docker: PWE_SMOKE_BUILDER)
 vrstvy zakladu ($n):
 $(list_head "$TMP/base.layers")
 vrstvy image:
@@ -775,9 +815,9 @@ $(list_head "$TMP/image.layers")"
     fi
 }
 
-# check_engine <image> - kontroly kodu enginu v image vzoroveho webu
+# check_engine <image webu> <web> <zakladni image> - kontroly kodu enginu v image webu
 check_engine() {
-    local name="$1"
+    local name="$1" web="$2" base="$3"
     check "$name" "perl -c pwe.fcgi" perl -c /PWE/PWE/pwe.fcgi
     # (SC2086: seznam ENGINE_EXCLUDES se ma rozdelit na jednotlive argumenty)
     # shellcheck disable=SC2016,SC2086
@@ -797,16 +837,18 @@ check_engine() {
         [ -z "$others" ] || { echo "v /PWE je krome LICENSE, PWE a webapps jeste: $others"; rc=1; }
         exit $rc' sh $ENGINE_EXCLUDES
     check_engine_version "$name"
+    check_web_labels "$name" "$web" "$base"
+    check_engine_files "$name"
 }
 
-# check_sample_web <image vzoroveho webu> <web> <profil> - vzorovy web v image tak, jak ho zalozilo sestaveni.
-# Kontejner bezi s korenovym souborovym systemem jen pro cteni (--read-only) jen proto, aby entrypoint nemohl
-# nic zalozit: pracovni adresare a symlink conf/database.conf tak musi byt v image uz ze sestaveni. Engine
-# se tu NESPOUSTI - kontrola nerika, ze image s --read-only obslouzi request (to overuje
-# check_static_request ro: s --read-only musi byt pracovni adresare webu zapisovatelne, napr. tmpfs).
-check_sample_web() {
+# check_web_state <image webu> <web> <profil> - web v image tak, jak ho zalozilo sestaveni. Kontejner bezi
+# s korenovym souborovym systemem jen pro cteni (--read-only) jen proto, aby entrypoint nemohl nic zalozit:
+# pracovni adresare a symlink conf/database.conf tak musi byt v image uz ze sestaveni. Engine se tu NESPOUSTI
+# - kontrola nerika, ze image s --read-only obslouzi request (to overuje check_static_request ro: s --read-only
+# musi byt pracovni adresare webu zapisovatelne, napr. tmpfs).
+check_web_state() {
     local name="$1" web="$2" profile="$3" out rc desc
-    desc="vzorovy web $web ze sestaveni (--read-only: entrypoint nic nezalozi): ENV, pracovni adresar, soubory, pracovni adresare, conf/database.conf, bez varovani entrypointu"
+    desc="web $web ze sestaveni (--read-only: entrypoint nic nezalozi): ENV, pracovni adresar, soubory, pracovni adresare, conf/database.conf, bez varovani entrypointu"
     # shellcheck disable=SC2016
     out="$(docker run "${RUN_ARGS[@]}" --read-only "$(image_ref "$name")" sh -c '
         web="$1"; profile="$2"; home="/PWE/webapps/$web"; rc=0
@@ -841,26 +883,21 @@ check_sample_web() {
     else
         fail "$name" "$desc" "${out:-prikaz skoncil kodem $rc bez vystupu}"
     fi
-    check_sample_warning "$name" "$web"
-    if [ "$COMPARE_TREE" = 1 ]; then
-        check_web_files "$name" "$web"
-    fi
+    check_web_files "$name" "$web"
 }
 
-# check_sample_warning <image vzoroveho webu> <web> - entrypoint pri startu serveru (nastavena FCGI_SOCKET_PATH)
-# varuje, ze bezi vzorovy web zapeceny v image: ukazka se strankami prikladu dostupnymi komukoli - neni urcena
-# pro verejny provoz. Misto enginu se spousti "true": varovani vypisuje entrypoint jeste pred prikazem,
-# server se tak nemusi startovat ani zastavovat. Ocekava se prave jeden radek - prave toto varovani.
-check_sample_warning() {
-    local name="$1" web="$2" desc out rc prefix
-    desc="entrypoint pri startu serveru (FCGI_SOCKET_PATH) varuje, ze bezi vzorovy web $web (neni urcen pro verejny provoz)"
-    prefix="[entrypoint] VAROVANI: bezi vzorovy web $web "
+# check_server_start <image webu> - entrypoint pri startu serveru (nastavena FCGI_SOCKET_PATH) nic nevypise:
+# varuje jen na nesoulad profilu, konfigurace webu a ovladace, a ten image ze sestaveni nema. Misto enginu se
+# spousti "true" - entrypoint bezi pred prikazem, server se tak nemusi startovat ani zastavovat.
+check_server_start() {
+    local name="$1" desc out rc
+    desc="entrypoint pri startu serveru (FCGI_SOCKET_PATH) nic nevypise (zadne varovani)"
     out="$(docker run "${RUN_ARGS[@]}" -e FCGI_SOCKET_PATH=:7779 "$(image_ref "$name")" true 2>&1)"
     rc=$?
-    if [ "$rc" -eq 0 ] && [ "${out#"$prefix"}" != "$out" ] && [ "${out%$'\n'*}" = "$out" ]; then
+    if [ "$rc" -eq 0 ] && [ -z "$out" ]; then
         ok "$name" "$desc"
     else
-        fail "$name" "$desc" "ocekavan jediny radek \"${prefix}...\" a kod 0; kod $rc, vystup:
+        fail "$name" "$desc" "ocekavan prazdny vystup a kod 0; kod $rc, vystup:
 ${out:-(zadny)}"
     fi
 }
@@ -873,7 +910,7 @@ readonly_args() {
     local home="/PWE/webapps/$1" dir
     RO_ARGS=(--read-only)
     for dir in ramdisk sessions uploadfile log; do
-        RO_ARGS+=(--tmpfs "$home/$dir")
+        RO_ARGS+=(--tmpfs "$home/$dir:uid=10001,gid=10001")      # tmpfs patri rootovi; engine bezi pod uid 10001
     done
 }
 
@@ -897,18 +934,18 @@ cgi_output() {
     sed -n '1,15s/^/  /p' "$TMP/cgi.err"
 }
 
-# check_static_request <image> [ro] - image vzoroveho webu bez databaze: vychozi prikaz image vrati stranku
-# vzoroveho webu (jeden request CGI). S argumentem "ro" bezi kontejner s korenovym souborovym systemem jen
-# pro cteni a s pracovnimi adresari webu jako tmpfs (readonly_args): overuje, ze image v tomto rezimu request
-# opravdu obslouzi a ze engine nezapisuje jinam nez do pracovnich adresaru.
+# check_static_request <image webu> <web> [ro] - image webu bez databaze: vychozi prikaz image vrati stranku
+# webu (jeden request CGI). S argumentem "ro" bezi kontejner s korenovym souborovym systemem jen pro cteni
+# a s pracovnimi adresari webu jako tmpfs (readonly_args): overuje, ze image v tomto rezimu request opravdu
+# obslouzi a ze engine nezapisuje jinam nez do pracovnich adresaru.
 check_static_request() {
-    local name="$1" mode="${2:-}" desc rc reason=""
+    local name="$1" web="$2" mode="${3:-}" desc rc reason=""
     if [ "$mode" = ro ]; then
-        desc="vychozi prikaz image s korenovym souborovym systemem jen pro cteni (--read-only, pracovni adresare webu jako tmpfs): jeden request v rezimu CGI vrati stranku vzoroveho webu $STATIC_WEB"
-        readonly_args "$STATIC_WEB"
+        desc="vychozi prikaz image s korenovym souborovym systemem jen pro cteni (--read-only, pracovni adresare webu jako tmpfs): jeden request v rezimu CGI vrati stranku webu $web"
+        readonly_args "$web"
         run_default_cmd "$name" "${RO_ARGS[@]}"
     else
-        desc="vychozi prikaz image: jeden request v rezimu CGI vrati stranku vzoroveho webu $STATIC_WEB"
+        desc="vychozi prikaz image: jeden request v rezimu CGI vrati stranku webu $web"
         run_default_cmd "$name"
     fi
     rc=$?
@@ -943,10 +980,9 @@ $(cgi_output)"
     fi
 }
 
-# check_db_start <image vzoroveho webu> <profil> - databazovy profil bez databaze (kontroly bezi bez site):
-# vychozi prikaz image musi dojit az k pripojeni k databazi - nacist web, konfiguraci profilu
-# (conf/database.conf -> <profil>.conf) i ovladac - a teprve na nem skoncit. Jeden pokus o pripojeni
-# (trayconnect=1), at se neceka.
+# check_db_start <image webu> <profil> - web s databazi bez databaze (kontroly bezi bez site): vychozi prikaz
+# image musi dojit az k pripojeni k databazi - nacist web, konfiguraci profilu (conf/database.conf ->
+# <profil>.conf) i ovladac - a teprve na nem skoncit. Jeden pokus o pripojeni (trayconnect=1), at se neceka.
 check_db_start() {
     local name="$1" profile="$2" desc rc reason=""
     desc="vychozi prikaz image bez databaze: engine nacte konfiguraci a ovladac profilu $profile a skonci az na pripojeni"
@@ -975,47 +1011,111 @@ $(cgi_output)"
     fi
 }
 
-# check_example <image vzoroveho webu> <web> <profil> <zakladni image> - kontroly image vzoroveho webu:
-# zaklad, engine, vzorovy web a vychozi prikaz image
-check_example() {
-    local name="$1" web="$2" profile="$3" base="$4"
-    check_base_layers "$name" "$base"
-    check_engine "$name"
-    check_sample_web "$name" "$web" "$profile"
+# web_build <web-profil> <zakladni image> - zalozi generatorem docasny web (profil static = bez databaze, jinak
+# --db <profil>) a sestavi jeho Dockerfile nad zakladnim image tehoz registru a tagu, s enginem z pracovni
+# kopie (kontext = koren repozitare). Vraci 1, kdyz web nebo image nevznikl - dalsi kontroly pak nemaji smysl.
+web_build() {
+    local label="$1" base="$2" profile="${1#web-}" web ref out rc builder desc
+    local gen_args build_args
+    web="$(web_name "$label")"
+    ref="$(image_ref "$label")"
+
+    gen_args=("$web" --title "Smoke $profile" --dir "$ROOT/webapps/$web")
+    desc="generator zalozi web bez databaze (PWE/tools/new-webapp.pl)"
+    if [ "$profile" != static ]; then
+        gen_args+=(--db "$profile")
+        desc="generator zalozi web s databazi (PWE/tools/new-webapp.pl --db $profile)"
+    fi
+    WEBS_MADE="$WEBS_MADE $web"
+    out="$(perl "$ROOT/PWE/tools/new-webapp.pl" "${gen_args[@]}" 2>&1)"
+    rc=$?
+    if [ "$rc" -ne 0 ] || [ ! -f "$ROOT/webapps/$web/Dockerfile" ]; then
+        fail "$label" "$desc" "${out:-generator skoncil kodem $rc bez vystupu}
+(kod $rc; ocekavan web s Dockerfile v $ROOT/webapps/$web)"
+        return 1
+    fi
+    ok "$label" "$desc: webapps/$web"
+
+    # Builder s ovladacem docker se jmenuje stejne jako aktualni kontext dockeru (default na Linuxu,
+    # desktop-linux v Docker Desktop). Jen ten vidi zavislostni image z lokalniho Dockeru.
+    builder="${PWE_SMOKE_BUILDER:-$(docker context show 2>/dev/null || echo default)}"
+    desc="Dockerfile webu se sestavi nad $(image_ref "$base") (engine z pracovni kopie, builder $builder)"
+    build_args=(buildx build --builder "$builder" --provenance=false --sbom=false --load
+        -f "$ROOT/webapps/$web/Dockerfile"
+        --build-arg "PWE_IMAGE_REGISTRY=$REGISTRY" --build-arg "PWE_IMAGE_TAG=$TAG"
+        -t "$ref")
+    [ -n "$PLATFORM" ] && build_args+=(--platform "$PLATFORM")
+    IMAGES_MADE="$IMAGES_MADE $ref"
+    out="$(docker "${build_args[@]}" "$ROOT" 2>&1)"
+    rc=$?
+    if [ "$rc" -ne 0 ] || ! docker image inspect "$ref" >/dev/null 2>&1; then
+        fail "$label" "$desc" "$(printf '%s\n' "${out:-docker buildx build skoncil kodem $rc bez vystupu}" | tail -n 30)
+(kod $rc; builder, ktery vidi image z lokalniho Dockeru, urci PWE_SMOKE_BUILDER)"
+        return 1
+    fi
+    ok "$label" "$desc"
+    return 0
+}
+
+# check_web_image <web-profil> <zakladni image> - image webu z generatoru: sestaveni, zaklad, engine, web
+# a vychozi prikaz image
+check_web_image() {
+    local label="$1" base="$2" profile="${1#web-}" web
+    web="$(web_name "$label")"
+    web_build "$label" "$base" || return 0
+    image_runs "$label" || return 0
+    check_base_layers "$label" "$base"
+    check_engine "$label" "$web" "$base"
+    check_web_state "$label" "$web" "$profile"
+    check_server_start "$label"
+    # shellcheck disable=SC2016
+    check "$label" "proces nebezi jako root (uid 10001): zapisuje jen do ramdisk, sessions, uploadfile a log; kod enginu, kod webu ani conf/ prepsat nemuze" sh -c '
+        rc=0
+        [ "$(id -u):$(id -g)" = "10001:10001" ] || { echo "proces bezi jako $(id -u):$(id -g), ne 10001:10001 (instrukce USER v Dockerfile webu)"; rc=1; }
+        for d in ramdisk ramdisk/templates sessions uploadfile log; do
+            [ -w "$d" ] || { echo "pracovni adresar $d neni pro proces zapisovatelny"; rc=1; }
+        done
+        for d in . conf conf/web.conf static Pages Sites /PWE/PWE /PWE/PWE/Libs /PWE/PWE/pwe.fcgi; do
+            if [ -e "$d" ] && [ -w "$d" ]; then echo "$d je pro proces zapisovatelny"; rc=1; fi
+        done
+        exit $rc'
     if [ "$profile" = static ]; then
-        check_static_request "$name"
-        check_static_request "$name" ro
+        check_static_request "$label" "$web"
+        check_static_request "$label" "$web" ro
     else
-        check_db_start "$name" "$profile"
+        check_db_start "$label" "$profile"
     fi
 }
 
-# check_image <image> - vsechny kontroly jednoho image
+# check_image <image> - vsechny kontroly jednoho zavislostniho image a po nich image webu z generatoru, ktery
+# se nad nim stavi (web_profile_of)
 check_image() {
-    local name="$1"
-    image_ready "$name" || return 0
-    READY_IMAGES="$READY_IMAGES$name "
+    local name="$1" profile
+    profile="$(web_profile_of "$name")"
+    [ "$WEB_CHECKS" = 1 ] || profile=""
+    if ! image_ready "$name"; then
+        if [ -n "$profile" ]; then
+            skip "web-$profile" "image webu z generatoru nad $name" "image $name neni k dispozici (viz jeho kontroly vyse)"
+        fi
+        return 0
+    fi
     check_base_common "$name"
     case "$name" in
         pwe-base)
             check_base_function
             check_no_drivers pwe-base
-            check_deps_only pwe-base
             ;;
         pwe-mariadb)
             check pwe-mariadb "DBD::mysql a DBD::MariaDB" perl -e "$PERL_HAS" DBD::mysql DBD::MariaDB
             check_no_drivers pwe-mariadb DBD::Pg
-            check_deps_only pwe-mariadb
             ;;
         pwe-mysql)
             check pwe-mysql "DBD::mysql" perl -e "$PERL_HAS" DBD::mysql
             check_no_drivers pwe-mysql DBD::MariaDB DBD::Pg
-            check_deps_only pwe-mysql
             ;;
         pwe-postgres)
             check pwe-postgres "DBD::Pg" perl -e "$PERL_HAS" DBD::Pg
             check_no_drivers pwe-postgres DBD::mysql DBD::MariaDB
-            check_deps_only pwe-postgres
             ;;
         pwe-debugger)
             check pwe-debugger "ovladace vsech databazi" perl -e "$PERL_HAS" DBD::mysql DBD::MariaDB DBD::Pg
@@ -1034,39 +1134,23 @@ check_image() {
                     "$p" --version >/dev/null 2>&1 || { echo "program $p chybi nebo nejde spustit"; rc=1; }
                 done
                 exit $rc'
-            check_deps_only pwe-debugger
-            ;;
-        pwe-example-static)
-            check_no_drivers pwe-example-static
-            check_example pwe-example-static "$STATIC_WEB" static pwe-base
-            ;;
-        pwe-example-mariadb)
-            check pwe-example-mariadb "DBD::mysql a DBD::MariaDB" perl -e "$PERL_HAS" DBD::mysql DBD::MariaDB
-            check_example pwe-example-mariadb "$DB_WEB" mariadb pwe-mariadb
-            ;;
-        pwe-example-mysql)
-            check pwe-example-mysql "DBD::mysql" perl -e "$PERL_HAS" DBD::mysql
-            check_example pwe-example-mysql "$DB_WEB" mysql pwe-mysql
-            ;;
-        pwe-example-postgres)
-            check pwe-example-postgres "DBD::Pg" perl -e "$PERL_HAS" DBD::Pg
-            check_example pwe-example-postgres "$DB_WEB" postgres pwe-postgres
             ;;
     esac
-    # srovnani s pracovni kopii, ktere se tyka kazdeho image: vstupni skript (ma ho uz pwe-base)
+    check_deps_only "$name"
+    # srovnani s pracovni kopii: vstupni skript (ma ho uz pwe-base a dedi ho kazdy dalsi image)
     if [ "$COMPARE_TREE" = 1 ]; then
         check_entrypoint_file "$name"
     else
-        case "$name" in
-            pwe-example-*) check_tree_skip "$name" "PWE/VERSION, soubory enginu a vzoroveho webu, entrypoint" "overuje se jen vnitrni soulad image" ;;
-            *)             check_tree_skip "$name" "entrypoint" ;;
-        esac
+        check_tree_skip "$name" "entrypoint"
+    fi
+    if [ -n "$profile" ]; then
+        check_web_image "web-$profile" "$name"
     fi
     return 0
 }
 
 if [ "$COMPARE_TREE" = 1 ]; then TREE_INFO="ano"; else TREE_INFO="ne"; fi
-echo "[smoke-images] registr=$REGISTRY tag=$TAG verze=$VERSION platforma=${PLATFORM:-vychozi} pull=$PULL srovnani-s-pracovni-kopii=$TREE_INFO image=${IMAGES[*]}" >&2
+echo "[smoke-images] registr=$REGISTRY tag=$TAG verze=$VERSION platforma=${PLATFORM:-vychozi} pull=$PULL srovnani-s-pracovni-kopii=$TREE_INFO image=${IMAGES[*]} image-webu=${WEB_PLANNED:-zadny}" >&2
 
 for image in "${IMAGES[@]}"; do
     check_image "$image"

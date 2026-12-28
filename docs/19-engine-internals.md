@@ -81,39 +81,125 @@ nouzovým textem `plain_response`). Pořadí kroků:
    databázových spojení, bez session;
 4. `page`/`func` z těla, jinak z query stringu (`url_param`), jinak výchozí; `OPTIONS` → 204
    s `Allow`, pokud akce `OPTIONS` sama nedeklaruje v atributu `method`;
+   **údržba** (`maintenance_retry`: `pwe.maintenance`, soubor `pwe.maintenance_file`, výjimky
+   `pwe.maintenance_allow` přes `ip_in_list`): request na stránku končí v `maintenance_response`
+   (503, `Retry-After`, `templates/Maintenance.html` nebo JSON) bez session, služeb a databáze;
+   statický soubor se během údržby vydá bez session a `$DBI->testConnection()` se nevolá;
 5. `pwe.utf8_check` (400), routing podle `SCRIPT_FILENAME` (stránka / soubor / adresář / zakázaná
    cesta `pwe.static_deny_status` / 404); statický soubor a 404 mimo stránky s
    `pwe.static_session => 0` bez session, služeb a vzhledu (`static_is_light`,
-   `$WEB->setSessionCookie(0)`);
-6. `$USER->newRequest`, `$SITES`/`$SERVICES->newRequest`, `$PAGES->callPageFunc`;
+   `$WEB->setSessionCookie(0)`). **Hezké adresy** (`http.routes`): hned po `route()` — tedy před
+   `OPTIONS` a údržbou — zkusí `$WEB->matchRoute(route_path($env, $typ))` výsledek `notfound`
+   (cesta = `SCRIPT_FILENAME`) a `page` (cesta = `REQUEST_URI` dekódovaná z procent, pro webserver,
+   který adresu na skript přepisuje). Shoda nastaví `page`, `func` a typ `page`; části cesty se po
+   načtení parametrů zapíšou přes `$USER->setParameter` (s kontrolou UTF-8) a přepíšou `page`
+   a `func` z requestu. Bez shody a s `http.routes_redirect` pošle `route_redirect` pro `GET`/`HEAD`
+   stav 301 (`plain_response`, bez session). `Libs::Web::routes()` tabulku sestaví jednou za proces;
+6. `$USER->newRequest`, `$SITES`/`$SERVICES->newRequest`, `$PAGES->callPageFunc` — kolem něj
+   `request_timer($PAGES->getTimeout($page, $func))`: budík `alarm`, jehož handler (`request_timeout`,
+   instalovaný `POSIX::sigaction` s `SA_RESTART`, aby nepřerušil čtení a zápis) vyhodí výjimku se
+   začátkem `Libs::Loader::TIMEOUT_ERROR()` a nařídí se znovu za 2 s pro případ, že ji kód stránky
+   spolkne. Loader po takové výjimce budík vypne; `handle_request` z výsledku udělá 503, pokud
+   odpověď ještě nezačala;
 7. číselný výsledek 400–599 → `render_error`: 400/401/404/500 metodami `e400`…`e500` stránky
    `errorPage`, ostatní její metodou `status` (vlastní `errorPage` bez `status`: 403 → `e401`, jinak
    `e500`); k 405 přidá `Allow`, k 403 z kontroly tokenu text `error_csrf`. Když už render vrstva
    v requestu něco vytiskla (`$WEB->isOutputStarted()`), chybová stránka se nepřipojuje a do logu jde
    `Response already started …`;
 8. `finish_request`: `flush` vzhledů, služeb, `$WEB`, `$USER`, pak **`$DBI->endRequest()`** (rollback
-   rozpracovaných transakcí, nepotvrzený zápis = `[E]`) a řádek `Page printed : …`.
+   rozpracovaných transakcí, nepotvrzený zápis = `[E]`) a záznam requestu `$LOG->request(…)` — řádek
+   `Page printed : …` se stavovým kódem, který odpověď nesla (`$WEB->responseStatus()`, přečtený před
+   `flush`), a dobou od přijetí requestu.
+
+### Příkazová řádka (`--cli`)
+
+Blok `BEGIN` v `pwe.fcgi` zpracuje `--cli` ještě před načtením CGI.pm: argumenty `název=hodnota`
+zakóduje do `QUERY_STRING`, nastaví `REQUEST_METHOD=GET` a z prostředí odstraní `FCGI_SOCKET_PATH`,
+`SCRIPT_FILENAME`, `REQUEST_URI`, `HTTP_COOKIE`, `CONTENT_LENGTH` a `CONTENT_TYPE` — jen když prostředí
+nemá žádnou z proměnných webserveru (`GATEWAY_INTERFACE`, `SERVER_SOFTWARE`, `SERVER_PROTOCOL`,
+`SERVER_PORT`, `REMOTE_PORT`); jinak argument ignoruje. Stejná podmínka spolu s jednorázovým během
+(`$ONESHOT`) rozhoduje o `$PAGES->setCli(1)`, tedy o tom, zda jdou volat akce s atributem `cli`;
+FastCGI server ho má vždy 0. Standardní výstup requestu prochází třídou `PWE::CliFilter` (svázaný
+`STDOUT`): zahodí hlavičky, z hlavičky `Status` si zapamatuje stav a tělo `text/html` odpovědi se
+stavem 400 a víc nevypíše. Po requestu proces končí kódem 0, 4 (4xx) nebo 5 (5xx).
+
+### Konfigurace z prostředí
+
+`Libs::Config::new` po načtení `conf/web.conf` projde proměnné `PWE_CONF_*`: `_envSlot` najde klíč
+(sekce se hledá od nejkratšího prefixu názvu; `dbi_<dbid>_<klic>` zvlášť), proměnné s příponou
+`_FILE` (`_readSecret`) se zpracují dřív, takže proměnná bez přípony je přepíše. Pole dostane
+položky oddělené čárkou, hash se nepřepisuje (poznámka v `envNotes()`, kterou `pwe.fcgi` zapíše do
+logu, jakmile log existuje). `checkRequired()` (klíče z `pwe.require_conf`) volá `pwe.fcgi` po
+kontrole `pwe.require_core`; chyba = `die` ještě před připojením k databázi.
 
 ## Loadery (Pages / Sites / Services / Entities)
 
-Společný vzor (`Libs::Pages::loadPages` apod.):
+Čtyři loadery jsou potomci jedné třídy **`Libs::Loader`** ([`PWE/Libs/Loader.pm`](../PWE/Libs/Loader.pm),
+`use base qw(Libs::Loader)`). Společná třída drží to, co všechny dělají stejně; potomek dodává popis
+typu, konstruktor a to, čím se typ liší. Dřívější jména metod (`loadPage`, `isExistService`,
+`getSiteObject`, …) v potomcích zůstala se stejnou signaturou a návratovou hodnotou jako tenké obálky
+nad obecnými metodami — kód enginu, nástrojů ani testů se kvůli společné třídě neměnil.
 
-1. `findX()` — projde kořeny z `Libs::Config::getModuleRoots($typ)`: adresář webu (vše) a adresář
-   enginu (jen názvy z `pwe.core_<typ>`; `"*"` = vše). Akceptuje jen `Dir/Dir.pm`, řadí abecedně,
-   stejný název ve webu vítězí.
-2. `loadX($name)` — `eval "require Pkg::Name::Name"` a `eval "… = new Pkg::Name::Name(...)"`
-   (řetězcový eval s `local $SIG{__DIE__}`; lexikální kopie globálů se předávají jménem).
-   Selhání → `error` + `unloadX`.
-3. `Class::Inspector->methods(...,'full','public')` → seznam metod do `$self->{'methods'}->{$name}`.
-4. Registrace závislostí: metody `Site_X` / `Service_X` → `callXMethod($name, "Service_Y", $OBJ)`.
-   Neexistující závislost = modul se odregistruje.
+Postup při startu (v pořadí Entities → Services → Sites → Pages, takže závislost už existuje):
+
+1. `findModules(@roots)` — projde kořeny z `Libs::Config::getModuleRoots($typ)`: adresář webu (vše)
+   a adresář enginu (jen názvy z `pwe.core_<typ>`; `"*"` = vše). Akceptuje jen `Dir/Dir.pm`, řadí
+   abecedně, stejný název ve webu vítězí; jiné adresáře přeskočí bez záznamu v logu.
+2. `loadModule($name)` — ověří název (`validModuleName`: identifikátor Perlu, jinak
+   `[E] … invalid … name`), načte soubor `require "<Typ>/<name>/<name>.pm"` (cesta k souboru — název se
+   nikdy nevyhodnocuje jako kód) a zavolá konstruktor jako metodu třídy
+   `<Typ>::<name>::<name>->new(loaderArguments($name))`; obojí v `eval` s `local $SIG{__DIE__}`.
+   Selhání → `error` + `unloadModule`. Entity tuto metodu přepisují: instanci vytváří
+   `createEntityObject($name, { disable_db_pooler => 1 })`.
+3. `Class::Inspector->methods(..., 'full', 'public')` → seznam metod do `$self->{'methods'}->{$name}`
+   (entity ho nemají).
+4. `injectModules($name, $prefix, $registry, $text)` — metody `Service_X` / `Site_X` modulu
+   **v abecedním pořadí** → `callModuleMethod($name, "Service_X", $objekt)`. Neexistující závislost =
+   modul se odregistruje (`[E] … not exist!`).
 5. `registerResourceBundle` (jen Pages): mapa rb souborů stránky (entity → injektované služby →
    injektovaný vzhled → stránka) do `Libs::Web::rb_map`, pro každý jazyk z `http.languages`
    (`rb.tmpl` = první jazyk, `rb_<LANG>.tmpl`).
-6. `autostart()` tam, kde existuje.
+6. `checkPageAtributes` (jen Pages, hned po registraci stránky): `[E]`, když má stránka atribut
+   `throttle` a služba `Throttle` není dostupná; `[W] Page X: akce 'f' ma validaci (…) bez atributu
+   'error' - …` pro akci s deklarativní validací bez atributu `error` — ne pro akci `json` a
+   s `pwe.strict_validation` ani pro akci `cli` ([04](04-stranky.md#error--chybová-metoda-validace)).
+7. `autostartModules()` — `autostart()` tam, kde existuje.
 
-Pořadí buildu Entities → Services → Sites → Pages zaručuje, že závislost už existuje. Globální
-proměnné modulů (`my ($CONF, …)`) se nastavují v `new()`; blok `KOMODO` je mrtvý kód pro IDE.
+| Obecná metoda `Libs::Loader` | Obálky v potomcích |
+| --- | --- |
+| `findModules(@roots)` | `findPages`, `findSites`, `findServices`, `findEntities` |
+| `validModuleName($name)` | `Libs::Entities::validName` |
+| `loadModules(@names)`, `loadModule($name)` | `loadSites`, `loadServices`, `loadEntities`; `loadPage`, `loadSite`, `loadService`, `loadEntity` |
+| `injectModules($name, $prefix, $registry, $text)` | `registerSite`, `registerService` |
+| `autostartModules()`, `autostartModule($name)` | `autostarts`, `autostart` |
+| `callModuleMethod($name, $method, $value)` → `(1, $návrat)` / `(0, undef)` neznámý modul nebo metoda / `(2, undef)` pád | `callServiceMethod`, `callSiteMethod`; `callPageMethod` převádí na 200/404/500 |
+| `moduleCrashed($name, $method, $error)` | volá ji `callModuleMethod` po zapsání chyby (níže „Samoléčení“) |
+| `unloadModule($name)` | `unloadPage`, `unloadSite`, `unloadService`, `unloadEntity` |
+| `getLoadedList()`, `getModuleObject($name)`, `isLoaded($name)`, `hasModuleMethod($name, $method)` | `getLoad…List`, `get…Object`, `isExist…`, `isExist…Method` |
+
+Co dodává potomek:
+
+- **popis typu** `$self->{'loader'}` — konstantní hash uložený v konstruktoru: `kind` (`page`; název
+  v textech logu a klíčích měření času), `store` (`pages`; klíč registru objektů v `$self`), `root`
+  (`Pages`; začátek názvu balíčku a adresář), `label` (`PAGE`; označení v záznamu o pádu a v reportu),
+  `loading` a `autoexec` (začátky textů logu — u stránek historicky s velkým písmenem, proto jsou
+  v popisu typu celé);
+- **`logAs($metoda, @args)`** = `$LOG->$metoda(@args)`, definovaná v balíčku potomka. `Libs::Log`
+  zapisuje balíček a řádek volajícího a podle balíčku fungují filtry `log.filter_list`
+  a `log.exclude_list`. `Libs::Loader` proto `$LOG` nikdy nevolá přímo: záznam nese balíček potomka
+  (`Libs::Pages`, ne `Libs::Loader`) a filtry platí jako dřív;
+- **`loaderArguments($name)`** — argumenty konstruktoru modulu (stránka dostává navíc strukturu
+  s `access`, `services_list`, `sites_list`, `entities_list`);
+- **přepsané obecné metody** tam, kde se typ liší: `Libs::Pages` přepisuje `unloadModule` (maže i cesty
+  resource bundlů), `moduleCrashed` (odregistrovat, report, načíst znovu) a `unknownModule` (název přes
+  `$LOG->mask`); `Libs::Entities` přepisuje `loadModule`, `unloadModule` a `unknownModule`
+  (`getEntityObject` neznámé entity vrací `{}`, ostatní `get…Object` vrací `undef`).
+
+Společná třída nemá vlastní stav ani proměnné na úrovni souboru; singletony (`my ($CONF, $LOG, …)`)
+drží potomek a nastavuje je v `new()`. Metody volané při každém requestu (`isLoaded`,
+`hasModuleMethod`, `getModuleObject`, `callModuleMethod`) čtou registr přímo — adresáře se procházejí
+a třídy zkoumají (`Class::Inspector`) jen při načítání modulu, nikdy při běžném requestu. Vše výše
+hlídá [`PWE/t/35-loader.t`](../PWE/t/35-loader.t). Blok `KOMODO` modulů je mrtvý kód pro IDE.
 
 ## Routing a volání stránky
 
@@ -124,20 +210,30 @@ stránka: přeskočí kontrolu `internal`, metody a tokenu):
 isExistPage / isExistPageFunc     ne → 404
 checkRequest:
   internal->{f}                    akce jen pro engine → 404
+  cli->{f}                         akce jen z příkazové řádky ($PAGES->isCli) → 404 (log info)
   method->{f}                      metoda requestu není povolena → 405 (+ Allow; log info)
   accessFunc                       ne → 401 host / 403 přihlášený ($USER->getUid)
                                    (func->{f} neprázdný ? func->{f} : access; prázdné = každý)
   CSRF (http.csrf_check,           metoda mimo GET/HEAD/OPTIONS bez platného tokenu
         csrf->{f} = 0 vypíná)      (csrf_token / X-CSRF-Token) → 403 (log warning)
+  checkJson (json->{f})            POST/PUT/PATCH bez platného těla JSON → 415 / 413 / 400 (log warning);
+                                   klíče objektu se stanou parametry requestu
+  checkThrottle (throttle->{f})    služba Throttle započítá volání; nad limitem → 429 + Retry-After
+                                   (log warning); výpadek počítadla s fail_open = 0 → 503; atribut
+                                   špatného tvaru nebo bez služby → 500. Volání enginem se nepočítá
 checkInputData                     chyby → error->{f}($errors); bez atributu error:
-                                   pwe.strict_validation ? 400 : f($errors)
+                                   akce json nebo pwe.strict_validation ? 400 : f($errors)
 callPageMethod                     eval { local $SIG{__DIE__}='DEFAULT'; $obj->$f($arg) }
                                    die → log, unloadPage, sendErrorReport, reloadPage → 500
                                    návrat 1 → 200; jiné číslo se propaguje
 ```
 
-Důvod, proč se akce nezavolala, drží `getRejectReason()` (`method`, `access`, `csrf`, `internal`,
-`validation`, `crash`) — `pwe.fcgi` podle něj doplní hlavičku `Allow` a text chybové stránky. Výjimka
+Důvod, proč se akce nezavolala, drží `getRejectReason()` (`method`, `access`, `csrf`, `json`, `throttle`,
+`throttle_error`, `internal`, `cli`, `validation`, `crash`) — `pwe.fcgi` podle něj doplní hlavičku `Allow`,
+po odmítnutí limitem `Retry-After` (`getRetryAfter()`) a text chybové stránky. Chybu akce s atributem
+`json` nevykresluje `errorPage`, ale `json_error` (`{ "error": { … } }` s chybami podle parametru
+z `$USER->getFieldErrors()`); hlavičky CORS akce s atributem `cors` (`Libs::Pages::corsHeaders`) přidává
+`pwe.fcgi` přes `$WEB->addResponseHeader` ještě před voláním akce a do odpovědi na `OPTIONS`. Výjimka
 už při kontrole práv nebo validaci (např. neznámý validátor) se zaloguje jako
 `PAGE : … FUNC: … access/validation [ CRASHED ]` a končí 500. Při načtení stránky loader varuje na akci
 s validací bez atributu `error`. Hodnoty parametrů v záznamech validace prochází `$LOG->mask`.
@@ -145,6 +241,14 @@ s validací bez atributu `error`. Hodnoty parametrů v záznamech validace proch
 `checkInputData`: `replace → defined → validate → rules → exist → unique`, každá další fáze jen
 bez chyb předchozí. Metody `checkDefined`, `checkParameters` (validate), `checkRules`,
 `checkExist`, `checkUnique`, `replaceInputParameters`; zápis `param#sloupec` řeší `getPnameCname`.
+Kontroly nad entitou sdílejí kostru: `filledParam` (rozloží zápis parametru a vrátí jeho neprázdné
+hodnoty — prázdná se přeskakuje jednotlivě), `invalidParam` (klíč chyby do pole + záznam
+`Invalid input parameter …`), `validateByEntity` (společné tělo `validate` a `unique` nad
+`$ENTITIES->validate`) a `checkNested` (průchod vnořenými hashi atributu **v abecedním pořadí klíčů**,
+i pro `defined`). Liší se jen tím, s jakou instancí entity pracují a jaký klíč chyby vracejí:
+`exist` sdílená instance + dotaz na existenci (`error_exist__…` / `error_not_exist__…`), `validate`
+sdílená instance bez dotazu (`error_validate__…`), `unique` vlastní instance pro každou hodnotu
+primárního klíče (`error_validate_unique__…`).
 Validační chyby vstupu návštěvníka se logují přes `logInputError` úrovní z `log.validation_level` (výchozí `[W]`).
 
 `reloadPage` po pádu znovu vytvoří objekt **a** zopakuje injektáž i registraci rb (bez toho by
@@ -153,11 +257,12 @@ reload znamená jen novou instanci; oprava zdrojáku vyžaduje restart procesu.
 
 ## Samoléčení a reporty
 
-Pád metody **stránky**: `chomp $@` → `$LOG->error` → `unloadPage` →
-`$LOG->sendErrorReport(TYP, $name, $method, $error)` → `reloadPage` (nová instance, injektáž, rb
-a znovu `autostart`) → 500. Pád metody **služby nebo vzhledu** (hook i metoda volaná loaderem) se
-zaloguje (`SERVICE : X METHOD: m [ CRASHED ]`) a pošle report, ale **instance zůstává** — stránky,
-které ji mají injektovanou, by po jejím znovuvytvoření držely starý objekt. Report (místo, chyba,
+Pád metody modulu odchytí `Libs::Loader::callModuleMethod`: `chomp $@` → `error` (text výjimky
+a `TYP : X METHOD: m [ CRASHED ]`) → `moduleCrashed($name, $method, $error)`. U **stránky**
+(`Libs::Pages::moduleCrashed`): `unloadPage` → `$LOG->sendErrorReport(TYP, $name, $method, $error)` →
+`reloadPage` (nová instance, injektáž, rb a znovu `autostart`) → 500. U **služby nebo vzhledu** (hook
+i metoda volaná loaderem; výchozí `Libs::Loader::moduleCrashed`) se jen pošle report a **instance
+zůstává** — stránky, které ji mají injektovanou, by po jejím znovuvytvoření držely starý objekt. Report (místo, chyba,
 prostředí requestu — z něj v plném znění jen proměnné popisující request, ostatní
 `[skryto, N znaku]`, výjimky `log.error_report_env_allow`) jde e-mailem přes `Libs::Send` na
 `web.email_admin` přes servery z `pwe.smtp_servers`;
@@ -171,7 +276,11 @@ počítají do dalšího reportu.
   selhání zdroje náhody `die`). Do 2.2.0 stačil libovolný hex (`is_md5hex`), do 2.2.2 se sid počítalo
   z času a `rand`. Nastaví IP do logu, skupinu `guest`, načte opts (`pwe.enable_opt`,
   `save_opt_to = file`: `opts_dir/<3 znaky>/<sid>.bin`; soubor starší než `pwe.expire_opts_time`
-  se nenačte a smaže). Parametr requestu `opt` ukládání neřídí.
+  se nenačte a smaže). Parametr requestu `opt` ukládání neřídí. S `pwe.session_strict => 1` se sid
+  z cookie, ke kterému se nenačetl žádný stav, nahradí novým (`sid_new`); soubor opts nového sid
+  zapíše `registerSid` až těsně před odesláním cookie (`Libs::Web::cookieHeaders`), takže odpověď bez
+  cookie soubor nezakládá. U DB session dělá totéž `Services::Session::newSession` (cookie bez řádku
+  `session` → `regenerateSid`, žádný dotaz navíc).
 - `regenerateSid`: nové sid stejným postupem, uloží do objektu a vrátí; `printHttpHeader` bere
   `cookie_id` z `getSid()` při každém volání, takže novou cookie pošle sám. Opts se ve `flush`
   zapíší už pod nové sid a soubor starého sid se smaže. `destroySession` navíc vymaže opts a uid.
@@ -202,7 +311,9 @@ počítají do dalšího reportu.
   nejde vložit další hlavička. Jedna řádka `Set-Cookie` session s atributy z `http.cookie_*`
   (cacheovatelné typy `css`, `js`, `font`, `image`, `static` cookie neposílají), expirace
   `http.cookie_expire_day`, jinak `cookie_expire_guest`, jinak 100 dní; bezpečnostní hlavičky
-  z `http.security_headers`. Šablona `templates/HttpHeader<Typ>.tmpl` ve webu má přednost (určuje
+  z `http.security_headers`, `Content-Security-Policy` (nebo `-Report-Only`) z `http.csp` a při HTTPS
+  `Strict-Transport-Security` z `http.hsts` — hlavičku, kterou už nese `security_headers` nebo volba
+  `headers`, engine nezdvojuje. Šablona `templates/HttpHeader<Typ>.tmpl` ve webu má přednost (určuje
   stav, typ a cache; cookie a bezpečnostní hlavičky doplní engine). První tisk nastaví příznak
   `isOutputStarted()`.
 - `redirect` ověřuje cíl (`isLocalUrl`), `url`/`absUrl` skládají adresy se zakódovanými parametry
@@ -348,13 +459,14 @@ s `log.sql_values`. Selhání zápisu do souboru logu ohlásí jednou na STDERR.
 ## Bezpečnostní pojistky
 
 - session cookie jen přesně `C0`/`C1` + 32 hex z `/dev/urandom` s prefixem vázaným na HTTP/HTTPS,
-  atributy `HttpOnly`, `SameSite`, `Secure`; výměnu sid po
+  atributy `HttpOnly`, `SameSite`, `Secure`; s `pwe.session_strict` jen id, ke kterému engine má
+  uložený stav; výměnu sid po
   přihlášení (session fixation) musí zavolat služba účtu webu (`Services::Session::regenerate`,
   `Libs::User::regenerateSid`) a při odhlášení `destroySession` — engine neví, kdy k přihlášení došlo;
 - token proti CSRF (`http.csrf_check`), omezení metody akce (`method`), akce jen pro engine
   (`internal`), přísná validace (`pwe.strict_validation`), kontrola UTF-8 vstupu (`pwe.utf8_check`);
 - HTTP hlavičky bez šablon a bez řídicích znaků v hodnotách, bezpečnostní hlavičky
-  (`http.security_headers`), přesměrování jen na místní adresu (`$WEB->redirect`);
+  (`http.security_headers`, `http.csp`, `http.hsts`), přesměrování jen na místní adresu (`$WEB->redirect`);
 - nepotvrzená transakce se na konci requestu zahodí (`endRequest`);
 - nahrané soubory: omezení typu při ukládání (`saveUploadFile`) i při vydávání (`systemPage`
   posílá aktivní typy z `pwe.assets_untrusted_dir` jen ke stažení);
@@ -383,8 +495,8 @@ s `log.sql_values`. Selhání zápisu do souboru logu ohlásí jednou na STDERR.
 
 Hotovo z dřívějších námětů: základní image je připnutý na `ubuntu:26.04` (dřív plovoucí tag; pipeline
 ho navíc připíná na digest) a image se publikují automaticky do `ghcr.io/kukam` s tagy `<verze>`
-a `latest` — z výchozí větve repozitáře a z větví v proměnné `PUBLISH_BRANCHES`; uspořádání devíti
-image (pět závislostních a čtyři image vzorových webů) popisuje [17 — Nasazení](17-nasazeni.md#image). Od 2.2.1 je vyřešené i ukončování na `SIGTERM`
+a `latest` — z výchozí větve repozitáře a z větví v proměnné `PUBLISH_BRANCHES`; uspořádání pěti
+závislostních image popisuje [17 — Nasazení](17-nasazeni.md#image). Od 2.2.1 je vyřešené i ukončování na `SIGTERM`
 a zámek migrace, který přežil pád procesu (dřívější známá omezení).
 
 Historie oprav a změn enginu je v [`PWE/CHANGELOG.md`](../PWE/CHANGELOG.md).

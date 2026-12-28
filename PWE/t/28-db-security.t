@@ -1,5 +1,5 @@
 #!/usr/bin/env perl
-# Regresni testy oprav databazove vrstvy z auditu 2026-11 (TODO.md cast 2): stav spojeni mezi requesty
+# Regresni testy oprav databazove vrstvy z auditu 2026-11: stav spojeni mezi requesty
 # (Libs::MyDBI::endRequest, ovladace, DAO), validace pres entity (Libs::Entities) a sluzba DBTable.
 # Vse bez skutecne databaze - falesne DBI handle a ovladace jako v t/07-dao.t a t/10-drivers.t.
 use strict;
@@ -403,6 +403,9 @@ section 'Libs::MyDBI::endRequest: rollback na vsech spojenich poolu (TODO 2/8)' 
     my $old    = SecOldDBC->new(txn => 2);
     my $broken = SecDBC->new(txn => 2, end_dies => 1);
     my $M      = mydbi(dbx => {0 => $p0, 1 => $free, 2 => $locked, 3 => $clean}, dby => {0 => $old, 1 => $broken});
+    is($M->inTransaction('dbx'), 1, 'inTransaction($dbid): stav sdileneho spojeni pool 0');
+    is($M->inTransaction('dby'), 0, 'inTransaction($dbid): ovladac, ktery stav nevede = 0');
+    ok(!eval { $M->inTransaction('nic'); 1 }, 'inTransaction($dbid): nezname dbid konci vyjimkou');
     $LOG->reset();
     my $count = eval { $M->endRequest() };
     is($@, '', 'endRequest nekonci vyjimkou, ani kdyz ovladac selze');

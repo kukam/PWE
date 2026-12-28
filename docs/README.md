@@ -9,8 +9,12 @@ statiku; engine ani jeho kopie v něm nejsou.
 
 Tato dokumentace je psána tak, aby podle ní **vývojář i AI asistent napsali web od nuly**,
 bez nahlížení do jiných webů. Každá kapitola stojí sama o sobě a odkazuje na související.
-Kompletní, ověřený příklad webu (databáze, formuláře, AJAX, přihlášení, dva jazyky) je
-v kapitole [12 — Tutoriál: Úkolníček](12-tutorial-ukolnicek.md).
+
+**Hotový web repozitář enginu neobsahuje — úplné weby jsou v dokumentaci.** Weby ukázek
+([Ukázky](ukazky/README.md): jedna stránka na kapitolu, bez databáze i s databází) a web tutoriálu
+([12 — Tutoriál: Úkolníček](12-tutorial-ukolnicek.md): databáze, formuláře, AJAX, přihlášení, dva jazyky)
+jsou v ní zapsané soubor po souboru. `make docs-web WEB=<web>` je z dokumentace sestaví a test enginu
+ověřuje, že sestavené weby odpovídají tak, jak kapitoly uvádějí.
 
 ## Jak číst
 
@@ -19,6 +23,7 @@ v kapitole [12 — Tutoriál: Úkolníček](12-tutorial-ukolnicek.md).
 | rozběhnout první web za 10 minut | [02 — Rychlý start](02-rychly-start.md) |
 | pochopit, jak engine funguje | [01 — Úvod a koncepty](01-uvod.md), pak [04 — Stránky](04-stranky.md) |
 | napsat celý web krok za krokem | [12 — Tutoriál: Úkolníček](12-tutorial-ukolnicek.md) |
+| vidět hotovou stránku k danému tématu (úplné soubory, ověřené requesty) | [Ukázky](ukazky/README.md) |
 | najít přesnou signaturu metody | [14 — API reference](14-api-reference.md) |
 | napsat web podle zadání (AI asistent) | [21 — Nový web podle zadání](21-novy-web-podle-zadani.md) a [`../AGENTS.md`](../AGENTS.md) |
 | nasadit web do provozu | [17 — Nasazení](17-nasazeni.md) |
@@ -36,21 +41,22 @@ v kapitole [12 — Tutoriál: Úkolníček](12-tutorial-ukolnicek.md).
 | 05 | [Validace vstupů](05-validace.md) | `defined`, `validate`, `unique`, `exist`, `rules`, `replace`, vestavěné validátory, vlastní validátory |
 | 06 | [Šablony a texty (i18n)](06-sablony-a-i18n.md) | Template Toolkit, layout pipeline, automatické proměnné, filtry (`html`, `uri`, `js`, `json`, `attr`), token ve formuláři, metadata stránky, resource bundle, messenger, odkazy `href.tmpl` |
 | 07 | [Vzhled (Sites)](07-vzhled-site.md) | layouty, vlastní Site, výchozí proměnné, CSS/SCSS, statika, více vzhledů |
-| 08 | [Služby (Services)](08-sluzby.md) | kontrakt služby, lifecycle hooky, injektáž, validační metody, vestavěné služby Session, UserAccount, DBTable, Email |
+| 08 | [Služby (Services)](08-sluzby.md) | kontrakt služby, lifecycle hooky, injektáž, validační metody, vestavěné služby Session, UserAccount, DBTable, Email, Throttle, Cache, Http, Images, Sitemap |
 | 09 | [Databáze a entity](09-databaze-a-entity.md) | konfigurace DB, šifrované spojení a volby DSN (`dsn_options`), migrace, nízkoúrovňové API, DAO, entity, transakce, stránkované tabulky `genTable` |
 | 10 | [AJAX](10-ajax.md) | serverová odpověď (HTML/JSON/redirect), klient `pwe.js`, AJAX formuláře, token proti CSRF, chyby, typy HTTP hlaviček |
-| 11 | [Uživatelé, session a práva](11-uzivatele-a-prava.md) | skupiny a `access`, session cookie a její atributy, CSRF, opts bez DB, DB session, hotový vzor přihlášení a odhlášení |
-| 12 | [Tutoriál: Úkolníček](12-tutorial-ukolnicek.md) | kompletní web s databází krok za krokem, všechny soubory v plném znění |
+| 11 | [Uživatelé, session a práva](11-uzivatele-a-prava.md) | skupiny a `access`, session cookie a její atributy, CSRF, opts bez DB, DB session, hash hesla a limit pokusů, hotový vzor přihlášení a odhlášení |
+| 12 | [Tutoriál: Úkolníček](12-tutorial-ukolnicek.md) | kompletní web s databází krok za krokem, všechny soubory v plném znění; web `ukoly.web` jde z kapitoly sestavit |
 | 13 | [Cookbook](13-cookbook.md) | hotové recepty: formulář, upload, tabulka, redirect, jazyk, e-mail, cron, vlastní chybové stránky, CSRF, bezpečné přesměrování, odhlášení, SEO… |
 | 14 | [API reference](14-api-reference.md) | metody `$CONF`, `$LOG`, `$USER`, `$WEB`, `$DBI`, `$ENTITIES`, `$VALIDATE`, entit/DAO a vestavěných služeb |
 | 15 | [Vestavěné moduly enginu](15-vestavene-moduly.md) | co je v adresáři enginu `PWE/`: stránky, vzhledy, služby, entity, šablony, assets; co a jak přebít |
 | 16 | [Nástroje a ladění](16-nastroje.md) | `make`, `PWE/tools/*`, výběr, sestavení a kouřové kontroly image (`make images`, `make images-check`), `make k8s-*`, CGI režim, logy, VS Code debugger |
-| 17 | [Nasazení](17-nasazeni.md) | devět image (závislostní `pwe-base`, `pwe-mariadb`, `pwe-mysql`, `pwe-postgres`, `pwe-debugger` a image vzorových webů `pwe-example-*`), přidání knihovny, časové pásmo, registr a tagy (`<verze>` a `latest`), kouřové kontroly, workflow GitHub Actions (Images, Tests, Dependabot; kdo publikuje), image vlastního webu, docker compose, nginx, proměnné prostředí, běh procesu (FastCGI socket, ukončení na `SIGTERM`, migrace při startu), Apache, Kubernetes (`make k8s-*`), produkční checklist, přechod na verzi 2.2.1 |
+| 17 | [Nasazení](17-nasazeni.md) | pět závislostních image (`pwe-base`, `pwe-mariadb`, `pwe-mysql`, `pwe-postgres`, `pwe-debugger`), přidání knihovny, časové pásmo, registr a tagy (`<verze>` a `latest`), kouřové kontroly, workflow GitHub Actions (Images, Tests, Dependabot; kdo publikuje), image vlastního webu, docker compose, nginx, proměnné prostředí, běh procesu (FastCGI socket, ukončení na `SIGTERM`, migrace při startu), Apache, provozní stack v docker compose (nginx, procesy enginu, databáze, cron), Kubernetes (`make k8s-*`), produkční checklist, přechod na verzi 2.2.1 |
 | 18 | [Testy](18-testy.md) | testy enginu (`make test`, zámek souběžných běhů), psaní testů, test vlastního webu, integrační test přes compose, CI |
 | 19 | [Vnitřní fungování enginu](19-engine-internals.md) | pro údržbáře enginu (adresář `PWE/`): vstupní bod, socket a ukončování, loadery, samoléčení, opts, pooling, dbversion a zámek migrace, bezpečnostní pojistky |
 | 20 | [Časté problémy a známá omezení](20-faq.md) | diagnostika podle projevu, známá omezení enginu |
 | 21 | [Nový web podle zadání](21-novy-web-podle-zadani.md) | postup pro AI asistenta i vývojáře: od zadání k běžícímu webu, mapování požadavků, Definition of Done |
 | 22 | [Platební brána ČSOB](22-platebni-brana-csob.md) | napojení ČSOB eAPI v1.9 v PWE: režimy simulator/test/production, klíče, konfigurace `csob.*`, průběh init → process → return → status, stavy, cron, simulátor, přechod do produkce, bezpečnost |
+| — | [Ukázky](ukazky/README.md) | weby `ukazky.web` (bez databáze) a `ukazky-db.web` (s databází) sestavené z dokumentace: 16 kapitol, každá jedna stránka — akce, validace, šablony, formátování, formuláře, AJAX, zprávy, vzhled, služby, hesla a limit pokusů, DAO, entity, stránkovaná tabulka, session |
 
 ## Rychlý start (zkráceně)
 
@@ -97,7 +103,7 @@ Podrobně v [02 — Rychlý start](02-rychly-start.md).
 ## Konvence dokumentace
 
 Texty jsou česky. Názvy souborů, metod a konfiguračních klíčů jsou vždy uvedeny přesně tak,
-jak jsou v kódu. Ukázky kódu jsou převzaty z ověřeného tutoriálového webu nebo z enginu.
+jak jsou v kódu. Ukázky kódu jsou převzaty z webů sestavených z dokumentace nebo z enginu.
 
 Cesty jsou uváděny relativně ke kořeni repozitáře: `PWE/…` je adresář enginu (`PWE/pwe.fcgi`,
 `PWE/Libs/`, `PWE/tools/`), `webapps/<nazev>/…` je web. Pracovní kopie se po `git clone … PWE`

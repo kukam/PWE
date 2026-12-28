@@ -21,17 +21,15 @@ make run   WEB=mujweb.web PROFILE=static                              # http://1
 
 | Adresář | Co to je | Git |
 |---------|----------|-----|
-| `example.web/` | vzorový web **bez databáze** (nejmenší funkční web + stránky dokumentace); vzniká z něj image `pwe-example-static` | verzován zde, jen ke čtení |
-| `example-db.web/` | vzorový web **s databází** (session, `dbTableExamples`, entita `User`, služba `Accounts`, stránky dokumentace včetně databázových); vznikají z něj image `pwe-example-mariadb`, `pwe-example-mysql` a `pwe-example-postgres` | verzován zde, jen ke čtení |
 | `<tvuj-web>/` | tvůj web | **není** v tomto repozitáři (`.gitignore: webapps/*`) — má vlastní git, naklonovaný sem |
+| `ukazky.web/`, `ukazky-db.web/`, `ukoly.web/` | weby ukázek a tutoriálu, které `make docs-web WEB=<web>` sestaví z dokumentace ([`../docs/ukazky/`](../docs/ukazky/README.md)) | nejsou v gitu — jejich zdroj jsou kapitoly dokumentace |
 
-Oba vzorové weby mají pod položkou menu **Dokumentace** stránky pro vývojáře (`Pages/docs`, `Pages/doc*`;
-`example-db.web` navíc `docDao`, `docEntity`, `docDBTable` a `docSession`): každá vysvětluje jedno téma
-a ukazuje zdrojový kód vedle živého výsledku — kód čte služba `Services/DocSource` ze skutečných souborů
-webu (úseky mezi značkami `# doc:begin nazev` a `# doc:end nazev`). Zdroj těchto stránek je
-`PWE/tools/templates/examples/` (generátor je kopíruje do nového webu s volbou `--examples`); shodu hlídá
-`PWE/t/33-example-docs.t`. Do vlastního webu nepatří — viz
-[`docs/16-nastroje.md`](../docs/16-nastroje.md#stránky-dokumentace---examples).
+Repozitář enginu žádný hotový web neobsahuje. Web k prohlédnutí vznikne z dokumentace:
+
+```bash
+make docs-web WEB=ukazky.web                 # sestaví webapps/ukazky.web z kapitol docs/ukazky a ověří ho
+make run WEB=ukazky.web PROFILE=static       # http://127.0.0.1:7778/
+```
 
 Vlastní web tedy verzuješ a vydáváš nezávisle na enginu. Stejný adresář funguje dvěma způsoby:
 tady ho spouští kořenový `docker-compose.yml` s enginem z pracovní kopie (`../PWE/`, v kontejneru
@@ -52,12 +50,6 @@ docker build --build-arg PWE_IMAGE_TAG="$(cat PWE/VERSION)" -t muj-web:1.0 -f we
 Tytéž příkazy (s názvem image podle webu) jsou v záhlaví `Dockerfile` každého webu. Image PWE mají
 jen tagy `<verze>` a `latest` (tagy podle větve neexistují); pro produkci připínej verzi — `latest` se
 přepisuje s každou publikací.
-
-Stejnou šablonou vznikají i image vzorových webů `pwe-example-static` (z `example.web`)
-a `pwe-example-mariadb`, `pwe-example-mysql`, `pwe-example-postgres` (z `example-db.web`), které staví
-`make images` a publikuje pipeline. Jsou to **ukázky, ne image pro veřejný provoz**: stránky
-s příklady vzorového webu (formuláře, zakládání záznamů) jsou dostupné komukoli; nahrávat soubory smí
-v ukázce jen přihlášený uživatel (ve vývojovém režimu kdokoli).
 
 `docker build` bere závislostní image z místního Dockeru, a když tam není, stáhne ho z `ghcr.io` (dokud
 jsou balíčky soukromé, je potřeba `docker login ghcr.io`). Prostý `docker build` místní image vidí,
@@ -89,5 +81,6 @@ běhu (proměnné prostředí, mount).
 - Do adresáře enginu `../PWE/` nesahej (chyby enginu se opravují zvlášť, s testem v `../PWE/t/`).
 - Stejný název modulu ve webu i v enginu = platí modul webu (lze tak přebít třeba `Pages/errorPage`).
 - Konvence a kontrakt stránky: [`../docs/`](../docs/README.md), postup od zadání k webu:
-  [`../docs/21-novy-web-podle-zadani.md`](../docs/21-novy-web-podle-zadani.md), kompletní příklad: [`../docs/12-tutorial-ukolnicek.md`](../docs/12-tutorial-ukolnicek.md).
+  [`../docs/21-novy-web-podle-zadani.md`](../docs/21-novy-web-podle-zadani.md), kompletní příklady:
+  [`../docs/12-tutorial-ukolnicek.md`](../docs/12-tutorial-ukolnicek.md) a [`../docs/ukazky/`](../docs/ukazky/README.md).
 - Historické weby dříve provozované nad PWE jsou v `../webapps-example/` (mimo git) — jen jako ukázky použití API.

@@ -5,9 +5,6 @@
     </h2>
     <div id="collapse_[% formid %]" class="accordion-collapse collapse" aria-labelledby="heading_[% formid %]" data-bs-parent="#[% parent %]">
         <div class="accordion-body">
-            [% IF enable_ajax_form %]
-            <script>$(function() { AjaxFormAppender($("#[% formid %]")); });</script>
-            [% END %]
             [% INCLUDE "Pages/formExamples/form.html" %]
         </div>
     </div>

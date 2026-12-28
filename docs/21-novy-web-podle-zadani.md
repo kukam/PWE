@@ -21,7 +21,7 @@ postup s kontrolními seznamy. Kompletní příklad výsledku je [12 — Tutori�
   v registru nejsou: jednou spusť `make images` (sestaví je lokálně; po každém zvýšení `PWE/VERSION`
   znovu), nebo pracuj s naposledy publikovanými image (`PWE_IMAGE_TAG=latest make …`).
   Image se kvůli webu neupravují — knihovna navíc (např. `LWP::UserAgent` = `libwww-perl`; HTTPS
-  klient v image je `HTTP::Tiny`) patří do `Dockerfile` webu
+  klient v image je `HTTP::Tiny`, cizí API volej službou `Http`) patří do `Dockerfile` webu
   ([17 — Nasazení](17-nasazeni.md#přidání-knihovny)). `Dockerfile` webu vytváří generátor (jediný
   `FROM` závislostního image — `pwe-<profil>`, bez databáze `pwe-base` —, engine a web se do image
   kopírují z repozitáře, sestavuje se z jeho kořene) a ručně se nepíše; vlastní `entrypoint.sh` web
@@ -37,7 +37,7 @@ Než se něco vygeneruje, rozhodni (a do odpovědi uživateli napiš):
 | Ukládají se data (záznamy, objednávky, uživatelé, přihlášení)? | **ano** → `--db mariadb` (nebo mysql/postgres); **ne** → web bez DB (`save_opt_to = file`) |
 | Jaké stránky (obrazovky) web má? | seznam `Pages/<nazev>` a akce (`func`) každé stránky |
 | Jaké jazyky? | `--lang CZE,EN` → `rb.tmpl` + `rb_EN.tmpl` všude |
-| Je potřeba přihlášení / role? | `Services/UserAccount` s `login`/`logout` (vzor v tutoriálu), akce s `['admin']` |
+| Je potřeba přihlášení / role? | účty více uživatelů (registrace, zapomenuté heslo) → `--accounts` u `make new` (jen s `--db`): stránka `account`, služba `Accounts`, entita `Account`; jediný správce → `Services/UserAccount` s `login`/`logout` (vzor v tutoriálu). Akce s `['user']`, `['admin']` |
 | Posílají se e-maily? | `Email` + `MailQueue` z enginu, tabulka `mailqueue`, `pwe.smtp_servers`, cron akce |
 | Jaký vzhled? | `Sites/Default/layout_*.html` + `static/css/site.css` (Bootstrap 5.3.8 z enginu) |
 | Co má být veřejné a co jen pro správce? | `func` → skupiny, `[% IF group.admin %]` v šablonách |
@@ -50,15 +50,13 @@ Název webu: krátký, bez diakritiky, s příponou `.web` (`rezervace.web`).
 make new WEB=rezervace.web ARGS='--title "Rezervace sálu" --lang CZE,EN --db mariadb'
 ```
 
-Vznikne úvodní stránka, vzhled, služba účtu, konfigurace, migrace (krok 1 = tabulka `session`),
+Vznikne úvodní stránka, vzhled, služba účtu, konfigurace, migrace (tabulky `session` a `throttle`),
 `Dockerfile` (image webu: závislostní image `pwe-<profil>`, bez databáze `pwe-base`, + engine
 z repozitáře + web), `README.md`
 ([03 — Struktura webu](03-struktura-webu.md)). Bez `--db` web bez databáze.
-`--examples` zapne ukázkové stránky enginu (do produkce ne) a kvůli ukázce uploadu i nahrávání souborů;
-zkopíruje také stránky dokumentace pro vývojáře (`Pages/docs`, `Pages/doc*`, `Services/DocSource`, u webu
-s databází `Services/DocNotes`, `Entities/DocNote` a kroky migrace s tabulkami `doc_peaks` a `doc_notes` —
-[16 — Nástroje](16-nastroje.md#stránky-dokumentace---examples)). Web podle zadání zakládej **bez** `--examples`; hotové
-ukázky si čti ve vzorových webech `webapps/example.web` a `webapps/example-db.web`.
+Hotové stránky k okopírování jsou v dokumentaci: [Ukázky](ukazky/README.md) (web bez databáze i s databází,
+jedna stránka na kapitolu, úplné soubory) a [12 — Tutoriál](12-tutorial-ukolnicek.md) (celý web od zadání).
+Chceš-li je vidět běžet, sestav je: `make docs-web WEB=ukazky.web` a `make run WEB=ukazky.web PROFILE=static`.
 
 Web vzniká s **bezpečnými výchozími hodnotami**: vývojový režim vypnutý (`pwe.development => 0`,
 v `Dockerfile` navíc zapečené `PWE_CONF_pwe_development=0`), nahrávání souborů vypnuté, tělo requestu
@@ -75,8 +73,10 @@ Vlastní klíče aplikace patří do sekce `web`. Hesla ne do souborů — `PWE_
 
 ## 4. Databáze
 
-Každá tabulka = nová položka v `conf/<driver>.dbversion` (pro každý podporovaný driver; krok 1 je
-tabulka `session` z generátoru, vlastní kroky začínají číslem 2), entita
+Každá tabulka = nová položka v `conf/<driver>.dbversion` (pro každý podporovaný driver; generátor
+zakládá tabulky `session` a `throttle`, vlastní kroky začínají číslem 3, u PostgreSQL číslem 4 — web
+založený s `--accounts` má za nimi ještě kroky účtů a vlastní kroky začínají číslem 6, u PostgreSQL
+číslem 9; první volné číslo uvádí komentář na začátku souboru), entita
 `make module TYPE=entity WEB=<web> NAME=<Entita> ARGS='--table <tabulka>'`, logika ve službě
 `make module TYPE=service WEB=<web> NAME=<Sluzba>`. Sloupce `created`/`updated` v tutoriálovém
 tvaru plní entita sama. Vlastní validace sloupce = přepsaný setter v entitě
@@ -98,6 +98,10 @@ make module TYPE=page WEB=rezervace.web NAME=rezervace ARGS='--site Default --se
 Pak v modulu: akce a práva v `func`, validace deklarativně (`defined`, `validate`, `rules`,
 `error`), render přes `$WEB`, AJAX podle potřeby; HTML do `main.html` (+ fragmenty), texty do
 `rb*.tmpl` pro všechny jazyky ([04](04-stranky.md), [05](05-validace.md), [10](10-ajax.md)).
+Služba `UserAccount` z `--services` se stránce injektuje do `$USER` (`$USER->getAccount()`), ostatní
+služby do vlastní proměnné (`$DBTABLE`, `$REZERVACE`). Stránku bez vzhledu — JSON API, úlohu cronu,
+adresu pro cizí systém — založ s `--site none`: nemá injektor `Site_*` ani šablony `main.html`
+a `msg.html` ([04](04-stranky.md#stránka-bez-vzhledu-api-cron-callbacky)).
 
 Seznam přes `genTable`: služba `DBTable` si nic neukládá — stranu a řazení nese adresa. Tabulce dej
 `name` (z něj je `tableid`; pravidlo `qr/\A<název>\z/`), volbu `ordercolumns`, `page` a `func`
@@ -107,26 +111,39 @@ předej ve volbě `appendurl`
 
 ## 7. Přihlášení
 
-Vygenerovaná `Services/UserAccount` má vývojovou zkratku (každý admin). Pro skutečné přihlášení
-použij vzor z tutoriálu (`login`/`logout` nad DB session, sloupec `admin`; stránka `prihlaseni`),
-pro více účtů tabulku `users` ([11](11-uzivatele-a-prava.md)).
+Vygenerovaná `Services/UserAccount` má vývojovou zkratku: **jen ve vývojovém režimu**
+(`PWE_CONF_pwe_development=1` v `conf/local.env`) dá každému návštěvníkovi skupinu `admin`; v provozním
+režimu, který je výchozí, je každý host. Účty více uživatelů
+(přihlášení e-mailem a heslem, registrace s potvrzením e-mailu, zapomenuté heslo, změna hesla)
+nepiš znovu: web založ s volbou `--accounts` a použij stránku `account` a službu `Accounts` z enginu
+([11 — Účty](11-uzivatele-a-prava.md#účty)); vzhled formulářů a texty změní stejnojmenné soubory
+v `Pages/account/` webu. Pro jediného správce stačí vzor z tutoriálu (`login`/`logout` nad DB session,
+sloupec `admin`; stránka `prihlaseni`).
 
 ## 8. Ověření
 
 ```bash
 make check WEB=rezervace.web                           # VYSLEDEK: bez chyb
 make run   WEB=rezervace.web PROFILE=mariadb ARGS=-d   # http://127.0.0.1:7778/
-make logs  WEB=rezervace.web PROFILE=mariadb | grep '\[E\]'
+PWE/tools/run-webapp.sh rezervace.web mariadb logs --no-color fcgi | grep '\[E\]'   # chyby v logu (nic = v pořádku)
 curl -s 'http://127.0.0.1:7778/?page=rezervace&func=default' | head
 ```
 
-Po změně `.pm` → `make restart`. Šablony a `rb*.tmpl` se načítají při requestu.
+Po změně `.pm` → `make restart`. Šablony a `rb*.tmpl` se načítají při requestu. `make logs` log
+sleduje (`logs -f`) a sám neskončí — hodí se do druhého terminálu, ne do roury s `grep`.
 
 ## 9. Předání
 
 Do `webapps/<nazev>/README.md` doplň, co web dělá, jaké má stránky, jak se spouští a co zbývá.
 Uživateli shrň rozhodnutí z kroku 1, seznam stránek, co je hotové a otevřené body (SMTP,
-produkční `development => 0`, skutečné účty).
+produkční `development => 0`, skutečné účty, `http.base_url` se schématem, úloha odesílající frontu
+e-mailů).
+
+Provoz webu popisuje [17 — Nasazení](17-nasazeni.md): image webu se staví z jeho `Dockerfile`
+([Image vlastního webu](17-nasazeni.md#image-vlastního-webu)), úplné sestavení pro jeden stroj —
+nginx, procesy enginu, databáze a úloha cronu — je v oddílu
+[Provozní stack](17-nasazeni.md#provozní-stack-docker-compose) a před spuštěním se prochází
+[produkční checklist](17-nasazeni.md#produkční-checklist).
 
 ## Mapování požadavků na konstrukce PWE
 
@@ -135,15 +152,17 @@ produkční `development => 0`, skutečné účty).
 | několik statických stránek | web bez DB; `Pages/<x>` s `main.html`; menu v `layout_body.html` | [02](02-rychly-start.md), [07](07-vzhled-site.md) |
 | formulář (kontakt, poptávka) | akce s `defined`/`rules`/`error`, messenger; odeslání přes `Email` | [05](05-validace.md), [13 §1, §8](13-cookbook.md) |
 | evidence záznamů (seznam, přidání, úprava, smazání) | `--db`; entita + migrace; služba s CRUD; seznam přes `genTable`; AJAX akce | [12](12-tutorial-ukolnicek.md), [09](09-databaze-a-entity.md) |
-| přihlášení, role, administrace | `UserAccount::login`, skupiny, `func => ['admin']`, DB session | [11](11-uzivatele-a-prava.md) |
+| přihlášení, role, administrace | služba `Accounts` a stránka `account` (`--accounts`), skupiny, `func => ['user']` / `['admin']`, DB session; jediný správce `UserAccount::login` | [11](11-uzivatele-a-prava.md#účty) |
 | upload souborů / obrázků | `saveUploadFile`, `pwe.upload_dir`, `Libs::Pics` | [13 §2](13-cookbook.md) |
 | vícejazyčný web | `http.languages`, `rb_<LANG>.tmpl`, akce `setlanguage` | [06](06-sablony-a-i18n.md) |
-| interaktivita bez reloadu | `ajax_request`, `printAjaxLayout`, `href.tmpl`, `AjaxFormAppender` | [10](10-ajax.md) |
+| interaktivita bez reloadu | `ajax_request`, `printAjaxLayout`, `href.tmpl`, atributy `data-pwe-ajaxform`, `data-pwe-confirm`, `data-pwe-autosubmit` | [10](10-ajax.md) |
 | e-mailové notifikace | `Email` + `MailQueue` + cron akce `sendAllEmail` | [08](08-sluzby.md), [13 §8–9](13-cookbook.md) |
 | plánované úlohy | stránka volaná z CLI v CGI režimu | [13 §9](13-cookbook.md) |
 | export dat | `type => 'csvdown'`, `file` | [13 §13](13-cookbook.md) |
 | více vzhledů / sekcí | další `Sites/<X>` s `--parent`, injektor `Site_X` | [07](07-vzhled-site.md) |
 | vlastní chybové stránky | vlastní `Pages/errorPage` nebo `http.layout_error_*` | [13 §10](13-cookbook.md) |
+| `sitemap.xml` a `robots.txt` | služba `Sitemap` + stránka `sitemap`, zdroje adres ve službách webu | [08](08-sluzby.md#sitemap--sitemapxml-a-robotstxt), [13 §35](13-cookbook.md) |
+| čitelné adresy (`/clanek/jak-na-to`) | tabulka `http.routes`, odkazy přes `pwe.url`, soubory přes `web_root` | [04](04-stranky.md#hezké-adresy-httproutes), [13 §34](13-cookbook.md) |
 | stav bez databáze (košík) | `setOpts/getOpts` | [11](11-uzivatele-a-prava.md), [13 §11](13-cookbook.md) |
 
 ## Kontrolní seznam generovaného kódu
@@ -168,7 +187,9 @@ produkční `development => 0`, skutečné účty).
 - Validace deklarativně + metoda `error` u **každé** akce s validací (web z generátoru má
   `pwe.strict_validation => 1`: bez ní chyba validace končí 400); validuje se každá hodnota, kterou
   akce čte; parametry přes `$USER->getParam("x", 0, $default)`.
-- POST formuláře mají `page`/`func` ve skrytých polích; AJAX formuláře `id` a `AjaxFormAppender`.
+- POST formuláře mají `page`/`func` ve skrytých polích; AJAX formuláře `id` a atribut `data-pwe-ajaxform`.
+- Šablony nemají skript ani styl napsaný přímo ve stránce (`<script>` bez `src`, `onclick`, `style="…"`) —
+  politika `http.csp` z generátoru je nedovoluje; vlastní kód je v `static/js/`, styly v `static/css/site.css`.
 - Výstup uživatelských dat přes `| html` (v adrese `| uri`, v JavaScriptu `| js`/`| json`); hlavička
   vzhledu vkládá `templates/meta.html`.
 - Přihlášení: po úspěchu `regenerate()` / `regenerateSid()`, odhlášení `destroySession()` formulářem
@@ -177,8 +198,7 @@ produkční `development => 0`, skutečné účty).
   `$(function(){…})`; žádné třídy Bootstrapu 3.
 - Komentáře a POD v `.pm` česky bez diakritiky; texty pro uživatele jen v `rb*.tmpl`.
 - Před předáním: `pwe.development` je 0 (`make check` vypíše `OK   pwe.development vypnuty`),
-  žádné ukázkové stránky v `pwe.core_pages` ani stránky dokumentace z `--examples` (`Pages/docs`,
-  `Pages/doc*`, `Services/Doc*`, `Entities/DocNote`, položka menu a `rb.menu_docs`), unikátní
+  žádné ukázkové stránky enginu v `pwe.core_pages` (`ajaxExamples`, `formExamples`, `responsive`), unikátní
   `http.cookie_name`, `web.email_admin`;
   repozitář webu má `.gitignore` (generátor ho vytváří) dřív, než proběhne první `git add`.
 - Image z `Dockerfile` webu běží vždy v provozním režimu (`ENV PWE_CONF_pwe_development=0`); starší

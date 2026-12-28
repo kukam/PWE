@@ -1,4 +1,4 @@
-<form [% IF formid %]id="[% formid | html %]" [% END %]action="[% script_name | html %]?page=[% script_page | uri | html %]&amp;func=form" method="[% method | html %]" [% IF enctype %]enctype="[% enctype | html %]"[% END %]>
+<form [% IF formid %]id="[% formid | html %]" [% END %]action="[% script_name | html %]?page=[% script_page | uri | html %]&amp;func=form" method="[% method | html %]" [% IF enctype %]enctype="[% enctype | html %]"[% END %][% IF enable_ajax_form %] data-pwe-ajaxform[% END %]>
    <input type="hidden" name="page" value="[% script_page | html %]" />
    <input type="hidden" name="func" value="form" />
    [% IF method != "GET" %][% INCLUDE templates/csrf.html %][% END %]
