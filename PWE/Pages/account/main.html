@@ -1,0 +1,7 @@
+[% PROCESS templates/resource_bundle.tmpl %]
+[% # Obal vsech pohledu stranky account; pohled (login.html, register.html, ...) urcuje promenna view %]
+<div class="row justify-content-center">
+  <div class="col-md-8 col-lg-6">
+    [% INCLUDE $view %]
+  </div>
+</div>

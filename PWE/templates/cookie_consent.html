@@ -1,0 +1,40 @@
+[% PROCESS templates/resource_bundle.tmpl %]
+[%# Lista souhlasu s cookies (Bootstrap 5). Vklada se do layoutu direktivou INCLUDE; bez sekce
+    consent v konfiguraci nevypise nic. Listu zobrazuje a volbu uklada pweConsent z pwe.js -
+    bez JavaScriptu zustava skryta a souhlas neni.
+
+    Texty: rb.consent.<klic> (HTML od autora webu), jinak vestavene v jazyce requestu. Klice:
+    title, text, all, necessary, settings, save, cat_necessary, cat_necessary_desc a pro kazdou
+    kategorii cat_<nazev>, cat_<nazev>_desc.
+
+    Odkaz, ktery listu otevre znovu:  <a href="#" data-pwe-consent-action="open">...</a> %]
+[% IF consent.enabled %]
+[% SET cc = {} %]
+[% FOREACH cc_k IN consent.labels.keys %][% cc.$cc_k = rb.consent.$cc_k || consent.labels.$cc_k %][% END %]
+<div id="pwe-consent" class="pwe-consent fixed-bottom bg-body border-top shadow p-3" role="region" aria-labelledby="pwe-consent-title" hidden data-cookie="[% consent.cookie | html %]" data-days="[% consent.days | html %]" data-version="[% consent.version | html %]" data-path="[% consent.path | html %]" data-categories="[% consent.categories.join(' ') | html %]">
+  <div class="container">
+    <h2 id="pwe-consent-title" class="h5">[% cc.title %]</h2>
+    <p class="mb-2">[% cc.text %]</p>
+    <div id="pwe-consent-detail" class="mb-2" hidden>
+      <div class="form-check">
+        <input type="checkbox" class="form-check-input" id="pwe-consent-necessary" checked disabled>
+        <label class="form-check-label" for="pwe-consent-necessary"><strong>[% cc.cat_necessary %]</strong>[% IF cc.cat_necessary_desc.length %] &ndash; [% cc.cat_necessary_desc %][% END %]</label>
+      </div>
+      [% FOREACH cc_name IN consent.categories %]
+      [% SET cc_title = 'cat_' _ cc_name %]
+      [% SET cc_desc = 'cat_' _ cc_name _ '_desc' %]
+      <div class="form-check">
+        <input type="checkbox" class="form-check-input" id="pwe-consent-[% cc_name | html %]" data-pwe-consent-category="[% cc_name | html %]">
+        <label class="form-check-label" for="pwe-consent-[% cc_name | html %]"><strong>[% cc.$cc_title %]</strong>[% IF cc.$cc_desc.length %] &ndash; [% cc.$cc_desc %][% END %]</label>
+      </div>
+      [% END %]
+    </div>
+    <div class="pwe-consent-buttons">
+      <button type="button" class="btn btn-primary me-2 mb-1" data-pwe-consent-action="all">[% cc.all %]</button>
+      <button type="button" class="btn btn-outline-secondary me-2 mb-1" data-pwe-consent-action="necessary">[% cc.necessary %]</button>
+      <button type="button" class="btn btn-link me-2 mb-1" data-pwe-consent-action="settings" aria-controls="pwe-consent-detail" aria-expanded="false">[% cc.settings %]</button>
+      <button type="button" class="btn btn-outline-primary mb-1" data-pwe-consent-action="save" hidden>[% cc.save %]</button>
+    </div>
+  </div>
+</div>
+[% END %]

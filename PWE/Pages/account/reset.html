@@ -1,0 +1,11 @@
+[% PROCESS templates/resource_bundle.tmpl %]
+<h1 class="h3 mb-4">[% rb.account.title_reset | html %]</h1>
+<form action="[% script_name | html %]" method="POST">
+  [% INCLUDE templates/csrf.html %]
+  <input type="hidden" name="page" value="account" />
+  <input type="hidden" name="func" value="reset" />
+  <input type="hidden" name="token" value="[% token | html %]" />
+  [% INCLUDE templates/form_field.html field={ name='password' type='password' label=rb.account.password_new required=1 maxlength=72 autocomplete='new-password' help=password_help } %]
+  [% INCLUDE templates/form_field.html field={ name='password2' type='password' label=rb.account.password_again required=1 maxlength=72 autocomplete='new-password' } %]
+  <button type="submit" class="btn btn-primary">[% rb.account.reset_submit | html %]</button>
+</form>

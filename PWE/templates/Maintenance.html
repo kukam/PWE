@@ -1,0 +1,30 @@
+[%# Stranka rezimu udrzby (odpoved 503, conf pwe.maintenance nebo soubor priznaku). Vykresluje se bez
+    session, sluzeb a databaze - nepouzivej v ni nic, co je potrebuje. retry_minutes = odhad v minutach
+    z hlavicky Retry-After. Web ji prepise vlastnim souborem templates/Maintenance.html. %]
+<!DOCTYPE html>
+<html lang="[% lang_code | html %]">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="robots" content="noindex">
+    <title>[% IF lang_code == 'cs' %]Probíhá údržba[% ELSIF lang_code == 'sk' %]Prebieha údržba[% ELSIF lang_code == 'de' %]Wartungsarbeiten[% ELSE %]Maintenance[% END %] – [% name_page | html %]</title>
+    <link rel="stylesheet" href="[% http_host_path | html %]assets/css/bootstrap-5.3.8/bootstrap.min.css" />
+  </head>
+  <body>
+    <main class="container py-5 text-center">
+      [% IF lang_code == 'cs' %]
+      <h1 class="h3 mb-3">Probíhá údržba</h1>
+      <p class="lead">Web je dočasně mimo provoz. Zkuste to prosím znovu přibližně za [% retry_minutes | html %] min.</p>
+      [% ELSIF lang_code == 'sk' %]
+      <h1 class="h3 mb-3">Prebieha údržba</h1>
+      <p class="lead">Web je dočasne mimo prevádzky. Skúste to prosím znova približne o [% retry_minutes | html %] min.</p>
+      [% ELSIF lang_code == 'de' %]
+      <h1 class="h3 mb-3">Wartungsarbeiten</h1>
+      <p class="lead">Die Website ist vorübergehend nicht erreichbar. Bitte versuchen Sie es in etwa [% retry_minutes | html %] Min. erneut.</p>
+      [% ELSE %]
+      <h1 class="h3 mb-3">Maintenance</h1>
+      <p class="lead">The site is temporarily unavailable. Please try again in about [% retry_minutes | html %] min.</p>
+      [% END %]
+    </main>
+  </body>
+</html>

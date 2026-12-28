@@ -1,0 +1,15 @@
+
+<h1>Index of [% dir | html %]</h1>
+<table class="pwe-file-list">
+<tr><th align="left" valign="top"></th><th align="left">Name</th><th align="left">Last modified</th><th align="right">Size</th></tr>
+<tr><th colspan="4"><hr></th></tr>
+[% show_parent = (parent.defined ? parent : (dir != basedir)) %]
+[% IF show_parent %]
+<tr><td valign="top"></td><td><a href="[% parent_href || '../' | html %]">Parent Directory</a></td><td>&nbsp;</td><td align="right">  - </td></tr>
+[% END %]
+[% FOREACH h IN table.rows %]
+<tr><td valign="top">[[% h.type | html %]]&nbsp;</td><td><strong><a href="[% h.href || h.name | html %]">[% h.name | html %]</a></strong>&nbsp;&nbsp;</td><td align="right">[% h.date | html %]&nbsp;&nbsp;</td><td align="right">[% h.size | html %]</td></tr>
+[% END %]
+<tr><th colspan="4"><hr></th></tr>
+</table>
+<address>PWE file browser</address>

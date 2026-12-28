@@ -1,0 +1,14 @@
+[%-
+    # Vypocita DPH obsazenou v cene s dani (price * tax / (tax + 100)) a ulozi ji do promenne. SPRAVNE VOLANI
+    # (PROCESS, ne INCLUDE - vysledek se uklada do promenne volajici sablony):
+    #   SET taxprice = 0
+    #   PROCESS templates/taxprice.tmpl tax=21 price=cartprice round=1 outputname='taxprice'
+    #   taxprice
+    # Vychozi hodnoty: tax 21, price 0, round 2, outputname 'taxprice'.
+    taxprice_tax    = ((tax.defined AND tax.length) ? tax : 21);
+    taxprice_price  = ((price.defined AND price.length) ? price : 0);
+    taxprice_round  = ((round.defined AND round.match('^[0-9]$')) ? round : 2);
+    taxprice_name   = ((outputname.defined AND outputname.length) ? outputname : 'taxprice');
+    taxprice_format = "%.${taxprice_round}f";
+    $taxprice_name  = BLOCK; taxprice_price * (taxprice_tax / (taxprice_tax + 100)) | format(taxprice_format); END;
+-%]

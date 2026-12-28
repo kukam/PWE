@@ -1,0 +1,69 @@
+[% PROCESS templates/resource_bundle.tmpl %]
+[%# Pole formulare (Bootstrap 5): popisek, prvek, chyba validace a napoveda. Vklada se direktivou
+    INCLUDE templates/form_field.html field={ name='email' type='email' label=rb.kontakt.email required=1 }
+
+    Klice hashe field:
+    name         nazev parametru (povinny)
+    type         text (vychozi), email, password, number, tel, url, date, ... | textarea | select | checkbox
+    label        popisek (text); label_html = popisek v HTML od autora webu
+    value        vychozi hodnota; po odeslani formulare ma prednost hodnota z requestu, heslo se
+                 nevraci nikdy. U checkboxu hodnota zaskrtnuteho pole (vychozi 1).
+    options      select: pole hodnot nebo hashu { value, label }; empty = text prazdne prvni volby
+    checked      checkbox: zaskrtnuty, dokud formular nebyl odeslan (request POST nebo chyby validace)
+    required, readonly, disabled, placeholder, autocomplete, maxlength, minlength, min, max, step,
+    pattern, inputmode, rows   atributy prvku
+    help         napoveda pod polem (text)
+    id           id prvku (vychozi f-<name>), class = trida obalu (vychozi mb-3), input_class = dalsi trida prvku
+
+    Stav pole (odeslana hodnota, klice chyb) dava pwe.field(name); chyby pridava deklarativni
+    validace a $USER->addFieldError. Text chyby je msg.<klic> nebo rb.msg.<klic> stejne jako ve
+    zprave (templates/messenger.html). Klice se ctou pres field.item(): nazev jako max nebo empty
+    by jinak vratil vestavenou metodu Template Toolkitu. %]
+[% SET ff_name = field.item('name') %]
+[% SET ff_type = field.item('type') || 'text' %]
+[% SET ff_id = field.item('id') || 'f-' _ ff_name.replace('[^A-Za-z0-9_-]', '-') %]
+[% SET ff_default = field.item('value') %]
+[% SET ff_cbvalue = ff_default.defined && ff_default.length ? ff_default : '1' %]
+[% SET ff_state = pwe.field(ff_name, ff_cbvalue) %]
+[% SET ff_errors = ff_state.errors %]
+[% SET ff_help = field.item('help') %]
+[% SET ff_label = field.item('label') %]
+[% SET ff_label_html = field.item('label_html') %]
+[% SET ff_extra = field.item('input_class') %]
+[% SET ff_class = (ff_errors.size ? ' is-invalid' : '') _ (ff_extra.length ? ' ' _ ff_extra : '') %]
+[% IF ff_state.sent AND ff_type != 'password' AND ff_type != 'checkbox' %][% SET ff_value = ff_state.value %][% ELSE %][% SET ff_value = ff_default %][% END %]
+[% ff_attr = BLOCK %][% FOREACH ff_a IN ['placeholder', 'autocomplete', 'maxlength', 'minlength', 'min', 'max', 'step', 'pattern', 'inputmode', 'rows'] %][% SET ff_v = field.item(ff_a) %][% IF ff_v.defined AND ff_v.length %][% ' ' _ ff_a %]="[% ff_v | html %]"[% END %][% END %][% IF field.item('required') %] required[% END %][% IF field.item('readonly') %] readonly[% END %][% IF field.item('disabled') %] disabled[% END %][% IF ff_errors.size %] aria-invalid="true" aria-describedby="[% ff_id | html %]-error"[% ELSIF ff_help.length %] aria-describedby="[% ff_id | html %]-help"[% END %][% END %]
+<div class="[% IF field.exists('class') %][% field.item('class') | html %][% ELSE %]mb-3[% END %][% IF ff_type == 'checkbox' %] form-check[% END %]">
+  [% IF ff_type == 'checkbox' %]
+  [% IF ff_state.sent %][% SET ff_checked = ff_state.has %][% ELSIF ff_state.form_sent %][% SET ff_checked = 0 %][% ELSE %][% SET ff_checked = field.item('checked') ? 1 : 0 %][% END %]
+  <input type="checkbox" class="form-check-input[% ff_class | html %]" id="[% ff_id | html %]" name="[% ff_name | html %]" value="[% ff_cbvalue | html %]"[% IF ff_checked %] checked[% END %][% ff_attr %]>
+  <label class="form-check-label" for="[% ff_id | html %]">[% IF ff_label_html.length %][% ff_label_html %][% ELSE %][% ff_label | html %][% END %]</label>
+  [% ELSE %]
+  [% IF ff_label.length OR ff_label_html.length %]
+  <label class="form-label" for="[% ff_id | html %]">[% IF ff_label_html.length %][% ff_label_html %][% ELSE %][% ff_label | html %][% END %][% IF field.item('required') %] <span class="text-danger" aria-hidden="true">*</span>[% END %]</label>
+  [% END %]
+  [% IF ff_type == 'textarea' %]
+  <textarea class="form-control[% ff_class | html %]" id="[% ff_id | html %]" name="[% ff_name | html %]"[% ff_attr %]>[% ff_value | html %]</textarea>
+  [% ELSIF ff_type == 'select' %]
+  <select class="form-select[% ff_class | html %]" id="[% ff_id | html %]" name="[% ff_name | html %]"[% ff_attr %]>
+    [% IF field.exists('empty') %]<option value="">[% field.item('empty') | html %]</option>[% END %]
+    [% FOREACH ff_o IN field.item('options') %]
+    [% IF ff_o.keys %][% SET ff_ov = ff_o.item('value') %][% SET ff_ol = ff_o.exists('label') ? ff_o.item('label') : ff_ov %][% ELSE %][% SET ff_ov = ff_o %][% SET ff_ol = ff_o %][% END %]
+    <option value="[% ff_ov | html %]"[% IF ff_value.defined AND ff_value == ff_ov %] selected[% END %]>[% ff_ol | html %]</option>
+    [% END %]
+  </select>
+  [% ELSE %]
+  <input type="[% ff_type | html %]" class="form-control[% ff_class | html %]" id="[% ff_id | html %]" name="[% ff_name | html %]" value="[% ff_value | html %]"[% ff_attr %]>
+  [% END %]
+  [% END %]
+  [% IF ff_errors.size %]
+  <div id="[% ff_id | html %]-error" class="invalid-feedback">
+    [% FOREACH ff_e IN ff_errors %]
+    <span class="d-block">[% IF msg.$ff_e %][% msg.$ff_e %][% ELSIF rb.msg.$ff_e %][% rb.msg.$ff_e %][% ELSE %][[% "msg.$ff_e" | html %]][% END %]</span>
+    [% END %]
+  </div>
+  [% END %]
+  [% IF ff_help.length %]
+  <div id="[% ff_id | html %]-help" class="form-text">[% ff_help | html %]</div>
+  [% END %]
+</div>

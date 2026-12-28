@@ -1,0 +1,17 @@
+<div id="header">
+        <ul id="devices">
+            <li><a class="change-device desktop" data-pwe-device="desktop"><i class="fa-solid fa-display"></i></a></li>
+            <li><a class="change-device tablet-v active" data-pwe-device="tablet-v"><i class="fa-solid fa-tablet-screen-button"></i></a></li>
+            <li><a class="change-device tablet-h" data-pwe-device="tablet-h"><i class="fa-solid fa-tablet-screen-button fa-rotate-270"></i></a></li>
+            <li><a class="change-device mobile" data-pwe-device="mobile"><i class="fa-solid fa-mobile-screen-button"></i></a></li>
+        </ul>
+    </div>
+<div id="iframe">
+    <div id="iframe-container" class="tablet-v" lang="en">
+        <div id="iframe-wrapper">
+            [%# adresa ramu je relativni (z konfigurace), ne z hlavicky Host %]
+            <iframe frameborder="0" src="[% script_name | html %]"></iframe>
+        </div>
+    </div>
+</div>
+<script src="[% http_host_path | html %]assets/javascript/responsive.js"></script>

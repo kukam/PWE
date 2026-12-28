@@ -1,0 +1,24 @@
+[% # Vypis promennych sablony - JEN ve vyvojovem rezimu (conf pwe.development = 1). V provoznim rezimu sablona
+   # nevypise nic, ani kdyz ji web vklada bez podminky nebo ji preda promennou conf_development: rozhoduje
+   # konfigurace enginu (Libs::Web::isDevelopment), ne promenna sablony. %]
+[% IF conf_development %]
+<pre id='DATA_DUMPER' class='text-start'>
+    [% PERL %]
+        # POZOR: $stash je zivy objekt Template Toolkitu - nesmi se menit (smazani _PARENT by rozbilo lokalizaci
+        # promennych a data by pretekala mezi requesty, protoze engine drzi objekt Template v cache). Proto se
+        # dumpuje melka kopie bez internich klicu.
+        if (Libs::Web->isDevelopment()) {
+            require Data::Dumper;
+            local $Data::Dumper::Sortkeys = 1;
+            local $Data::Dumper::Maxdepth = 8;    # objekty predane sablone se nevypisuji do nekonecna
+            my %dump = %{$stash};
+            delete @dump{qw(_PARENT _DEBUG global dec inc template component)};
+            my $dmp = Data::Dumper::Dumper(\%dump);
+            $dmp =~ s/&/&amp;/g;
+            $dmp =~ s/</&lt;/g;
+            $dmp =~ s/>/&gt;/g;
+            print $dmp;
+        }
+    [% END %]
+</pre>
+[% END %]
