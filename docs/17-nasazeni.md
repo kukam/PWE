@@ -1507,8 +1507,6 @@ výrazy (`PWE/t/29-tools-security.t`), **na běžícím Apachi ověřená nejsou
 generátoru má `.htaccess` se seznamem přípon — nahraď ho výstupem generátoru (stejný postup jako
 u `Dockerfile`: `PWE/tools/new-webapp.pl <web> --dir <dočasný adresář>`).
 
-Nadřazený `webapps/.htaccess` v repozitáři je `Deny from all`.
-
 ### Hezké adresy a webserver
 
 [Hezké adresy](04-stranky.md#hezké-adresy-httproutes) (`http.routes`) potřebují, aby webserver předal

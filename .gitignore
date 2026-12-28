@@ -16,7 +16,7 @@
 *.bs
 
 # webapps/: vlastni weby vyvojaru NEJSOU soucasti repozitare enginu (maji vlastni git repo,
-# naklonovany do webapps/<web>); verzovane jsou jen vzorove weby a README.
+# naklonovany do webapps/<web>); verzovany je jen README.
 webapps/*
 !webapps/README.md
 
