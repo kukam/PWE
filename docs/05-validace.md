@@ -319,7 +319,7 @@ skončí výjimkou (`die`). Tu engine odchytí: request skončí kódem **500** 
 `PAGE : <stránka> FUNC: <akce> access/validation [ CRASHED ]`), proces běží dál. Překlep
 v názvu validátoru se tak projeví při prvním odeslání formuláře — vyzkoušej ho hned.
 
-S klíčem `pwe.utf8_check = 1` (zapisuje ho generátor) engine ještě před validací odmítne kódem 400
+S klíčem `pwe.utf8_check = 1` (kostra ho má) engine ještě před validací odmítne kódem 400
 request, jehož název nebo hodnota parametru není platné UTF-8.
 
 ## Vlastní validátor
@@ -348,7 +348,7 @@ dostat další argumenty (`'parameter', 1, 100`) — přijdou za hodnotou.
   kontrolovat token ([04 — Stránky](04-stranky.md#method--povolené-metody-http)).
 - **Soubory.** Nahrané soubory jsou cizí obsah: u `saveUploadFile` vždy omez typ (přípony), velikost
   a počet a nenech je servírovat jako HTML — viz [13 — Cookbook](13-cookbook.md) a oddíl o nahraných
-  souborech v [17 — Nasazení](17-nasazeni.md#nginx-docker-composedocker-compose_nginxconf). Nahrávání je ve vygenerovaném webu vypnuté
+  souborech v [17 — Nasazení](17-nasazeni.md#nginx). Nahrávání je ve webu z kostry vypnuté
   (`pwe.cgi_disableupload => 1`), zapni ho, jen když ho web potřebuje.
 - **Business pravidla** (např. „úkol nelze smazat, je-li hotový“) patří do služby, která vrátí
   `undef`, a akce nastaví messenger s vlastním klíčem.

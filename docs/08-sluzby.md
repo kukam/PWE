@@ -10,13 +10,11 @@ komunikace s okolím, validační metody, přihlášení. Stránky pak zůstáva
 
 ## Kontrakt
 
-Úplná kostra služby — zkompiluje se tak, jak je. Stejný soubor vytvoří
-`make module TYPE=service WEB=<web> NAME=Tasks ARGS='--services Session'` (šablona
-`PWE/tools/templates/service.tmpl`). Služba bez závislostí nemá injektor `Service_*` ani proměnnou
+Úplná kostra služby — zkompiluje se tak, jak je. Služba bez závislostí nemá injektor `Service_*` ani proměnnou
 `$SESSION`; každá injektovaná služba naopak **musí** mít proměnnou v seznamu `my (…)` — bez ní se
 modul s `use strict` nezkompiluje.
 
-<!-- kostra: db service Tasks --services Session -->
+<!-- kostra: mujweb-db Services/Tasks/Tasks.pm -->
 ```perl
 package Services::Tasks::Tasks;
 
@@ -221,7 +219,7 @@ pro službu `Session`, `MailQueue` pro `Email` s frontou v databázi — `email.
 
 ### `Session` — DB session uživatele
 
-Entita `Session`, tabulka `session` (SQL v migracích generátoru). Drží data session aktuálního
+Entita `Session`, tabulka `session` (SQL v migracích kostry). Drží data session aktuálního
 requestu a na konci je uloží (jen při změně).
 
 | Metoda | Účel |
@@ -245,9 +243,9 @@ minutu tak v tabulce `session` nenechává řádky. Kód to pozná z `$USER->isS
 
 ### `UserAccount` — účet a skupiny (ukázka)
 
-Služba enginu `PWE/Services/UserAccount` je jen ukázka bez přihlášení: ve vývojovém režimu
+Služba enginu `Services/UserAccount` je jen ukázka bez přihlášení: ve vývojovém režimu
 (`pwe.development = 1`) dá skupinu `admin` každému návštěvníkovi, jinak nikomu (a do logu jednou
-napíše varování, že web potřebuje vlastní službu). Generátor `make new` vytváří ve webu **vlastní**
+napíše varování, že web potřebuje vlastní službu). Kostra webu má **vlastní**
 `Services/UserAccount` (s databází nad `Session`) se stejnou zkratkou pro vývoj — výchozí
 `pwe.development` je 0, tedy host — a tutoriál ji rozšiřuje o skutečné
 přihlášení ([11 — Uživatelé a práva](11-uzivatele-a-prava.md)). API: `newRequest`, `getSession`,
@@ -353,7 +351,7 @@ obsahovat hodnoty od uživatele.
 
 Určuje ho sekce `email` v `conf/web.conf`:
 
-| Klíč | Výchozí enginu | Generátor | Význam |
+| Klíč | Výchozí enginu | Kostra | Význam |
 | --- | --- | --- | --- |
 | `storage` | `db` u webu s databází `db1`, jinak `file` | `db` u webu s databází, jinak `file` | kde fronta leží |
 | `dir` | `sessions/mailqueue/` | totéž | `file`: adresář fronty (relativně k webu, nebo absolutní cesta) |
@@ -367,7 +365,7 @@ Určuje ho sekce `email` v `conf/web.conf`:
 
 Neznámá hodnota `storage` je v logu jako chyba a služba se rozhodne podle toho, jestli web má databázi.
 
-- **`db`** — tabulka `mailqueue` (SQL v POD `PWE/Entities/MailQueue/MailQueue.pm`), entita `MailQueue`
+- **`db`** — tabulka `mailqueue` (SQL v POD `Entities/MailQueue/MailQueue.pm`), entita `MailQueue`
   v `pwe.core_entities`. Fronta je **společná pro všechny kontejnery** webu. Stavy zprávy (`sendstatus`):
   `N` = čeká, `Y` = odesláno, `E` = vyřazená. `sendAllEmail` si na dobu běhu bere zámek fronty vázaný na
   databázové spojení (`$DBI->sessionLock('db1', 'mailqueue', 0)`): když frontu právě odesílá jiný proces
@@ -430,14 +428,14 @@ nezařadí). Pro nasazení z toho plyne:
 - kontejner s kořenovým souborovým systémem jen pro čtení a `tmpfs` přes `sessions/` drží frontu
   v paměti — připoj místo něj svazek, nebo nastav `email.dir` (`PWE_CONF_email_dir`) na připojený svazek;
 - úloha, která frontu odesílá, musí vidět **stejný adresář** jako procesy, které do ní zařazují. V jednom
-  kontejneru (`docker exec … perl /PWE/PWE/pwe.fcgi --cli page=cron func=minute`) to platí vždy; více
+  kontejneru (`docker exec … perl /PWE/pwe.fcgi --cli page=cron func=minute`) to platí vždy; více
   kontejnerů nebo `CronJob` v Kubernetes potřebují společný svazek (`ReadWriteMany`). Kde takový svazek
   není, použij `storage => "db"`.
 
 Čas `started` u fronty v souborech se čte v časovém pásmu procesu (image běží v UTC).
 
 **Vývoj a SMTP účet.** Ve vývojovém stacku je SMTP server `mailpit` (UI <http://127.0.0.1:8025>).
-Nastavení pro něj patří do místního souboru `webapps/<web>/conf/local.env` (není v gitu), ne do
+Nastavení pro něj patří do místního souboru `conf/local.env` (není v gitu), ne do
 `conf/web.conf` — ten popisuje provoz:
 
 ```bash
@@ -446,22 +444,19 @@ PWE_CONF_smtp_primary_host=mailpit
 PWE_CONF_smtp_primary_port=1025
 ```
 
-Soubor čte vývojový stack při vytvoření kontejneru (po změně spusť znovu `make run WEB=<web>` — compose
-kontejner založí znovu; `make restart` proměnné prostředí nenačte) i `make cgi`. Frontu odešli
-`make cgi WEB=<web> Q='page=cron&func=minute' ARGS=--cli` — stack téhož webu musí běžet, jinak kontejner
-nástroje server `mailpit` nenajde a zprávy zůstanou ve frontě — nebo přímo v kontejneru stacku
-`PWE/tools/run-webapp.sh <web> <profil> exec fcgi perl /PWE/PWE/pwe.fcgi --cli page=cron func=minute`
-(viz [13 — Cookbook §9](13-cookbook.md#9-volání-stránky-z-příkazové-řádky-cron)).
+Soubor čte vývojový stack při vytvoření kontejneru (po změně spusť znovu `make run` — compose
+kontejner založí znovu; `make restart` proměnné prostředí nenačte) i `make cgi`. Frontu odešle
+`make cli Q='page=cron&func=minute'` při běžícím stacku (viz [13 — Cookbook §9](13-cookbook.md#9-volání-stránky-z-příkazové-řádky-cron)).
 Přímé odeslání bez fronty umí `Libs::Send` ([14 — API reference](14-api-reference.md)).
 
 **Skutečný SMTP účet** (testovací i produkční): sekce `smtp_primary` zná `host`, `port`, `timeout`,
 `ssl` (SMTPS, typicky 465), `starttls` (typicky 587), `authid`, `authpw`, `hello`, `debug`,
 `auth_require_tls` (`1` = přihlášení jen přes `ssl`/`starttls`, jinak se odeslání odmítne;
-generátor zapisuje 1, výchozí hodnota enginu 0 jen varuje), `ssl_verify` (ověření certifikátu serveru,
+kostra má 1, výchozí hodnota enginu 0 jen varuje), `ssl_verify` (ověření certifikátu serveru,
 výchozí 1) a `ssl_ca_file` ([03](03-struktura-webu.md#sekce-smtp_nazev)). Hodnoty
 nepište do `web.conf`, přepište je proměnnými `PWE_CONF_smtp_primary_<klíč>` — v compose stacku je čte
-soubor `webapps/<web>/conf/local.env` (není v gitu, viz
-[17 — Nasazení](17-nasazeni.md#vývojový-stack-docker-composeyml)):
+soubor `conf/local.env` (není v gitu, viz
+[24 — Prostředí webu](24-prostredi-webu.md#docker-composeyml)):
 
 ```bash
 PWE_CONF_smtp_primary_host=smtp.gmail.com     # Seznam: smtp.seznam.cz, port 465, ssl=1, starttls=0
@@ -472,7 +467,7 @@ PWE_CONF_smtp_primary_authpw=heslo-aplikace   # Gmail: „heslo aplikace“, ne 
 PWE_CONF_web_email_from=ucet@gmail.com        # odesílatel = adresa účtu, jinak server zprávu odmítne/přepíše
 ```
 
-Nastavení ověří `make smtp-test WEB=<web> ARGS='--to vas@email.cz'` ([16 — Nástroje](16-nastroje.md#pwetoolssmtp-testpl--testovací-e-mail)).
+Nastavení ověříš odesláním fronty: důvod neúspěchu (přihlášení, certifikát, odmítnutý odesílatel) je v logu.
 
 ### `Throttle` — limit počtu pokusů
 
@@ -480,7 +475,7 @@ Počítá pokusy za časové okno pro dvojici **přihrádka** (co se hlídá, na
 to týká — IP adresa, hodnota parametru, session, uživatel). `limit => 5, window => 900` znamená nejvýš
 5 pokusů za 15 minut; okno začíná prvním pokusem a po jeho uplynutí se počítá znovu od nuly (kolem
 hranice dvou oken proto může krátce projít až dvojnásobek limitu). Službu zapíná `'Throttle'`
-v `pwe.core_services` (generátor ji zapisuje); dokud ji nikdo nevolá, nestojí nic.
+v `pwe.core_services` (kostra ji má); dokud ji nikdo nevolá, nestojí nic.
 
 **Atribut stránky** stačí tam, kde se má počítat každé volání akce (kontaktní formulář, odeslání
 e-mailu, drahý výpočet) — engine nad limitem vrátí 429 a akci nezavolá
@@ -523,7 +518,7 @@ limit nebo okno končí výjimkou — je to chyba v kódu, ne vstup návštěvn�
 
 **Úložiště** určuje sekce `throttle` v `conf/web.conf`:
 
-| Klíč | Výchozí enginu | Generátor | Význam |
+| Klíč | Výchozí enginu | Kostra | Význam |
 | --- | --- | --- | --- |
 | `storage` | `file` | `db` u webu s databází, jinak `file` | kde počítadlo leží |
 | `dir` | `ramdisk/throttle/` | totéž | `file`: adresář souborů (relativně k webu, nebo absolutní cesta) |
@@ -543,7 +538,7 @@ limit nebo okno končí výjimkou — je to chyba v kódu, ne vstup návštěvn�
   `commit`. Po nepotvrzeném zápisu skončí výjimkou, aby cizí zápis nepotvrdily (atribut stránky se
   vyhodnocuje před akcí, tam nic nepotvrzeného není; zápisy přes entity mají vlastní spojení a nevadí).
 
-Tabulku zakládá krok migrace z generátoru. Stávající web si ho do `conf/<driver>.dbversion` doplní
+Tabulku zakládá krok migrace z kostry. Stávající web si ho do `conf/<driver>.dbversion` doplní
 s dalším volným číslem:
 
 ```sql
@@ -781,7 +776,7 @@ Sekce `http_client` v `conf/web.conf` (bez ní platí výchozí hodnoty):
 
 Neplatná číselná hodnota v konfiguraci se jednou za proces zapíše do logu (`[E] Http: neplatna hodnota
 http_client.timeout …`) a platí výchozí. Proměnná `PWE_CONF_http_client_<klic>` přepíše jen klíč, který
-v `conf/web.conf` existuje — sekci proto zapisuje generátor celou.
+v `conf/web.conf` existuje — kostra proto obsahuje celou sekci.
 
 - **Řetězce jsou bajty UTF-8**, stejně jako v celém enginu. Tělo, pole formuláře, `query` i data pro
   JSON se posílají tak, jak jsou; data z odpovědi mají řetězce i klíče v bajtech UTF-8 a jdou rovnou do
@@ -955,7 +950,7 @@ zdroje leží vedle sebe — `purge` čte jediný adresář. Zapisuje se do doč
 takže webserver ani jiný proces nevidí rozepsaný soubor; adresáře mají práva 0755, soubory 0644.
 
 - Adresář **musí vydávat webserver** — výchozí `uploadfile/thumbs/` leží v `uploadfile/`, které nginx
-  vývojového stacku i `.htaccess` z generátoru vydávají. Žádná část cesty nesmí začínat tečkou
+  vývojového stacku i `.htaccess` z kostry vydávají. Žádná část cesty nesmí začínat tečkou
   (`uploadfile/.thumbs/`): obě konfigurace takovou adresu odmítají.
 - Do adresáře **musí smět zapisovat proces enginu** — v image webu uid 10001, kterému patří `uploadfile/`.
   Svazek připojený přes `uploadfile/` musí mít stejného vlastníka
@@ -1026,7 +1021,7 @@ Bez cest v `http.routes` jsou obě odpovědi na adresách `?page=sitemap&func=xm
 `?page=sitemap&func=robots`; vyhledávače ale `robots.txt` hledají jen v kořeni webu. **Soubor na disku
 má přednost** — web, který má `robots.txt` v kořeni nebo ho webserver vydává sám, ho musí smazat, jinak
 se cesta `/robots.txt` k enginu nedostane. Název `robots.txt` v `pwe.assets_file` (zapisuje ho
-generátor) zůstat smí: bez souboru na disku nic nedělá a request převezme cesta z `http.routes`.
+kostra) zůstat smí: bez souboru na disku nic nedělá a request převezme cesta z `http.routes`.
 
 **Úvodní stránka.** Položka `"default"` v `sitemap.pages` dá adresu `…/pwe.fcgi?page=default` — cesta
 `/` v `http.routes` být nemůže ([04](04-stranky.md#hezké-adresy-httproutes)). Kořen webu zapiš do
@@ -1084,7 +1079,7 @@ použijí. Hodnoty se do XML escapují.
   max-age=<sitemap.cache>`). Seznam se při každém requestu, který cache neobslouží, sestavuje znovu —
   drahý dotaz zdroje ulož službou `Cache`.
 - Adresy jsou absolutní. Nastav **`http.base_url` se schématem** (`https://www.example.cz`): s holým
-  hostem (`www.example.cz`, tak ho zapisuje generátor) nebo bez hodnoty se schéma a host berou z requestu
+  hostem (`www.example.cz`, tak ho má kostra) nebo bez hodnoty se schéma a host berou z requestu
   (hlavička `Host`). Odpověď pak jde s `Cache-Control: private`, aby se do sdílené cache nedostala adresa,
   pod kterou si o sitemap řekl první návštěvník; zda je adresa pevná, vrací `$SITEMAP->fixedBase()`
   a `make check` na hodnotu bez schématu upozorní (`WARN sluzba Sitemap je zapnuta, ale http.base_url …
@@ -1105,5 +1100,4 @@ použijí. Hodnoty se do XML escapují.
 | opakovaná úloha (cron) | stránka s akcemi volaná z CLI, logika ve službě ([13 — Cookbook](13-cookbook.md#9-volání-stránky-z-příkazové-řádky-cron)) |
 | validace závislá na DB | metoda služby použitá v `rules` |
 
-Kostru služby vytvoří `make module TYPE=service WEB=<web> NAME=Tasks ARGS='--services Session'`
-(šablona `PWE/tools/templates/service.tmpl`), nebo ji založ ručně podle [kontraktu](#kontrakt) výše.
+Modul služby založ podle [kontraktu](#kontrakt) výše.

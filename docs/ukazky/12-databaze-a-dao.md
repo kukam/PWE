@@ -10,13 +10,8 @@ jen čte z tabulky `peaks`, kterou spolu s daty založila migrace schématu
 
 ## Kostra stránky
 
-<!-- pwe-web: ukazky-db.web | prikaz -->
-```bash
-make module TYPE=page WEB=ukazky-db.web NAME=dao ARGS='--site Default'
-```
-
-Generátor založí `Pages/dao/dao.pm`, šablony `main.html` a `msg.html` a texty `rb.tmpl` a `rb_EN.tmpl`.
-Následující soubory je nahrazují celé.
+Stránka `dao` má soubory podle [kostry stránky](../04-stranky.md#kostra).
+Všechny jsou v této kapitole v úplném znění.
 
 ## Co stránka předvádí
 

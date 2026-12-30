@@ -1,7 +1,7 @@
 # 06 — Šablony a texty (i18n)
 
 Výstup se renderuje přes **Template Toolkit** (`[% … %]`). Šablony se adresují relativně
-ke kořenům — engine je hledá nejdřív ve webu (`pwe.home`), pak v enginu (`pwe.core`, adresář `PWE/`):
+ke kořenům — engine je hledá nejdřív ve webu (`pwe.home`), pak v enginu (`pwe.core`, submodul `PWE/`):
 `Pages/ukoly/main.html`, `Sites/Default/layout_body.html`, `templates/messenger.html`.
 Implementace: `Libs::Web::genTmpl` / `genTemplateObject`.
 
@@ -24,7 +24,7 @@ uživatele** — text šablony je kód; hodnoty předávej jako proměnné (`nam
 
 Volby Template Toolkitu řídí sekce `tmpl` v `web.conf` ([03](03-struktura-webu.md#sekce-tmpl--template-toolkit));
 kompilované šablony se ukládají do `tmpl.croot` (`ramdisk/templates/`). `[% PERL %]` bloky povoluje
-`tmpl.evalperl`; v inline šablonách je zvlášť řídí `tmpl.evalperl_inline` (generátor zapisuje `0` —
+`tmpl.evalperl`; v inline šablonách je zvlášť řídí `tmpl.evalperl_inline` (kostra má `0` —
 blok `[% PERL %]` v textu předaném `genTmpl` se pak nevykoná).
 
 ## Layout pipeline
@@ -97,9 +97,9 @@ z databáze, z requestu, z konfigurace — tiskni přes filtr podle místa, kam 
 [Ukázky 03 — Šablony a texty](ukazky/03-sablony-a-texty.md).
 
 Vzhled k nim přidává své (`web_site`, `web_index`, `layout_body`, `css`), stránka
-cokoli dalšího. Proměnnou `account` s přihlášeným účtem vzhled z generátoru nemá — doplníš ji ve vzhledu
+cokoli dalšího. Proměnnou `account` s přihlášeným účtem vzhled z kostry nemá — doplníš ji ve vzhledu
 podle [07 — Data pro menu a patičku](07-vzhled-site.md#data-pro-menu-a-patičku). Celý obsah proměnných šablony zobrazí ve vývojovém režimu modal **DataDump**
-(`templates/DumpData.tmpl`, odkaz v menu vygenerovaného vzhledu).
+(`templates/DumpData.tmpl`, odkaz v menu vzhledu z kostry).
 
 ## Filtry
 
@@ -108,7 +108,7 @@ podle [07 — Data pro menu a patičku](07-vzhled-site.md#data-pro-menu-a-patič
 | text HTML | `html` (Template Toolkit) | `<td>[% t.title \| html %]</td>` |
 | hodnota atributu | `html` nebo `attr` (navíc `'` a zpětný apostrof) | `<input value="[% hodnota \| attr %]">` |
 | parametr v URL | `uri` (Template Toolkit) | `?q=[% q \| uri \| html %]` — nebo celá adresa přes `pwe.url(…)` |
-| řetězcový literál JavaScriptu | `js` | `var nazev = '[% nazev \| js %]';` (bezpečné i v atributu `onclick` a uvnitř `<script>`; web s politikou generátoru skript ve stránce nespouští — hodnotu předej atributem `data-*` nebo datovým blokem JSON) |
+| řetězcový literál JavaScriptu | `js` | `var nazev = '[% nazev \| js %]';` (bezpečné i v atributu `onclick` a uvnitř `<script>`; web s politikou kostry skript ve stránce nespouští — hodnotu předej atributem `data-*` nebo datovým blokem JSON) |
 | hodnota JavaScriptu (JSON) | `json` | `var nazev = [% nazev \| json %];` — řetězec včetně uvozovek; celá struktura vmetodou: `var polozky = [% polozky.json %];` |
 | číslo podle jazyka | `number(mist)` | `[% pocet \| number %]` → `1 234 567` (CZE), `1,234,567` (EN); `[% hmotnost \| number(1) %]` |
 | částka s měnou | `money(mena, mist)` | `[% cena \| money('CZK') %]` → `1 234,50 Kč` (CZE), `CZK 1,234.50` (EN) |
@@ -334,7 +334,7 @@ k tomu dává tři věci: stav souhlasu na serveru, lištu s volbou a funkce v `
 consent => { categories => ["analytics", "marketing"], cookie => "pwe_consent", days => 180, version => 1 },
 ```
 
-**2. Lišta v layoutu** — před `</body>` (layout z generátoru ji vkládá sám); bez sekce `consent` šablona
+**2. Lišta v layoutu** — před `</body>` (layout z kostry ji vkládá sám); bez sekce `consent` šablona
 nevypíše nic:
 
 ```
@@ -453,7 +453,7 @@ Obsah jsou přiřazení do hashe `rb`:
 ```
 
 **Soubor musí končit prázdným řádkem** — poslední `[% SET %]` nesmí být na posledním řádku,
-jinak se soubor nenačte. Generátory to hlídají komentářem na konci.
+jinak se soubor nenačte.
 
 ### Jak se texty dostanou do šablony
 
@@ -466,7 +466,7 @@ jinak se soubor nenačte. Generátory to hlídají komentářem na konci.
    **požadovanou stránkou** (`?page=`), i když render provádí jiná. Adresář se hledá nejdřív ve webu:
    má-li web adresář se stejnou cestou jako modul enginu (např. `Services/DBTable/`), jeho `rb`
    soubory ty enginové **nahradí celé**. Texty entit se načtou jen s nastaveným `pwe.entities_dir`
-   (generátor ho nastavuje).
+   (kostra ho nastavuje).
 2. Při renderu `genTmpl` naplní `rb_list`: nejdřív soubory výchozího jazyka (fallback), pak
    jazyka uživatele.
 3. Šablona musí na začátku zavolat
@@ -532,7 +532,7 @@ ve webu i v enginu).
 
 ### Přepnutí jazyka
 
-Vygenerovaná úvodní stránka má akci `setlanguage` s pravidlem `is_language`; menu vzhledu
+Úvodní stránka z kostry má akci `setlanguage` s pravidlem `is_language`; menu vzhledu
 nabízí odkazy `?page=default&func=setlanguage&lang=EN`. Jazyk se ukládá do opts / DB session a
 platí pro další requesty. HTML atribut `lang` nastavuje layout z proměnné `lang_code`
 (`<html lang="[% lang_code | html %]">`).
@@ -638,7 +638,7 @@ Generuje atributy odkazu podle toho, zda má jít o klasický přechod, nebo AJA
 jen čtení; změna dat patří do formuláře s POST a tokenem ([10 — AJAX](10-ajax.md)).
 
 Výstup v tabulce platí pro web, jehož politika `http.csp` skript ve stránce nedovoluje (`csp_strict`,
-web z generátoru). Na webu bez takové politiky dává šablona odkazu bez `src` a `dst` atribut
+web z kostry). Na webu bez takové politiky dává šablona odkazu bez `src` a `dst` atribut
 `onclick="replaceHTML(this.getAttribute('data-pwe-href'),$(this)); return false;"` se stejným chováním;
 odkaz se selektorem v `src` nebo `dst` má atributy `data-pwe-*` vždy. Výraz jQuery s jedním selektorem
 (`dst="$('#cil')"`) převede šablona s přísnou politikou na selektor; jiný výraz JavaScriptu zůstává
@@ -713,7 +713,7 @@ uživatele do něj patří jen jako proměnné, nikdy složená do textu ([Typy 
 | `templates/taxprice.tmpl` | DPH obsažená v ceně s daní, výsledek do proměnné: `[% PROCESS templates/taxprice.tmpl tax=21 price=cena round=2 outputname='dph' %]` |
 | `templates/LayoutErrorHeader.html`, `LayoutErrorBody.html` | layouty chybových stránek (`http.layout_error_*`) |
 
-Kteroukoli z nich web přebije vlastním souborem stejné cesty (`webapps/<web>/templates/messenger.html`).
+Kteroukoli z nich web přebije vlastním souborem stejné cesty (`templates/messenger.html`).
 
 Šablony HTTP hlaviček (`templates/HttpHeader*.tmpl`) engine od verze 3.0.0 nemá — hlavičky sestavuje
 `Libs::Web::printHttpHeader` ([10 — AJAX](10-ajax.md#typy-http-hlaviček)). Web, který měl vlastní

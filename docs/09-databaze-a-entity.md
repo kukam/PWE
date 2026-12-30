@@ -155,12 +155,10 @@ razítka.
 
 ### Definice
 
-Úplná kostra entity `Entities/Task/Task.pm` — zkompiluje se tak, jak je. Stejný soubor vytvoří
-`make module TYPE=entity WEB=<web> NAME=Task ARGS='--table tasks'` (šablona
-`PWE/tools/templates/entity.tmpl`; jinou databázi než `db1` volba `--dbid db2`). Při ručním
-zakládání nahraď `Task` názvem entity a `tasks` názvem tabulky.
+Úplná kostra entity `Entities/Task/Task.pm` — zkompiluje se tak, jak je. Nahraď `Task`
+názvem entity, `tasks` názvem tabulky a u jiné databáze i `db1`.
 
-<!-- kostra: db entity Task --table tasks -->
+<!-- kostra: mujweb-db Entities/Task/Task.pm -->
 ```perl
 package Entities::Task::Task;
 

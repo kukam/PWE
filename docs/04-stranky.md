@@ -2,20 +2,18 @@
 
 Stránka je controller: modul `Pages/<X>/<X>.pm` (balíček `Pages::<X>::<X>`), který engine
 zavolá pro URL `?page=<X>&func=<akce>`. Tato kapitola je úplný kontrakt stránky — co musí
-a může deklarovat a jaké API má k dispozici. Zdroj pravdy je `PWE/Libs/Pages.pm`.
+a může deklarovat a jaké API má k dispozici. Zdroj pravdy je `Libs/Pages.pm`.
 
 Úplná stránka s akcemi, parametry, návratovými kódy a právy včetně ověřených requestů:
 [Ukázky 01 — Stránka a akce](ukazky/01-stranka-a-akce.md).
 
 ## Kostra
 
-Úplná kostra stránky — zkompiluje se tak, jak je, a podle ní jde stránku založit ručně. Stejný soubor
-vytvoří `make module TYPE=page WEB=<web> NAME=mojeStranka ARGS='--site Default --services Tasks'`
-(šablona `PWE/tools/templates/page.tmpl`). Při ručním zakládání nahraď `mojeStranka` názvem stránky
-(balíček, POD, `setIDP`, cesty k šablonám) a `Tasks` svými službami; stránka bez služeb injektor
-`Service_*` ani proměnnou `$TASKS` nemá.
+Úplná kostra stránky — zkompiluje se tak, jak je. Nahraď `mojeStranka` názvem stránky (balíček, POD,
+`setIDP`, cesty k šablonám) a `Tasks` svými službami; stránka bez služeb injektor `Service_*` ani proměnnou
+`$TASKS` nemá.
 
-<!-- kostra: plain page mojeStranka --site Default --services Tasks -->
+<!-- kostra: mujweb Pages/mojeStranka/mojeStranka.pm -->
 ```perl
 package Pages::mojeStranka::mojeStranka;
 
@@ -236,7 +234,7 @@ Pokud atribut `error` pro akci není, rozhoduje klíč **`pwe.strict_validation`
 
 | `pwe.strict_validation` | Co se stane při chybě validace akce bez `error` |
 | --- | --- |
-| `1` (hodnota z generátoru `make new`) | akce se **nezavolá**, request končí kódem **400** (`errorPage/e400`) a chyba je v logu |
+| `1` (hodnota z kostry webu) | akce se **nezavolá**, request končí kódem **400** (`errorPage/e400`) a chyba je v logu |
 | `0` (výchozí hodnota enginu, chování do 2.x) | zavolá se **původní akce** s polem chyb jako argumentem (`sub form { my ($self, $error) = @_; … }`) — akce, která argument nečte, tak neplatný vstup zpracuje |
 
 Akce s validací má mít vždy i `error`; přísný režim je pojistka pro případ, že chybí. Na akci s validací
@@ -272,7 +270,7 @@ Engine navíc sám obsluhuje ([19 — Vnitřní fungování](19-engine-internals
 - **`HEAD`** — posoudí se jako `GET`, akce proběhne, klient dostane jen hlavičky;
 - **`OPTIONS`** — odpověď `204` s hlavičkou `Allow` (metody, které akce přijímá), akce se nevolá. Výjimka:
   akce, která má `OPTIONS` ve svém `method`, si request obslouží sama (CORS preflight);
-- **metodu mimo `http.allowed_methods`** (výchozí `GET HEAD POST PUT PATCH DELETE OPTIONS`; generátor
+- **metodu mimo `http.allowed_methods`** (výchozí `GET HEAD POST PUT PATCH DELETE OPTIONS`; kostra
   zapisuje `GET HEAD POST OPTIONS`) — `405` s `Allow`, stránka se nevolá.
 
 ### `csrf` — kontrola tokenu proti CSRF
@@ -282,7 +280,7 @@ $self->{'csrf'}->{'smazat'}  = 1;    # token povinný vždy, i při GET
 $self->{'csrf'}->{'webhook'} = 0;    # token se nekontroluje (volá cizí systém: platební brána, cron)
 ```
 
-Bez atributu rozhoduje klíč `http.csrf_check`: s hodnotou `1` (zapisuje ji generátor; výchozí hodnota
+Bez atributu rozhoduje klíč `http.csrf_check`: s hodnotou `1` (kostra ji má; výchozí hodnota
 enginu je `0`) musí token nést **každý request jinou metodou než `GET`, `HEAD` a `OPTIONS`**. Engine
 token hledá v parametru `csrf_token` (u POST i v query stringu) a v hlavičce `X-CSRF-Token`; chybí-li nebo
 nesouhlasí, request končí kódem **403** s textem `rb.msg.error_csrf` a akce se nezavolá. Token do
@@ -313,7 +311,7 @@ začíná prvním voláním a po jeho uplynutí se počítá znovu od nuly.
 | `by` | podle čeho se počítá: `'ip'` (výchozí; IPv6 po prefixu /64), `'sid'` (session), `'uid'` (přihlášený uživatel), `'param:<název>'` (hodnota parametru requestu bez okrajových mezer, malými písmeny); pole = kombinace, jedno počítadlo pro každou kombinaci hodnot |
 | `bucket` | název počítadla; bez něj má každá akce vlastní (`page:<stránka>:<akce>`), stejný název u více akcí = společný limit |
 
-Atribut potřebuje službu `Throttle` z enginu (`pwe.core_services`; generátor ji zapisuje) — stránku
+Atribut potřebuje službu `Throttle` z enginu (`pwe.core_services`; kostra ji má) — stránku
 s atributem bez služby engine při načtení ohlásí v logu (`[E] … atribut 'throttle' potrebuje sluzbu
 Throttle`) a akce s limitem končí kódem 500, nikdy „bez limitu“. Totéž platí pro atribut špatného
 tvaru (neznámý klíč, limit mimo rozsah). Nepravdivá hodnota (`= 0`) limit akci vypíná.
@@ -429,7 +427,7 @@ Akci označenou `cli` engine zavolá jen tehdy, když request **nepřišel přes
 z úlohy Kubernetes nebo z ruky:
 
 ```bash
-perl /PWE/PWE/pwe.fcgi --cli page=cron func=minute limit=50
+perl /PWE/pwe.fcgi --cli page=cron func=minute limit=50
 ```
 
 Každý argument za `--cli` je jeden parametr requestu `název=hodnota` (hodnotu engine zakóduje sám,
@@ -443,9 +441,9 @@ chybový kód až po vytištění hlaviček (výstup do té chvíle zůstává).
 „Z příkazové řádky“ znamená jednorázový request bez FastCGI socketu, jehož prostředí nemá žádnou
 z proměnných `GATEWAY_INTERFACE`, `SERVER_SOFTWARE`, `SERVER_PROTOCOL`, `SERVER_PORT` a `REMOTE_PORT`
 — webserver, který engine spouští jako CGI, je nastavuje (nginx `include fastcgi_params`). Platí to
-i pro `make cgi` a pro ruční `. vars && QUERY_STRING=… perl /PWE/PWE/pwe.fcgi`. Z hostitele ve vývoji
-spustí tentýž běh `make cgi WEB=<web> Q='page=cron&func=minute&limit=50' ARGS=--cli`
-([16 — Nástroje](16-nastroje.md#pwetoolspwe-cgish--jeden-request-bez-serveru)). Akce `cli` nemá
+i pro `make cgi`. Z hostitele ve vývoji
+spustí tentýž běh `make cli Q='page=cron&func=minute&limit=50'`
+([16 — Ladění](16-ladeni.md#jeden-request-bez-serveru)). Akce `cli` nemá
 přihlášeného návštěvníka (každý request z příkazové řádky je nový host), proto u ní nedeklaruj
 `access` ani `method` — request z `--cli` je vždy `GET` a kontrola tokenu CSRF se ho netýká. Úloha
 cronu smí běžet dlouho: limit
@@ -523,11 +521,10 @@ a zaloguje `Registred service object X not exist!`.
 
 Konvence: `Site_Default` přepisuje `$WEB` (stránka pak renderuje přes vzhled webu).
 `Service_UserAccount` ve stránce přepisuje `$USER` — služba účtu má stejné API jako `Libs::User`
-(deleguje na něj) a navíc `getAccount`, `login`, … Ostatní služby mají vlastní proměnnou. Stejně kostru
-zapíše generátor: `make module TYPE=page … ARGS='--services UserAccount,DBTable'` dá
-`sub Service_UserAccount { … $USER = $input; }` (v bloku `KOMODO`
-`$USER = new Services::UserAccount::UserAccount;`) a `$DBTABLE = $input;`. Službě a vzhledu generátor
-`$USER` nepřepisuje — `UserAccount` v nich dostane vlastní proměnnou `$USERACCOUNT`.
+(deleguje na něj) a navíc `getAccount`, `login`, … V bloku `KOMODO` pak stránka má
+`$USER = new Services::UserAccount::UserAccount;`. Ostatní služby mají vlastní proměnnou
+(`Service_DBTable` → `$DBTABLE`). Ve službě a ve vzhledu se `$USER` nepřepisuje — `UserAccount` v nich
+dostane vlastní proměnnou `$USERACCOUNT`.
 
 ## Akce
 
@@ -801,15 +798,13 @@ if ($USER->getParam("ajax_request", 0, undef)) {
 ## Stránka bez vzhledu (API, cron, callbacky)
 
 Stránka nemusí mít žádný injektor `Site_X`: `$WEB` pak zůstává `Libs::Web` z konstruktoru a stránka
-odpovídá přímo. Kostru takové stránky vytvoří generátor s volbou `--site none`:
+odpovídá přímo. Od [kostry](#kostra) se liší takto:
 
-```bash
-make module TYPE=page WEB=mujweb.web NAME=cron ARGS='--site none --services Email'
-```
+- nemá injektor `Site_*` ani šablony `main.html` a `msg.html` (jen modul a `rb*.tmpl` bez titulku);
+- blok `KOMODO` má `require Libs::Web;` a `$WEB = new Libs::Web;` místo vzhledu;
+- akce tisknou odpověď samy a metoda `error` vrací 400.
 
-Stránka pak nemá injektor `Site_*` ani šablony `main.html` a `msg.html` (jen modul a `rb*.tmpl`
-bez titulku), blok `KOMODO` má `$WEB = new Libs::Web`, akce `default` odpoví prostým textem `OK`
-a metoda `error` vrací 400. Akci s vlastní odpovědí napiš takto:
+Akci s vlastní odpovědí napiš takto:
 
 ```perl
 sub mail {
@@ -862,10 +857,8 @@ ale typ nepozná; sdílené moduly enginu jsou od 3.0.0 opravené),
 | `Pages/X/*.html` | další fragmenty (formulář, tabulka, řádek) — `INCLUDE` z `main.html` nebo render přes `genTmpl`/`ajax_tmpl` |
 | `Pages/X/rb.tmpl`, `rb_<LANG>.tmpl` | texty stránky a klíče chyb `rb.msg.<klíč>` |
 
-Kostru vytvoří `make module TYPE=page WEB=<web> NAME=X ARGS='--site Default --services A,B'`
-(šablona `PWE/tools/templates/page.tmpl`), nebo ji založ ručně podle [kostry](#kostra) výše. Stránka
-[bez vzhledu](#stránka-bez-vzhledu-api-cron-callbacky) (`--site none`) šablony `main.html` a `msg.html`
-nemá.
+Modul založ podle [kostry](#kostra) výše. Stránka [bez vzhledu](#stránka-bez-vzhledu-api-cron-callbacky)
+šablony `main.html` a `msg.html` nemá.
 
 ## Životní cyklus stránky
 

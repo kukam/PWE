@@ -1,38 +1,44 @@
 # 03 — Struktura webu a konfigurace
 
-Web je adresář `webapps/<nazev>/`. Obsahuje **jen** vlastní kód a konfiguraci; engine (adresář
-`PWE/` v kořeni repozitáře) je mimo něj a web ho dostane přes proměnné prostředí
-`PWE_CONF_pwe_home` (kořen webu) a `PWE_CONF_pwe_core` (kořen enginu, tedy cesta k adresáři `PWE/`).
-Tato kapitola popisuje každý soubor webu a kompletní referenci konfigurace.
+Web je samostatný repozitář. Obsahuje vlastní kód, konfiguraci a prostředí, ve kterém běží; engine má jako
+git submodul v adresáři `PWE/` a dostane ho přes proměnné prostředí `PWE_CONF_pwe_home` (kořen webu,
+v kontejneru `/web`) a `PWE_CONF_pwe_core` (kořen enginu, v kontejneru `/PWE`). Tato kapitola popisuje soubory
+webu a kompletní referenci konfigurace. Úplné znění souborů je v kapitolách [23](23-kostra-webu.md)
+(kód a konfigurace) a [24](24-prostredi-webu.md) (prostředí).
 
 ## Anatomie webu
 
-Tak vypadá web vytvořený `make new WEB=<nazev> ARGS='--db mariadb --lang CZE,EN'`:
+Web s databází, dva jazyky:
 
 ```text
-webapps/<nazev>/
+mujweb/
+├── PWE/                           engine: git submodul na tagu verze
 ├── conf/
 │   ├── web.conf                   hlavní konfigurace (Perl hash) — viz reference níže
-│   ├── database.conf              -> symlink na <driver>.conf (vytvoří generátor; v kontejneru ho podle PWE_PROFILE nastavuje entrypoint image; v .gitignore)
-│   ├── mariadb.conf  mysql.conf  postgres.conf     připojení k DB pro jednotlivé drivery
-│   └── mariadb.dbversion  mysql.dbversion  postgres.dbversion   migrace schématu (tabulka session a tabulky webu)
+│   ├── database.conf              symlink na <profil>.conf, zakládá ho vstupní skript image podle PWE_PROFILE (není v gitu)
+│   ├── mariadb.conf               připojení k databázi (také mysql.conf, postgres.conf)
+│   ├── mariadb.dbversion          migrace schématu (tabulka session a tabulky webu)
+│   └── local.env                  místní nastavení a hesla (není v gitu)
 ├── Pages/
 │   └── default/                   úvodní stránka: default.pm, main.html, msg.html, rb.tmpl, rb_EN.tmpl
 ├── Sites/
 │   └── Default/                   vzhled: Default.pm, layout_header.html, layout_body.html, layout_footer.html, rb*.tmpl
 ├── Services/
 │   └── UserAccount/               účet a skupiny uživatele (UserAccount.pm, rb*.tmpl)
-├── Entities/                      vlastní entity (tabulky webu); prázdné u webu bez DB
+├── Entities/                      vlastní entity (tabulky webu)
 ├── static/
 │   ├── css/site.css               vlastní styly (Bootstrap, jQuery, Font Awesome a pwe.js jsou v enginu)
 │   └── images/                    vlastní obrázky
-├── ramdisk/  sessions/  uploadfile/  log/     dočasná data (v .gitignore webu i enginu; zakládá generátor, run-webapp.sh, sestavení image webu i entrypoint image)
-├── Dockerfile                     image webu: závislostní image (pwe-<profil>, bez databáze pwe-base) + engine z repozitáře + tento web
-├── .htaccess                      Apache: veřejné jsou jen assets/, static/, uploadfile/, favicon.ico a robots.txt
-├── .gitignore                     co nepatří do repozitáře webu (dočasná data, conf/local.env, soukromé klíče)
 ├── robots.txt                     servírován z kořene (pwe.assets_file)
-├── vars                           proměnné pro ruční běh v CGI režimu (. vars)
-└── README.md                      popis webu
+├── .htaccess                      Apache: veřejné jsou jen assets/, static/, uploadfile/, favicon.ico a robots.txt
+├── ramdisk/  sessions/  uploadfile/  log/     dočasná data (nejsou v gitu)
+├── Makefile                       příkazy webu
+├── docker-compose.yml  docker/    vývojový stack
+├── Dockerfile  .dockerignore      image webu: závislostní image + engine z PWE/ + tento web
+├── VERSION  .github/              verze webu a vydání image
+├── kubernetes/                    hodnoty pro nasazení
+├── .gitignore                     co nepatří do repozitáře (dočasná data, conf/local.env, soukromé klíče)
+└── AGENTS.md  CLAUDE.md  README.md     pokyny pro AI asistenty a popis webu
 ```
 
 Pravidla, která z toho plynou:
@@ -56,8 +62,7 @@ Soubor je Perl hash (`{ sekce => { klic => hodnota } }`), načítá ho `Libs::Co
 V kódu se čte `$CONF->getValue("sekce", "klic", $default)`. Klíč s hodnotou `undef` se
 považuje za nenastavený (vrátí se default), hodnoty `0` a `''` se vrací tak, jak jsou.
 
-Soubor je **kód Perlu**: engine ho při startu vyhodnotí (`do`), stejně jako nástroje `make check`
-a `make module` (ty i na hostiteli). Cizí web proto nespouštěj ani nekontroluj, dokud jeho
+Soubor je **kód Perlu**: engine ho při startu vyhodnotí (`do`). Cizí web proto nespouštěj, dokud jeho
 `conf/web.conf` nevěříš.
 
 Každý klíč lze **přepsat proměnnou prostředí** `PWE_CONF_<sekce>_<klic>` (např.
@@ -65,7 +70,7 @@ Každý klíč lze **přepsat proměnnou prostředí** `PWE_CONF_<sekce>_<klic>`
 `PWE_CONF_dbi_<dbid>_<klic>` (`PWE_CONF_dbi_db1_password=…`). **Přepíše se jen klíč, který
 v konfiguraci existuje** — hesla tak nepatří do souborů, ale do prostředí. Platí to i pro klíče
 přidané v novějších verzích enginu (`http.csrf_check`, `pwe.strict_validation`, `pwe.maintenance`, …):
-web založený starším generátorem je v `conf/web.conf` nemá, takže je proměnná prostředí nenastaví,
+web založený z kostry starší verze je v `conf/web.conf` nemá, takže je proměnná prostředí nenastaví,
 dokud je do souboru nedoplníš (stačí s výchozí hodnotou enginu z tabulek níže).
 
 | Klíč v `conf/web.conf` | Hodnota z prostředí |
@@ -90,18 +95,18 @@ výjimkou s názvem klíče i proměnné.
 
 ### Sekce `pwe` — engine
 
-| Klíč | Výchozí (generátor) | Význam |
+| Klíč | Výchozí (kostra) | Význam |
 | --- | --- | --- |
 | `home` | doplní engine | kořen webu (z `PWE_CONF_pwe_home`); nenastavovat |
-| `core` | doplní engine | kořen enginu = adresář `PWE/` (z `PWE_CONF_pwe_core`, jinak adresář skriptu `pwe.fcgi`; v kontejnerech `/PWE/PWE`); nenastavovat |
+| `core` | doplní engine | kořen enginu (z `PWE_CONF_pwe_core`, jinak adresář skriptu `pwe.fcgi`; v kontejnerech `/PWE`); nenastavovat |
 | `cgi_script_name` | doplní engine | název skriptu (`pwe.fcgi`); v šablonách `script_name` |
 | `default_page`, `default_func` | `default`, `default` | stránka a akce bez parametrů `page`/`func` |
 | `pages_dir`, `sites_dir`, `services_dir`, `entities_dir` | `Pages/`, `Sites/`, `Services/`, `Entities/` | adresáře modulů (relativně k oběma kořenům) |
-| `require_core` | `">=<aktuální verze>"` | požadovaná verze enginu z `PWE/VERSION` (`>=1.2`, `=2.1` = řada 2.1.x, `>2.0`); při nesplnění engine nenastartuje |
-| `core_pages` | `["css","errorPage","systemPage"]` | stránky enginu, které web používá; `errorPage` a `systemPage` potřebuje každý web (chybové stavy, statické soubory). S `--accounts` navíc `account`. Ukázkové stránky enginu `ajaxExamples`, `formExamples` a `responsive` sem přidej jen při vývoji ([15](15-vestavene-moduly.md#stránky-pwepages)) |
+| `require_core` | `">=<aktuální verze>"` | požadovaná verze enginu z `VERSION` (`>=1.2`, `=2.1` = řada 2.1.x, `>2.0`); při nesplnění engine nenastartuje |
+| `core_pages` | `["css","errorPage","systemPage"]` | stránky enginu, které web používá; `errorPage` a `systemPage` potřebuje každý web (chybové stavy, statické soubory). Varianta s účty navíc `account`. Ukázkové stránky enginu `ajaxExamples`, `formExamples` a `responsive` sem přidej jen při vývoji ([15](15-vestavene-moduly.md#stránky-pages)) |
 | `core_sites` | `[]` | vzhledy enginu (web má vlastní `Sites/Default`); výchozí bez klíče `["Default"]` |
-| `core_services` | `["DBTable","Session","Throttle"]` s DB, `["Throttle"]` bez DB | služby enginu (`Session`, `DBTable`, `Email`, `Throttle`, `Cache`, `Http`, `Images`, `Sitemap`, `Accounts`); generátor s `--accounts` přidává `Email` a `Accounts` |
-| `core_entities` | `["Session"]` s DB | entity enginu (`Session`, `MailQueue`, `Account`; generátor s `--accounts` přidává `MailQueue` a `Account`). Služba `DBTable` entitu od verze 3.0.0 nemá; starší `web.conf`, který `DBTable` v seznamu ještě uvádí, engine načte dál (seznam jen povoluje, co se smí načíst) — položku přesto odstraň |
+| `core_services` | `["DBTable","Session","Throttle"]` s DB, `["Throttle"]` bez DB | služby enginu (`Session`, `DBTable`, `Email`, `Throttle`, `Cache`, `Http`, `Images`, `Sitemap`, `Accounts`); varianta s účty přidává `Email` a `Accounts` |
+| `core_entities` | `["Session"]` s DB | entity enginu (`Session`, `MailQueue`, `Account`; varianta s účty přidává `MailQueue` a `Account`). Služba `DBTable` entitu nemá |
 | `enable_opt` | `1` | ukládat data uživatele mezi requesty (opts). Web bez tohoto klíče opts nenačítá ani neukládá. Parametr requestu `opt`, kterým šlo do verze 2.x ukládání pro jeden request vypnout, engine už nečte |
 | `save_opt_to` | `db` s DB, `file` bez DB | `file` = soubor v `opts_dir` (`Libs::User`), `db` = ukládá aplikace přes `Services::Session` |
 | `opts_dir` | `sessions/` | adresář opts souborů (`<3 znaky sid>/<sid>.bin`) při `save_opt_to = file` |
@@ -117,7 +122,7 @@ výjimkou s názvem klíče i proměnné.
 | `assets_dir` | `"assets/, static/"` | adresáře, ze kterých smí engine servírovat soubory (`assets/` = engine, `static/` = web); čárkami oddělený řetězec. Adresář s nahranými soubory sem přidej, jen když u uploadu kontroluješ typ souboru. V compose statiku i `uploadfile/` servíruje nginx přímo a tento klíč nečte |
 | `assets_file` | `"/favicon.ico, robots.txt"` | konkrétní soubory servírované z kořene |
 | `assets_browse_dir` | `""` | adresáře, jejichž obsah smí **kdokoli** vypsat (`systemPage/folder`); prázdné = žádný |
-| `development` | `0` | vývojový režim: `1` = v šablonách `conf_development` (DataDump v patičce) a vygenerovaná služba `UserAccount` dá skupinu `admin` **každému návštěvníkovi**. Jen pro vývoj (`PWE_CONF_pwe_development=1` v `conf/local.env`); **v provozu vždy 0** — `Dockerfile` webu ho má zapečené (`ENV PWE_CONF_pwe_development=0`). Zapíná jen `1`/`true`/`yes`/`on` |
+| `development` | `0` | vývojový režim: `1` = v šablonách `conf_development` (DataDump v patičce) a služba `UserAccount` z kostry dá skupinu `admin` **každému návštěvníkovi**. Jen pro vývoj (`PWE_CONF_pwe_development=1` v `conf/local.env`); **v provozu vždy 0** — `Dockerfile` webu ho má zapečené (`ENV PWE_CONF_pwe_development=0`). Zapíná jen `1`/`true`/`yes`/`on` |
 | `prettyhtml` | — | `1` = zjednodušit bílé znaky ve výstupu `printHtmlHeader`, `printHtmlLayout` i ve fragmentech `printAjaxLayout` (může změnit i vložené skripty) |
 | `db_ping_interval` | `60` | jak často (s) ověřovat DB spojení pingem; `0` = každý request |
 | `rb_cache` | `1` | `1` = soubory `rb*.tmpl`, které obsahují jen statické texty, se vyhodnotí jednou za proces a rendery dostávají kopii; `0` = vyhodnocovat při každém renderu jako do verze 2.x ([06](06-sablony-a-i18n.md#jak-se-texty-dostanou-do-šablony)) |
@@ -125,13 +130,13 @@ výjimkou s názvem klíče i proměnné.
 | `default_tmpl` | `templates/` | rezervované; engine ho nečte |
 
 Klíče `core`, `core_*` a `require_core` se jmenují podle pojmu „kořen enginu“ (core), ne podle
-adresáře — engine leží v adresáři `PWE/`. Názvy klíčů jsou součást kontraktu a nemění se.
+adresáře. Názvy klíčů jsou součást kontraktu a nemění se.
 
 **Klíče sekce `pwe` přidané ve verzi 3.0.0.** Sloupec *Engine* je hodnota, která platí, když klíč
-v `conf/web.conf` chybí (tedy pro web založený starším generátorem — chování jako ve 2.x); sloupec
-*Generátor* je hodnota, kterou do nového webu zapisuje `make new`.
+v `conf/web.conf` chybí (tedy pro web založený z kostry starší verze — chování jako ve 2.x); sloupec
+*Kostra* je hodnota v [kostře webu](23-kostra-webu.md).
 
-| Klíč | Engine | Generátor | Význam |
+| Klíč | Engine | Kostra | Význam |
 | --- | --- | --- | --- |
 | `strict_validation` | `0` | `1` | `1` = chyba deklarativní validace u akce bez atributu `error` končí kódem 400; `0` = akce se zavolá s polem chyb ([04](04-stranky.md#error--chybová-metoda-validace)) |
 | `utf8_check` | `0` | `1` | `1` = request, jehož název nebo hodnota parametru není platné UTF-8, končí kódem 400 |
@@ -146,7 +151,7 @@ v `conf/web.conf` chybí (tedy pro web založený starším generátorem — cho
 
 **Údržba, limit doby akce a povinné klíče** (sloupce jako výše):
 
-| Klíč | Engine | Generátor | Význam |
+| Klíč | Engine | Kostra | Význam |
 | --- | --- | --- | --- |
 | `maintenance` | `0` | `0` | `1` = web je v údržbě: každá stránka odpoví 503 s `Retry-After` a šablonou `templates/Maintenance.html`, bez session, služeb a databáze; statické soubory a `/healthz` fungují dál. Čte se při startu (`PWE_CONF_pwe_maintenance=1`) — bez restartu se údržba zapíná souborem příznaku ([17](17-nasazeni.md#údržba-webu)) |
 | `maintenance_file` | `ramdisk/maintenance` | `ramdisk/maintenance` | soubor příznaku údržby (od adresáře webu, nebo absolutní cesta): existuje = údržba; engine se na něj ptá při každém requestu. Obsah je volitelně počet sekund pro `Retry-After`. `""` = soubor se nesleduje |
@@ -157,7 +162,7 @@ v `conf/web.conf` chybí (tedy pro web založený starším generátorem — cho
 
 **Klíče přidané ve verzi 3.1.0** (hesla; sloupce jako výše):
 
-| Klíč | Engine | Generátor | Význam |
+| Klíč | Engine | Kostra | Význam |
 | --- | --- | --- | --- |
 | `password_cost` | `12` | `12` | cena hashe bcrypt pro `$USER->hashPassword` (4 až 31; každý krok zdvojnásobí dobu výpočtu). Hash s jinou cenou hlásí `passwordNeedsRehash` ([11](11-uzivatele-a-prava.md#hesla)) |
 | `password_min` | `10` | `10` | nejmenší počet znaků nového hesla pro validátor `is_password` bez druhého argumentu |
@@ -167,7 +172,7 @@ v `conf/web.conf` chybí (tedy pro web založený starším generátorem — cho
 Čte ji služba `Throttle` ([08 — Služby](08-sluzby.md#throttle--limit-počtu-pokusů)); bez služby
 v `pwe.core_services` nemá sekce žádný účinek.
 
-| Klíč | Engine | Generátor | Význam |
+| Klíč | Engine | Kostra | Význam |
 | --- | --- | --- | --- |
 | `storage` | `file` | `db` u webu s databází, jinak `file` | `file` = soubory v `dir` (počítadlo jednoho kontejneru), `db` = tabulka `throttle` (společná všem kontejnerům webu) |
 | `dir` | `ramdisk/throttle/` | `ramdisk/throttle/` | adresář souborů počítadla; relativní cesta je od kořene webu |
@@ -181,7 +186,7 @@ v `pwe.core_services` nemá sekce žádný účinek.
 Čte ji služba `Email` ([08 — Služby](08-sluzby.md#email--fronta-e-mailů)); bez služby
 v `pwe.core_services` nemá sekce žádný účinek.
 
-| Klíč | Engine | Generátor | Význam |
+| Klíč | Engine | Kostra | Význam |
 | --- | --- | --- | --- |
 | `storage` | `db` u webu s databází `db1`, jinak `file` | `db` u webu s databází, jinak `file` | `db` = tabulka `mailqueue` (společná všem kontejnerům webu), `file` = soubory v `dir` |
 | `dir` | `sessions/mailqueue/` | `sessions/mailqueue/` | `file`: adresář fronty; relativní cesta je od kořene webu. Nesmí ležet v `assets_dir`, `assets_browse_dir` ani `upload_dir` |
@@ -196,7 +201,7 @@ v `pwe.core_services` nemá sekce žádný účinek.
 ### Sekce `accounts` — účty uživatelů
 
 Čte ji služba `Accounts` ([11 — Účty](11-uzivatele-a-prava.md#účty)); bez služby v `pwe.core_services`
-nemá sekce žádný účinek. Generátor ji zapisuje jen s volbou `--accounts`, s hodnotami shodnými
+nemá sekce žádný účinek. Kostra ji má jen ve variantě s účty, s hodnotami shodnými
 s výchozími hodnotami enginu.
 
 | Klíč | Výchozí | Význam |
@@ -219,7 +224,7 @@ s výchozími hodnotami enginu.
 Čte ji služba `Cache` ([08 — Služby](08-sluzby.md#cache--sdílená-cache-dat)); bez služby
 v `pwe.core_services` nemá sekce žádný účinek.
 
-| Klíč | Engine | Generátor | Význam |
+| Klíč | Engine | Kostra | Význam |
 | --- | --- | --- | --- |
 | `storage` | `file` | `file` | `file` = soubory v `dir` a paměť procesu (cache jednoho kontejneru), `memory` = jen paměť procesu |
 | `dir` | `ramdisk/cache/` | `ramdisk/cache/` | adresář souborů cache; relativní cesta je od kořene webu |
@@ -234,7 +239,7 @@ v `pwe.core_services` nemá sekce žádný účinek.
 Čte ji služba `Http` ([08 — Služby](08-sluzby.md#http--klient-http)); bez služby v `pwe.core_services`
 nemá sekce žádný účinek. Sloupce jako výše.
 
-| Klíč | Engine | Generátor | Význam |
+| Klíč | Engine | Kostra | Význam |
 | --- | --- | --- | --- |
 | `timeout` | `10` | `10` | nejdelší doba celého volání v sekundách včetně přesměrování (0.001 až 3600) |
 | `max_size` | `5242880` | `5242880` | největší tělo odpovědi v bajtech; větší odpověď končí chybou `too_large` |
@@ -249,7 +254,7 @@ nemá sekce žádný účinek. Sloupce jako výše.
 Čte ji služba `Images` ([08 — Služby](08-sluzby.md#images--miniatury-obrázků)); bez služby
 v `pwe.core_services` nemá sekce žádný účinek. Sloupce jako výše.
 
-| Klíč | Engine | Generátor | Význam |
+| Klíč | Engine | Kostra | Význam |
 | --- | --- | --- | --- |
 | `dir` | `uploadfile/thumbs/` | `uploadfile/thumbs/` | adresář miniatur od kořene webu (znaky `A-Z a-z 0-9 . _ - /`, bez `..`); musí ho vydávat webserver — cestu začínající tečkou dodané konfigurace nginx a `.htaccess` odmítají |
 | `roots` | `[]` | `[]` | další adresáře, ze kterých smí být zdroj obrázku (mimo adresář webu): pole, nebo řetězec oddělený čárkami |
@@ -265,7 +270,7 @@ v `pwe.core_services` nemá sekce žádný účinek. Sloupce jako výše.
 [06](06-sablony-a-i18n.md#souhlas-s-cookies-templatescookie_consenthtml)). Bez sekce, nebo s prázdným
 seznamem kategorií, se web na souhlas neptá a `$WEB->hasConsent(…)` vrací 0.
 
-| Klíč | Engine | Generátor | Význam |
+| Klíč | Engine | Kostra | Význam |
 | --- | --- | --- | --- |
 | `categories` | `[]` | `[]` | kategorie cookies, ke kterým web potřebuje souhlas (`["analytics", "marketing"]`). Název: malé písmeno a nejvýš 31 dalších znaků `a-z 0-9 _`; nezbytné cookies (session) souhlas nepotřebují a kategorií nejsou |
 | `cookie` | `pwe_consent` | `pwe_consent` | název cookie s volbou návštěvníka |
@@ -286,9 +291,9 @@ seznamem kategorií, se web na souhlas neptá a `$WEB->hasConsent(…)` vrací 0
 
 ### Sekce `http` — HTTP a texty webu
 
-| Klíč | Engine | Generátor | Význam |
+| Klíč | Engine | Kostra | Význam |
 | --- | --- | --- | --- |
-| `languages` | `["CZE"]` | podle `--lang` | pole jazyků, první je výchozí (`rb.tmpl`), další mají `rb_<LANG>.tmpl`; validátor `is_language` |
+| `languages` | `["CZE"]` | `["CZE", "EN"]` | pole jazyků, první je výchozí (`rb.tmpl`), další mají `rb_<LANG>.tmpl`; validátor `is_language` |
 | `lang_codes` | vestavěná tabulka | — | převod jazyka na kód pro `<html lang>` (proměnná `lang_code`), např. `{ CZE => 'cs', EN => 'en-GB' }`; doplňuje a přepisuje vestavěnou tabulku. Kód určuje i zvyklosti formátování a pravidlo množného čísla |
 | `detect_language` | `0` | `1` | `1` = návštěvník bez zvoleného jazyka dostane jazyk podle hlavičky `Accept-Language` ([06](06-sablony-a-i18n.md#jazyk-podle-prohlížeče)) |
 | `currency` | — | — | výchozí měna filtru `money` a `$WEB->formatMoney` (`"CZK"`) |
@@ -307,14 +312,14 @@ seznamem kategorií, se web na souhlas neptá a `$WEB->hasConsent(…)` vrací 0
 | `cors` | žádné | — | výchozí nastavení atributu stránky `cors`: `{ origins => ["https://app.example.cz"], credentials => 0, headers => "Content-Type, X-CSRF-Token", max_age => 600 }`. Bez klíče `origins` nepovolí akce s `cors => 1` žádný cizí původ ([04](04-stranky.md#cors--odpověď-pro-skript-z-jiné-adresy)) |
 | `routes` | `[]` | `[]` | hezké adresy: pole záznamů `{ path => "/clanek/:slug", page => "clanek", func => "detail" }` — cesta určí stránku, akci a parametry a `$WEB->url` takové adresy sestavuje ([04](04-stranky.md#hezké-adresy-httproutes)). Je to pole hashů, z prostředí se nepřepisuje |
 | `routes_redirect` | `0` | `0` | `1` = request `GET`/`HEAD` na adresu `?page=…&func=…`, kterou pokrývá některá cesta z `routes`, dostane trvalé přesměrování (301) na hezkou adresu |
-| `request_id_header` | `0` | `1` | `1` = každá odpověď nese hlavičku `X-Request-Id` s id requestu z logu — návštěvník ho může nahlásit a záznamy se podle něj dohledají ([16](16-nastroje.md#log)) |
-| `security_headers` | tři hlavičky (viz generátor) | `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy: strict-origin-when-cross-origin` | hlavičky každé odpovědi z `printHttpHeader` (hash název → hodnota). Vlastní hash výchozí sadu **nahrazuje celou**, `{}` = žádné. Je to hash, z prostředí přepsat nejde |
+| `request_id_header` | `0` | `1` | `1` = každá odpověď nese hlavičku `X-Request-Id` s id requestu z logu — návštěvník ho může nahlásit a záznamy se podle něj dohledají ([16](16-ladeni.md#log)) |
+| `security_headers` | tři hlavičky (dále) | `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy: strict-origin-when-cross-origin` | hlavičky každé odpovědi z `printHttpHeader` (hash název → hodnota). Vlastní hash výchozí sadu **nahrazuje celou**, `{}` = žádné. Je to hash, z prostředí přepsat nejde |
 | `hsts` | `""` | `"max-age=31536000"` | hodnota hlavičky `Strict-Transport-Security`; posílá se **jen v odpovědi přes HTTPS** (webserver předal `HTTPS=on`). `""` = neposílat ([11](11-uzivatele-a-prava.md#content-security-policy-a-hsts)) |
-| `csp` | `""` | `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'` | hodnota hlavičky `Content-Security-Policy` každé odpovědi z `printHttpHeader`; `""` = neposílat. Politika generátoru povoluje jen zdroje z vlastního webu — skript, styl, písmo, obrázek nebo rámec z jiné adresy (CDN, mapy, platební brána) do ní doplň — a **nedovoluje skript ani styl napsaný přímo ve stránce** (`<script>` bez `src`, `onclick`, `style="…"`): chování se zapíná atributy `data-pwe-*` ([11](11-uzivatele-a-prava.md#stránka-bez-vloženého-skriptu-a-stylu)) |
+| `csp` | `""` | `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'` | hodnota hlavičky `Content-Security-Policy` každé odpovědi z `printHttpHeader`; `""` = neposílat. Politika kostry povoluje jen zdroje z vlastního webu — skript, styl, písmo, obrázek nebo rámec z jiné adresy (CDN, mapy, platební brána) do ní doplň — a **nedovoluje skript ani styl napsaný přímo ve stránce** (`<script>` bez `src`, `onclick`, `style="…"`): chování se zapíná atributy `data-pwe-*` ([11](11-uzivatele-a-prava.md#stránka-bez-vloženého-skriptu-a-stylu)) |
 | `csp_report_only` | `0` | `0` | `1` = politika z `csp` se posílá jako `Content-Security-Policy-Report-Only`: prohlížeč porušení jen hlásí do konzole a nic neblokuje (zavádění politiky na existujícím webu) |
 | `ajax_content_type` | `text/xml; charset=UTF-8` | — | `Content-Type` odpovědi `printHttpHeader('type' => 'ajax')`; `application/json; charset=UTF-8` jen s aktuálním `pwe.js` |
 | `name`, `title`, `keywords`, `description` | — | z `--title` | v šablonách `name_page`, `conf_title`, `conf_keywords`, `conf_description` |
-| `base_url` | — | název webu | adresa webu pro odkazy mimo HTTP request (cron, e-maily) a povolený cíl `$WEB->redirect`. **V provozu ji piš se schématem** (`https://www.example.cz`): jen taková je pro absolutní odkazy (`$WEB->absUrl`, kanonická adresa, `sitemap.xml`) závazná i během requestu; s holým hostem se schéma a host berou z hlavičky `Host`. Název webu z generátoru je zástupná hodnota; ve vývoji ji přepiš v `conf/local.env` (`PWE_CONF_http_base_url=http://127.0.0.1:7778`) |
+| `base_url` | — | název webu | adresa webu pro odkazy mimo HTTP request (cron, e-maily) a povolený cíl `$WEB->redirect`. **V provozu ji piš se schématem** (`https://www.example.cz`): jen taková je pro absolutní odkazy (`$WEB->absUrl`, kanonická adresa, `sitemap.xml`) závazná i během requestu; s holým hostem se schéma a host berou z hlavičky `Host`. Hodnota z kostry je zástupná; ve vývoji ji přepiš v `conf/local.env` (`PWE_CONF_http_base_url=http://127.0.0.1:7778`) |
 | `base_scheme` | `https` | `https` | schéma absolutních odkazů mimo request, když ho `base_url` nemá |
 | `layout_error_header`, `layout_error_body` | — | `templates/LayoutError*.html` | layouty chybových stránek (`errorPage`) |
 | `layout_error_msg` | `Pages/errorPage/msg.html` | — | šablona zprávy chybové stránky |
@@ -348,7 +353,7 @@ Vzhled vkládá CSS buď přímo (`static/css/site.css`), nebo přes stránku en
 | `croot` | `ramdisk/templates/` | adresář kompilovaných šablon (relativně k `pwe.home`) |
 | `cache` | `1` | zapne kompilační cache na disku (jen spolu s `croot`; přípona `.ttc` + čtyři číslice podle voleb šablony) |
 | `evalperl` | 1 | povolit `[% PERL %]` bloky |
-| `evalperl_inline` | hodnota `evalperl`; generátor `0` | `[% PERL %]` bloky v **inline** šablonách (text předaný `$WEB->genTmpl` místo souboru); `0` = zakázat |
+| `evalperl_inline` | hodnota `evalperl`; kostra `0` | `[% PERL %]` bloky v **inline** šablonách (text předaný `$WEB->genTmpl` místo souboru); `0` = zakázat |
 | `postchomp`, `prechomp`, `trim` | 0 (pro `.html/.css/.js` šablony engine zapíná 1) | ořez bílých znaků |
 | `recursion` | 1 | povolit rekurzivní `INCLUDE` |
 
@@ -367,18 +372,18 @@ Vzhled vkládá CSS buď přímo (`static/css/site.css`), nebo přes stránku en
 | `max_line_length` | nejdelší záznam logu ve znacích (výchozí 16384, `0` = bez omezení) |
 | `sql_values` | `1` = záznamy o SQL úrovně error a info obsahují i vázané hodnoty (jen ladění); výchozí `0` = jen jejich počet, hodnoty jsou až v úrovni debug |
 | `validation_level` | úroveň záznamů o chybě vstupu návštěvníka (`Not-defined input parameter`, `Invalid rule`, `Invalid input parameter`): výchozí `warning` (`[W]`), dále `error` (chování do verze 2.x), `info`, `debug` |
-| `format` | tvar záznamu: `text` (výchozí) = řádek `[čas] ip [pid:id] [E] …`, `json` = objekt JSON na řádek pro sběr logů ([16](16-nastroje.md#log-ve-formátu-json)) |
+| `format` | tvar záznamu: `text` (výchozí) = řádek `[čas] ip [pid:id] [E] …`, `json` = objekt JSON na řádek pro sběr logů ([16](16-ladeni.md#log-ve-formátu-json)) |
 | `audit` | `1` (výchozí) = `$LOG->audit(…)` zapisuje auditní záznamy `[A]` při každé úrovni logu kromě 0; `0` je vypíná |
 
 Klíče `error_report_env_allow`, `mask_params`, `max_line_length`, `sql_values` a `validation_level` jsou nové ve verzi
-3.0.0; generátor je zapisuje s výchozími hodnotami enginu. Klíče `format` a `audit` jsou nové ve verzi 3.2.0. Tvar řádku logu a id requestu:
-[16 — Nástroje a ladění](16-nastroje.md#log).
+3.0.0; kostra je má s výchozími hodnotami enginu. Klíče `format` a `audit` jsou nové ve verzi 3.2.0. Tvar řádku logu a id requestu:
+[16 — Ladění](16-ladeni.md#log).
 
 ### Sekce `smtp_<nazev>`
 
 Každý název ze `pwe.smtp_servers` je sekce s klíči pro `Libs::Send`:
 
-| Klíč | Engine | Generátor | Význam |
+| Klíč | Engine | Kostra | Význam |
 | --- | --- | --- | --- |
 | `host`, `port` | —, `25` | `localhost`, `25` | SMTP server |
 | `timeout` | `30` | `5` | časový limit spojení (s) |
@@ -396,9 +401,8 @@ Zůstává prázdná; naplní ji `conf/database.conf`.
 
 ## `conf/database.conf` a `<driver>.conf`
 
-`database.conf` je symlink na `mariadb.conf`, `mysql.conf` nebo `postgres.conf` (v pracovní kopii ho
-vytvoří generátor, v image webu sestavení; v kontejneru ho podle `PWE_PROFILE` nasměruje vstupní skript
-image `entrypoint.sh`). Obsah je hash databází; klíč (`db1`) je `$dbid`,
+`database.conf` je symlink na `mariadb.conf`, `mysql.conf` nebo `postgres.conf`. Zakládá ho sestavení image
+webu a při startu kontejneru vstupní skript podle `PWE_PROFILE`. Obsah je hash databází; klíč (`db1`) je `$dbid`,
 kterým se databáze adresuje v kódu (`$DBI->select("db1", …)`, entity).
 
 ```perl
@@ -430,19 +434,19 @@ kterým se databáze adresuje v kódu (`$DBI->select("db1", …)`, entity).
 | `dbdriver` | `mysql`/`mariadb` → `Libs::MyDBI::DRIVER::MySQL` (dvě spojení: čtecí s autocommit, zapisovací transakční), `postgres` → `DRIVER::Postgre` |
 | `login`, `password`, `database`, `host`, `port` | připojení; `schema` navíc pro Postgres (výchozí `public`) |
 | `autocommit` | zapisovací spojení: výchozí vypnuto = transakce, po zápisu je nutný `commit` |
-| `logfile`, `loglevel` | trasování DBI: `loglevel` 1 a víc zapisuje každé SQL včetně vázaných hodnot (e-maily, hashe hesel) do `logfile`, bez rotace — jen pro ladění (`PWE_CONF_dbi_db1_loglevel=1` v `conf/local.env`). Generátor od 2.2.0 zakládá `0`; starší weby mají `1` |
+| `logfile`, `loglevel` | trasování DBI: `loglevel` 1 a víc zapisuje každé SQL včetně vázaných hodnot (e-maily, hashe hesel) do `logfile`, bez rotace — jen pro ladění (`PWE_CONF_dbi_db1_loglevel=1` v `conf/local.env`). Kostra zakládá `0`; starší weby mají `1` |
 | `dao` | `1` = při startu načíst strukturu tabulek a zpřístupnit DAO/entity |
 | `db_pool` | nejvyšší počet spojení navíc; pool 0 je sdílený pro nízkoúrovňové dotazy, ostatní si půjčují entity |
 | `db_pool_lazy` | výchozí `1` = při startu se otevře jen spojení 0 a spojení navíc až ve chvíli, kdy je entity potřebují (pak zůstávají otevřená do konce procesu); `0` = všech `db_pool + 1` spojení už při startu jako do verze 2.x. Přepis: `PWE_CONF_dbi_db1_db_pool_lazy` |
 | `trayconnect` | pokusy o připojení při startu a při výpadku (po 1 s), pak engine skončí |
-| `stmt_cache_max` | nejvyšší počet připravených dotazů (`prepare_cached`), které si spojení drží; výchozí `500`, `0` = bez cache. Generátor klíč nezapisuje — doplň ho ručně, má-li jít přepsat z prostředí |
+| `stmt_cache_max` | nejvyšší počet připravených dotazů (`prepare_cached`), které si spojení drží; výchozí `500`, `0` = bez cache. Kostra klíč nemá — doplň ho ručně, má-li jít přepsat z prostředí |
 | `dsn_options` | volitelné doplňkové volby DSN ovladače oddělené středníkem; připojí se za `dbi:mysql:dbname=…;host=…;port=…` (resp. `dbi:Pg:…`), např. `"mysql_ssl=1"`, `"mysql_connect_timeout=5"`, `"sslmode=require"`. Výchozí prázdné = DSN jako ve starších verzích. Přepis přes `PWE_CONF_dbi_db1_dsn_options` funguje jen tehdy, když klíč v konfiguraci existuje (stačí prázdný). Podrobnosti: [09 — Šifrované spojení a volby DSN](09-databaze-a-entity.md#šifrované-spojení-a-volby-dsn-dsn_options) |
 | `daomap_file` | pokud soubor existuje, mapa tabulek se čte z něj (rychlejší start, ale po změně schématu ho smaž) |
 | `dbversion_file` | soubor migrací; bez něj se migrace nespouští |
 | `dbversion_session_lock` | zámek migrace vázaný na databázové spojení (od 2.2.1): výchozí zapnuto i bez klíče, `0` = vypnout (chování starších verzí). Viz [Zámek migrace](#zámek-migrace) |
 | `dbversion_legacy_lock_wait` | po kolika sekundách beze změny smí proces převzít zámek po procesu, který zámek spojení nemá (starší verze enginu); výchozí `300`, `0` = nikdy |
 
-Generátor oba klíče `dbversion_*` zapisuje od verze 2.2.1. Do staršího webu je doplň ručně — přepis
+Kostra oba klíče `dbversion_*` má; ve webu, který je nemá, je doplň — přepis
 přes `PWE_CONF_dbi_db1_dbversion_session_lock` (stejně jako u každého jiného klíče) funguje jen
 tehdy, když klíč v konfiguraci existuje.
 
@@ -465,7 +469,7 @@ Když není co migrovat (uložená verze ≥ nejvyšší číslo v souboru), do 
 ```perl
 {
     1 => "CREATE TABLE `session` ( ... )",      # DB session (Services::Session)
-    2 => "CREATE TABLE `throttle` ( ... )",     # pocitadlo pokusu (Services::Throttle); kroky 1 a 2 zaklada generator
+    2 => "CREATE TABLE `throttle` ( ... )",     # pocitadlo pokusu (Services::Throttle); kroky 1 a 2 ma kostra webu
     3 => "
         CREATE TABLE `tasks` (
           `id` int(8) unsigned NOT NULL AUTO_INCREMENT,
@@ -488,19 +492,16 @@ Pravidla:
 - Udržuj soubor pro každý driver, který web podporuje (syntaxe SQL se liší).
 - Sloupce `created TIMESTAMP DEFAULT CURRENT_TIMESTAMP` a `updated TIMESTAMP NULL` entity
   vyplňují automaticky ([09 — Databáze](09-databaze-a-entity.md)).
-- Generátor zakládá krok 1 (tabulka `session`) a tabulku počítadla pokusů `throttle` (MariaDB a MySQL
+- Kostra má krok 1 (tabulka `session`) a tabulku počítadla pokusů `throttle` (MariaDB a MySQL
   krok 2, PostgreSQL kroky 2 a 3), vlastní kroky webu proto začínají číslem 3, u PostgreSQL číslem 4.
-  Web založený s `--accounts` má za nimi kroky účtů (tabulky `mailqueue` a `account`, sloupec
+  Varianta s účty má za nimi kroky účtů (tabulky `mailqueue` a `account`, sloupec
   `session.uid`: MariaDB a MySQL 3–5, PostgreSQL 4–8) a vlastní kroky začínají číslem 6, u PostgreSQL
-  číslem 9 ([16 — Nástroje](16-nastroje.md#účty-uživatelů---accounts)).
-  První volné číslo uvádí komentář na začátku vygenerovaného souboru. Přidání vlastních kroků ukazuje
+  číslem 9 ([23 — Web s účty](23-kostra-webu.md#3-web-s-účty-uživatelů)).
+  První volné číslo uvádí komentář na začátku souboru. Přidání vlastních kroků ukazuje
   [Ukázky 11 — Web s databází](ukazky/11-web-s-databazi.md#migrace-schématu).
 - Tabulku `session` potřebuje služba `Session`; `mailqueue` služba `Email` s frontou v databázi
-  (`email.storage => "db"`; SQL je v POD `PWE/Entities/MailQueue/MailQueue.pm`). Služba `DBTable` vlastní tabulku nemá: od verze 3.0.0 si
-  nic neukládá a tabulka `dbtable` se nezakládá. Web založený starší verzí ji smaže novým krokem
-  `DROP TABLE IF EXISTS dbtable;` — až ve chvíli, kdy nad databází neběží žádný proces se starší
-  verzí enginu ([17 — Přechod na verzi 3.0.0](17-nasazeni.md#přechod-na-verzi-300)).
-- Vývojový stack má databázi pro každý web zvlášť (pojmenované volumes); `make down … ARGS=-v`
+  (`email.storage => "db"`; SQL je v POD `Entities/MailQueue/MailQueue.pm`). Služba `DBTable` vlastní tabulku nemá.
+- Databáze vývojového stacku je v pojmenovaném svazku; `make clean`
   ji smaže a migrace se při dalším startu spustí znovu.
 - Každý krok piš tak, aby šel bezpečně dokončit: rozběhnutý krok engine nikdy nepřerušuje (ani při
   `SIGTERM`), a v MySQL/MariaDB není DDL transakční — krok přerušený zabitím procesu může zůstat
@@ -540,152 +541,10 @@ Co z toho plyne:
 Hlášky v logu, postupná výměna starší verze enginu a kontrola zámku v databázi:
 [17 — Migrace schématu při startu](17-nasazeni.md#migrace-schématu-při-startu).
 
-## `Dockerfile`, `vars` a vstupní skript
+## Proměnné prostředí mimo konfiguraci
 
-`Dockerfile` (generátor ho vytvoří; všechny weby mají stejnou šablonu, liší se názvem webu a základním
-image podle toho, jestli web má databázi). Začíná komentářem s popisem image a příkazy sestavení; za
-ním následuje (zde pro web s MariaDB, `<nazev>` = název webu):
-
-```dockerfile
-ARG PWE_IMAGE_REGISTRY=ghcr.io/kukam
-ARG PWE_IMAGE_TAG=latest
-ARG PWE_PROFILE=mariadb
-
-FROM ${PWE_IMAGE_REGISTRY}/pwe-${PWE_PROFILE}:${PWE_IMAGE_TAG}
-ARG PWE_IMAGE_REGISTRY
-ARG PWE_IMAGE_TAG
-ARG PWE_PROFILE
-
-# Engine z kontextu sestaveni do /PWE/PWE: vsechny polozky adresare PWE/ krome testu (PWE/t), sestaveni
-# zavislostnich image (PWE/docker) a nastroju pro vyvojare (PWE/tools). Vycet musi byt uplny - make check (PWE/tools/check-webapp.pl) upozorni,
-# kdyz v nem nektera polozka enginu chybi (napr. po aktualizaci enginu: pak Dockerfile vygeneruj znovu).
-# Poradi od nejmene po nejcasteji menene. COPY --link: vrstva nezavisi na vrstvach pod sebou - zmena zakladu
-# ji nezneplatni a image webu nad stejnym enginem ji sdili.
-COPY --link LICENSE /PWE/LICENSE
-COPY --link PWE/assets /PWE/PWE/assets
-COPY --link PWE/templates /PWE/PWE/templates
-COPY --link PWE/Entities /PWE/PWE/Entities
-COPY --link PWE/Services /PWE/PWE/Services
-COPY --link PWE/Sites /PWE/PWE/Sites
-COPY --link PWE/Pages /PWE/PWE/Pages
-COPY --link PWE/Libs /PWE/PWE/Libs
-COPY --link PWE/pwe.fcgi PWE/debug.cgi PWE/favicon.ico PWE/README.md PWE/CHANGELOG.md PWE/VERSION /PWE/PWE/
-
-# Web (bez toho, co vynechava .dockerignore - viz zahlavi).
-COPY --link webapps/<nazev> /PWE/webapps/<nazev>
-
-# PWE_CONF_pwe_core=/PWE/PWE nastavuje uz zakladni image. PWE_PROFILE = profil, pro ktery je image sestaveny.
-# Za behu ho lze prepsat (-e PWE_PROFILE=...) jen na profil, jehoz ovladac zakladni image obsahuje:
-# pwe-mariadb a pwe-mysql umi mariadb i mysql (engine pro oba pouziva DBD::mysql), pwe-postgres jen
-# postgres, pwe-base zadnou databazi. Entrypoint pak conf/database.conf presmeruje na novy profil.
-# PWE_CONF_pwe_development=0: image je vzdy v provoznim rezimu, at ma conf/web.conf jakoukoli hodnotu
-# (vyvojovy rezim dava skupinu admin vsem navstevnikum a vypisuje data sablon - do provozu nepatri).
-ENV PWE_CONF_pwe_home=/PWE/webapps/<nazev> \
-    PWE_PROFILE=${PWE_PROFILE} \
-    PWE_CONF_pwe_development=0
-
-# Popisky image webu. Jinak by se zdedily popisky zakladniho image (nazev, popis, repozitar a licence
-# zavislostniho image PWE), ktere o image webu neplati. version, source a licenses jsou proto prazdne - dopln
-# verzi, adresu repozitare a licenci webu; base.name = image, ze ktereho je image webu sestaveny (verzi
-# enginu v image rika soubor /PWE/PWE/VERSION).
-LABEL org.opencontainers.image.title="<nazev>" \
-      org.opencontainers.image.description="Web <nazev> nad PWE (Perl Web Engine): engine v /PWE/PWE, web v /PWE/webapps/<nazev>" \
-      org.opencontainers.image.version="" \
-      org.opencontainers.image.source="" \
-      org.opencontainers.image.licenses="" \
-      org.opencontainers.image.base.name="${PWE_IMAGE_REGISTRY}/pwe-${PWE_PROFILE}:${PWE_IMAGE_TAG}"
-
-WORKDIR /PWE/webapps/<nazev>
-
-# Pracovni adresare a conf/database.conf (symlink na konfiguraci profilu, pokud ji web ma) vznikaji uz pri
-# buildu. Image tak jde spustit i s korenovym souborovym systemem jen pro cteni (docker run --read-only,
-# Kubernetes readOnlyRootFilesystem) - engine ale do ramdisk, sessions, uploadfile a log zapisuje, takze
-# tyto ctyri adresare pak musi byt zapisovatelne (tmpfs nebo volume pres adresare z image); bez
-# zapisovatelneho ramdisk neobslouzi ani jeden request. Entrypoint dela totez pri startu - kvuli prepsani
-# PWE_PROFILE a mountum pres adresar webu.
-RUN set -eu; \
-    mkdir -p ramdisk/templates sessions uploadfile log; \
-    if [ -f "conf/${PWE_PROFILE}.conf" ] && { [ -L conf/database.conf ] || [ ! -e conf/database.conf ]; }; then \
-        ln -sfn "${PWE_PROFILE}.conf" conf/database.conf; \
-    fi
-
-# ENTRYPOINT se dedi ze zakladniho image (/usr/local/bin/entrypoint.sh z pwe-base), web vlastni nema.
-CMD ["perl", "/PWE/PWE/pwe.fcgi"]
-```
-
-Image webu má tři části: **závislostní image** (jediný `FROM`), **engine** a **web**.
-
-- Závislostní image je `pwe-<profil>` (`mariadb`, `mysql`, `postgres`) u webu s databází a `pwe-base`
-  u webu bez databáze — ten má v `Dockerfile` `ARG PWE_PROFILE=static`,
-  `FROM ${PWE_IMAGE_REGISTRY}/pwe-base:${PWE_IMAGE_TAG}` a stejný image v popisku `base.name`. Nese Perl
-  a knihovny, DB ovladač a vstupní skript; **kód enginu ani žádný web v něm není**.
-- Engine se kopíruje z kontextu sestavení — adresář `PWE/` repozitáře enginu bez `PWE/t`, `PWE/docker`
-  a `PWE/tools` — do `/PWE/PWE`. Verzi enginu v image tedy určuje pracovní kopie v okamžiku sestavení (soubor
-  `/PWE/PWE/VERSION`); `PWE_IMAGE_TAG` (výchozí `latest`, nebo verze jako `3.2.0`) vybírá jen závislostní
-  image. Samostatný image s enginem, `COPY --from` ani argument `PWE_ENGINE_TAG` se nepoužívají.
-- Web se kopíruje z `webapps/<nazev>` do `/PWE/webapps/<nazev>`.
-
-Proměnnou `PWE_CONF_pwe_core=/PWE/PWE` má už základ `pwe-base`, proto v `Dockerfile` webu není.
-`PWE_CONF_pwe_development=0` drží image webu v provozním režimu bez ohledu na `conf/web.conf`
-(`make check` upozorní na `Dockerfile` ze starší šablony, který ho nenastavuje).
-`PWE_PROFILE` je argument sestavení i proměnná prostředí hotového image (proto jsou `ARG` za
-`FROM` deklarované znovu); kontejner ji předávat nemusí, za běhu ji lze přepsat (`-e PWE_PROFILE=…`)
-na profil, jehož ovladač základní image obsahuje. `LABEL` dá image webu vlastní popisky (`version`,
-`source` a `licenses` doplň podle webu a jeho repozitáře). `RUN` založí pracovní adresáře a symlink
-`conf/database.conf` už při sestavení, takže image jde spustit i s kořenovým souborovým systémem jen pro
-čtení — `ramdisk`, `sessions`, `uploadfile` a `log` pak ale musí být zapisovatelné (`tmpfs` nebo
-svazek).
-
-```bash
-# VŽDY z kořene repozitáře enginu; nad nejnovějším závislostním image (výchozí PWE_IMAGE_TAG=latest; z registru nebo z místního Dockeru po make images)
-docker build -t muj-web -f webapps/<nazev>/Dockerfile .
-# závislosti připnuté na verzi enginu: tag image pwe-<profil> = obsah PWE/VERSION
-docker build --build-arg PWE_IMAGE_TAG="$(cat PWE/VERSION)" -t muj-web:1.0 -f webapps/<nazev>/Dockerfile .
-```
-
-Staví se z kořene repozitáře, protože `COPY` kopíruje `LICENSE`, `PWE/…` i `webapps/<nazev>`; kořenový
-`.dockerignore` přitom vynechá `conf/local.env`, `conf/database.conf`, soukromé klíče (`*.pem`, `*.key`,
-`*.p12`, `*.pfx` — kontejner je dostává až za běhu mountem), dočasné adresáře a `.git` webu.
-`docker build` bere závislostní image z místního Dockeru, a když tam není, z registru; `make images`
-označuje místní image tagy `<verze>` i `latest`, takže fungují oba příkazy. Jen `docker buildx build`
-staví vybraným builderem, který místní image vidět nemusí — pak
-`--builder <builder s ovladačem docker> --load`. Pro produkci připínej závislosti na verzi (`latest` se
-přepisuje s každou publikací) a stav z čistého checkoutu enginu. To, argumenty sestavení, přidání
-vlastní knihovny a registr image: [17 — Nasazení](17-nasazeni.md#image-vlastního-webu).
-
-Šablona vyjmenovává všechny položky adresáře `PWE/`. Po aktualizaci enginu, která do `PWE/` přidá soubor
-nebo adresář, a u webu založeného starší verzí generátoru je potřeba `Dockerfile` vygenerovat znovu —
-`make check WEB=<nazev>` na to upozorní řádkem `WARN Dockerfile je ze stare sablony (…)`:
-
-```bash
-PWE/tools/new-webapp.pl <nazev> --db <profil> --dir /tmp/<nazev>-novy   # web bez databáze: bez --db
-cp /tmp/<nazev>-novy/Dockerfile webapps/<nazev>/Dockerfile              # vlastní úpravy přenes ručně
-```
-
-**Vstupní skript** web nemá. `ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]` dědí image webu ze
-závislostního image; jediný zdroj je `PWE/docker/entrypoint.sh` a stejný skript mají všechny image
-PWE i služby `fcgi` a `debugger` vývojového stacku (nový skript se do image webu dostane se
-sestavením nad novým závislostním image). Spouští se v adresáři webu (`WORKDIR` image, `working_dir`
-služby v compose) a před spuštěním příkazu:
-
-1. podle `PWE_PROFILE` (`mariadb`, `mysql`, `postgres`) nasměruje symlink `conf/database.conf` na
-   `<profil>.conf`, pokud tento soubor existuje. Existující symlink nahradí (atomicky), běžný soubor
-   `conf/database.conf` — vlastní konfiguraci webu — nepřepíše. Bez `PWE_PROFILE` nebo s hodnotou
-   `static` se `conf/database.conf` nemění (existující symlink zůstane);
-2. založí `ramdisk/templates`, `sessions/`, `uploadfile/` a `log/`;
-3. spustí příkaz (`exec "$@"`, výchozí `perl /PWE/PWE/pwe.fcgi`).
-
-Chyby zápisu ignoruje (web namountovaný jen pro čtení start neshodí); mimo adresář webu, tedy bez
-`conf/web.conf` v aktuálním adresáři, jen spustí příkaz. Start nikdy nepřeruší, ale když `PWE_PROFILE`
-neodpovídá webu nebo image (neznámá hodnota, databázový profil u webu bez `conf/<profil>.conf`,
-symlink nejde nastavit, profil `static` se zbylým symlinkem, image nemá ovladač databáze profilu),
-vypíše jednořádkové varování `[entrypoint] VAROVANI: …`
-([17 — Nasazení](17-nasazeni.md#co-je-v-pwe-base)). Web vytvořený starší šablonou (vlastní kopie
-`entrypoint.sh`, nebo `Dockerfile` se dvěma `FROM` a `PWE_ENGINE_TAG`): případný `entrypoint.sh` smaž
-a `Dockerfile` nahraď výstupem generátoru (viz výše).
-
-Soubor `vars` nastaví proměnné pro ruční běh enginu v CGI režimu uvnitř kontejneru
-(`. vars; QUERY_STRING='page=default' perl /PWE/PWE/pwe.fcgi`).
+`Dockerfile` webu a jeho prostředí popisuje [kapitola 24](24-prostredi-webu.md#dockerfile), vstupní skript
+image [17 — Vstupní skript](17-nasazeni.md#vstupní-skript).
 
 Proměnné prostředí, které engine čte mimo `PWE_CONF_*`:
 
@@ -704,17 +563,9 @@ parametry od webserveru) — viz [17 — Časové pásmo](17-nasazeni.md#časov�
 
 ## Co je v gitu
 
-Kořenový `.gitignore` ignoruje `webapps/*` (kromě `README.md` a `.htaccess`) — **každý web má svůj git
-repozitář**, naklonovaný do `webapps/<nazev>/`. Uvnitř webu patří do gitu vše kromě dočasných
-dat (`ramdisk/`, `sessions/`, `uploadfile/`, `log/`, `conf/database.conf`, `conf/*_daomap.dump`)
-a lokálních tajných údajů (`conf/local.env`, soukromé klíče). Kořenový `.gitignore` enginu v repozitáři
-webu neplatí — generátor proto vytváří **`.gitignore` přímo ve webu**; u webu založeného starší verzí
-generátoru ho před prvním `git add` doplň (jinak se do repozitáře dostanou hesla z `conf/local.env`
-a soubory session). Dočasné adresáře, `conf/database.conf`,
-`conf/local.env` a soukromé klíče pod `conf/` (`*.pem`, `*.key`, `*.p12`, `*.pfx`) vynechává i kořenový
-`.dockerignore`, takže se nedostanou ani do image webu
-([17 — Nasazení](17-nasazeni.md#image-vlastního-webu)).
-Stejný adresář pak funguje dvěma způsoby: ve vývoji ho spouští kořenový `docker-compose.yml`
-s enginem z pracovní kopie (adresář `PWE/` repozitáře, v kontejneru `/PWE/PWE`); v produkci má
-vlastní `Dockerfile`, který nad závislostní image `ghcr.io/kukam/pwe-<profil>` (web bez databáze
-`pwe-base`) zkopíruje engine (tamtéž, `/PWE/PWE`) i web.
+V repozitáři webu je vše kromě dočasných dat (`ramdisk/`, `sessions/`, `uploadfile/`, `log/`,
+`conf/database.conf`, `conf/*_daomap.dump`) a místních tajných údajů (`conf/local.env`,
+`kubernetes/local.env`, `kubernetes/secrets.yml`, soukromé klíče). Hlídá to
+[`.gitignore`](24-prostredi-webu.md#gitignore) webu — založ ho dřív než první `git add`. Tytéž soubory vynechává
+[`.dockerignore`](24-prostredi-webu.md#dockerignore), takže se nedostanou ani do image. Engine je v gitu webu
+jen jako odkaz submodulu na konkrétní commit.

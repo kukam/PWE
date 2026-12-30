@@ -4,7 +4,7 @@ Vzhled (Site) je modul `Sites/<X>/<X>.pm`, který se do stránek injektuje metod
 a stránka přes něj renderuje (`$WEB->printHtmlHeader`, `printHtmlLayout`, …). Je to fasáda
 nad render vrstvou enginu `Libs::Web`: drží cesty k layoutům, doplňuje výchozí proměnné
 do každé šablony a rozhoduje, kam se ukládá messenger. **Každý web má vlastní `Sites/Default`**
-— engine má v `PWE/Sites/Default` jen průchozí fasádu bez layoutů.
+— engine má v `Sites/Default` jen průchozí fasádu bez layoutů.
 
 Úpravu vzhledu, metadata dokumentu a jiný layout pro jednu akci na úplné stránce ukazuje
 [Ukázky 08 — Vzhled](ukazky/08-vzhled.md), menu webu [Ukázky 00 — Založení webu](ukazky/00-zalozeni-webu.md).
@@ -37,11 +37,10 @@ to, co sám nemění, **deleguje** — vyjmenovanými metodami a zbytek metodou 
 ### Minimální kostra (fasáda nad `Libs::Web`)
 
 Nejmenší vzhled, který se zkompiluje a funguje: nic nemění, vše deleguje na `Libs::Web` (ten renderuje
-layouty enginu `templates/LayoutHeader.html` a `LayoutBody.html`). Vytvoří ho
-`make module TYPE=site WEB=<web> NAME=Tisk` (šablona `PWE/tools/templates/site.tmpl`); stránka si ho
+layouty enginu `templates/LayoutHeader.html` a `LayoutBody.html`). Stránka si ho
 vybere injektorem `sub Site_Tisk { my ($self, $input) = @_; $WEB = $input; }`.
 
-<!-- kostra: plain site Tisk -->
+<!-- kostra: mujweb Sites/Tisk/Tisk.pm -->
 ```perl
 package Sites::Tisk::Tisk;
 
@@ -140,18 +139,18 @@ a zavolají `$WEB->…` — přesně to dělá vzhled webu níže.
 
 ### Vzhled webu `Sites/Default` — web bez databáze
 
-Každý web má vlastní `Sites/Default`. Tohle je úplný modul, jak ho vytvoří `make new WEB=<web>`
-(web bez databáze): vlastní layouty, výchozí proměnné šablon a messenger v souborech uživatele (opts).
-Pro ruční založení ho zkopíruj celý a k němu `layout_header.html`, `layout_body.html`,
+Každý web má vlastní `Sites/Default`. Tohle je úplný modul z [kostry webu](23-kostra-webu.md#vzhled)
+bez databáze: vlastní layouty, výchozí proměnné šablon a messenger v souborech uživatele (opts).
+Zkopíruj ho celý a k němu `layout_header.html`, `layout_body.html`,
 `layout_footer.html` a `rb*.tmpl` z oddílu [Layouty](#layouty).
 
-<!-- kostra-web: plain Sites/Default/Default.pm -->
+<!-- vyrez: mujweb Sites/Default/Default.pm -->
 ```perl
 package Sites::Default::Default;
 
 =head1 NAME
 
-Sites::Default::Default - vzhled webu mujweb.web (layout, menu, messenger), fasada nad Libs::Web
+Sites::Default::Default - vzhled webu (layout, menu, messenger), fasada nad Libs::Web
 
 =cut
 
@@ -355,14 +354,14 @@ končilo chybou „Can't locate object method“).
 
 ### Vzhled webu `Sites/Default` — web s databází
 
-Web s databází (`make new … ARGS='--db mariadb'`) ukládá messenger do DB session
+Web s databází ukládá messenger do DB session
 (`Services::Session`). Od varianty bez databáze se liší ve čtyřech místech:
 
 1. proměnná `$SESSION` v seznamu `my (…)` a v bloku `KOMODO` (`require Services::Session::Session;`,
    `$SESSION = new Services::Session::Session;`),
 2. injektor služby (vzhled smí dostat služby stejně jako stránka):
 
-<!-- vyrez: db Sites/Default/Default.pm -->
+<!-- vyrez: mujweb-db Sites/Default/Default.pm -->
 ```perl
 =head2 B<[Private] Service_Session($service)>
 
@@ -378,7 +377,7 @@ sub Service_Session {
 
 3. tři metody messengeru místo delegace na `Libs::Web`/`Libs::User`:
 
-<!-- vyrez: db Sites/Default/Default.pm -->
+<!-- vyrez: mujweb-db Sites/Default/Default.pm -->
 ```perl
 =head2 B<[Public] setMessenger($tmpl,%tmpl)>
 
@@ -432,9 +431,9 @@ neukládá. Naopak web **bez** databáze je mít nesmí, pokud nemá vlastní `g
 
 Další vzhled webu (administrace, tisk) obvykle mění jen část rodiče. Rodič se injektuje metodou
 `Site_<Rodič>` do `$WEB`, takže delegace i `AUTOLOAD` míří na rodičovský vzhled, ne na `Libs::Web`.
-Tuto kostru vytvoří `make module TYPE=site WEB=<web> NAME=Admin ARGS='--parent Default'`:
+Úplná kostra vzhledu `Admin` nad rodičem `Default`:
 
-<!-- kostra: plain site Admin --parent Default -->
+<!-- kostra: mujweb Sites/Admin/Admin.pm -->
 ```perl
 package Sites::Admin::Admin;
 
@@ -599,7 +598,7 @@ enginu `lang_code` (`CZE` → `cs`, `EN` → `en`, …; vlastní převod `http.l
 i značku `csrf-token` pro `pwe.js` vkládá `[% INCLUDE templates/meta.html %]`
 ([06 — Šablony](06-sablony-a-i18n.md#metadata-stránky-templatesmetahtml)):
 
-<!-- kostra-web: plain Sites/Default/layout_header.html -->
+<!-- vyrez: mujweb Sites/Default/layout_header.html -->
 ```html
 <!DOCTYPE html>
 <html lang="[% lang_code | html %]" data-bs-theme="light">
@@ -610,7 +609,7 @@ i značku `csrf-token` pro `pwe.js` vkládá `[% INCLUDE templates/meta.html %]`
     <title>[% IF title || meta.title %][% title || meta.title | html %] | [% END %][% conf_title | html %]</title>
     [% # popis, klicova slova, robots a canonical ($WEB->setMeta, jinak conf http.description / http.keywords) a token csrf-token pro pwe.js %]
     [% INCLUDE templates/meta.html %]
-    [% # Bootstrap 5.3, Font Awesome 6, jQuery 4 a pwe.js se serviruji z enginu (PWE/assets) %]
+    [% # Bootstrap 5.3, Font Awesome 6, jQuery 4 a pwe.js se serviruji z enginu (assets) %]
     [% # web_root = koren webu ("/"): odkazy na soubory plati i ze stranky s hezkou adresou (/clanek/abc) %]
     <link rel="stylesheet" href="[% web_root | html %]assets/css/bootstrap-5.3.8/bootstrap.min.css" />
     <link rel="stylesheet" href="[% web_root | html %]assets/css/fontawesome-free-6.4.2/all.min.css" />
@@ -690,7 +689,7 @@ a ve vývojovém režimu (`pwe.development = 1`, výchozí 0) modal `DumpData`
 Soubory (styly, skripty, obrázky) odkazuje layout od kořene webu přes proměnnou `web_root`
 (`href="[% web_root | html %]static/css/site.css"`), aby odkaz platil i ze stránky s
 [hezkou adresou](04-stranky.md#hezké-adresy-httproutes). Layout neobsahuje žádný skript ani styl
-napsaný přímo v šabloně — politika `http.csp` z generátoru je nedovoluje
+napsaný přímo v šabloně — politika `http.csp` z kostry je nedovoluje
 ([11](11-uzivatele-a-prava.md#content-security-policy-a-hsts)).
 
 ## CSS a statika
@@ -708,21 +707,15 @@ ani do gitu webu nepatří. Vlastní favicon dej do kořene webu (`pwe.assets_fi
 Pravidla pro markup: Bootstrap **5.3.8** (`row/col-md-*`, `navbar-expand-lg`, `btn-primary`,
 `data-bs-*`, `btn-close`, `form-select`, `text-bg-*` odznaky), ikony Font Awesome 6
 (`<i class="fa-solid fa-check"></i>`). Skript ani styl se nepíše přímo do stránky (politika `http.csp`
-webu z generátoru je nedovoluje): chování zapínají atributy `data-pwe-*`, vlastní kód je v souboru
+webu z kostry je nedovoluje): chování zapínají atributy `data-pwe-*`, vlastní kód je v souboru
 `static/js/` a spouští se `$(function(){ … })`
 ([11](11-uzivatele-a-prava.md#stránka-bez-vloženého-skriptu-a-stylu)).
-Knihovny v `PWE/assets` jsou cizí kód — neupravují se.
+Knihovny v `assets` jsou cizí kód — neupravují se.
 
 ## Více vzhledů
 
-Web může mít další vzhledy (administrace, tisková verze, jiná sekce webu):
-
-```bash
-make module TYPE=site WEB=mujweb.web NAME=Admin ARGS='--parent Default --services Session,UserAccount'
-```
-
-Vznikne `Sites/Admin/Admin.pm` s proxy metodami na rodičovský vzhled (`--parent`, jinak na
-`Libs::Web`) — kostra je v oddílu [Odvozený vzhled](#odvozený-vzhled-druhý-vzhled-s-rodičem); uprav mu
+Web může mít další vzhledy (administrace, tisková verze, jiná sekce webu). Založ `Sites/Admin/Admin.pm`
+podle kostry v oddílu [Odvozený vzhled](#odvozený-vzhled-druhý-vzhled-s-rodičem) a uprav mu
 `layout_*` a `getDefaultTemplateValues`. Stránka si vzhled vybere injektorem
 `sub Site_Admin { $WEB = $_[1] }`. Jedna stránka může mít i dva vzhledy (dva injektory do různých
 proměnných) a při renderu zvolit.

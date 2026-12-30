@@ -9,17 +9,9 @@ poznámky: každý návštěvník vidí a mění jen své. Referenční popis:
 
 ## Kostra entity, služby a stránky
 
-<!-- pwe-web: ukazky-db.web | prikaz -->
-```bash
-make module TYPE=entity WEB=ukazky-db.web NAME=Note ARGS='--table notes'
-make module TYPE=service WEB=ukazky-db.web NAME=Notes
-make module TYPE=page WEB=ukazky-db.web NAME=entity ARGS='--site Default --services Notes'
-```
-
-Generátor založí entitu `Entities/Note/Note.pm` nad tabulkou `notes`, službu `Services/Notes/Notes.pm`
-a stránku `Pages/entity/` se službou `Notes` injektovanou metodou `Service_Notes`. K entitě a službě
-založí i prázdné soubory textů `rb.tmpl` a `rb_EN.tmpl` — ty zůstávají beze změny. Následující soubory
-nahrazují vygenerované moduly a šablony celé.
+Entita `Note` nad tabulkou `notes` vychází z [kostry entity](../09-databaze-a-entity.md#definice), služba
+`Notes` z [kostry služby](../08-sluzby.md#kontrakt) a stránka `entity` z [kostry stránky](../04-stranky.md#kostra);
+službu dostane injektorem `Service_Notes`. Všechny soubory jsou v této kapitole v úplném znění.
 
 ## Co ukázka předvádí
 

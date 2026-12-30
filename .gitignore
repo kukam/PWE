@@ -15,15 +15,8 @@
 *.pm.tdy
 *.bs
 
-# webapps/: vlastni weby vyvojaru NEJSOU soucasti repozitare enginu (maji vlastni git repo,
-# naklonovany do webapps/<web>); verzovany je jen README.
-webapps/*
-!webapps/README.md
-
 # testy enginu - docasna data fixture aplikaci
-PWE/t/fixtures/app*/ramdisk/
-# testy enginu - zamek pracovni kopie (PWE/tools/run-tests.sh), existuje jen po dobu behu testu
-PWE/t/.run-tests.lock/
+t/fixtures/app*/ramdisk/
 
 # Devel::Cover
 cover_db/
@@ -51,7 +44,7 @@ inc/
 /pm_to_blib
 /*.zip
 
-# nasazeni do Kubernetes: mistni nastaveni a hesla (kubernetes/README.md) - nikdy do gitu
+# nasazeni do Kubernetes: mistni nastaveni a hesla - nikdy do gitu
 kubernetes/local.env
 kubernetes/secrets-*.yml
 !kubernetes/secrets-*.example.yml

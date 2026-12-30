@@ -8,14 +8,9 @@ a každou hodnotu, kterou nenapsal autor webu, tiskne přes filtr. Referenční 
 
 ## Kostra stránky
 
-<!-- pwe-web: ukazky.web | prikaz -->
-```bash
-make module TYPE=page WEB=ukazky.web NAME=sablony ARGS='--site Default --services UserAccount'
-```
-
-Generátor založí `Pages/sablony/sablony.pm` s akcí `default` a injektory `Site_Default`
-a `Service_UserAccount`, šablony `main.html` a `msg.html` a texty `rb.tmpl` a `rb_EN.tmpl`.
-Následující soubory je nahrazují celé.
+Stránka `sablony` má soubory podle [kostry stránky](../04-stranky.md#kostra). Kromě vzhledu si nechá injektovat službu
+`UserAccount`.
+Všechny jsou v této kapitole v úplném znění.
 
 ## Co stránka předvádí
 

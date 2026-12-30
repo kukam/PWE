@@ -10,14 +10,8 @@ a `csrf`, přesměrování) a [06 — Šablony a i18n](../06-sablony-a-i18n.md#c
 
 ## Kostra stránky
 
-<!-- pwe-web: ukazky.web | prikaz -->
-```bash
-make module TYPE=page WEB=ukazky.web NAME=formular ARGS='--site Default'
-```
-
-Generátor založí `Pages/formular/formular.pm` s akcí `default`, šablony `main.html` a `msg.html`
-a texty `rb.tmpl` a `rb_EN.tmpl`. Následující soubory je nahrazují celé; šablona zprávy `sent.html`
-je nový soubor.
+Stránka `formular` má soubory podle [kostry stránky](../04-stranky.md#kostra).
+Všechny jsou v této kapitole v úplném znění.
 
 ## Co stránka předvádí
 

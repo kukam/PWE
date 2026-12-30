@@ -11,14 +11,8 @@ takže funguje i s politikou CSP, která skript napsaný přímo ve stránce nes
 
 ## Kostra stránky
 
-<!-- pwe-web: ukazky.web | prikaz -->
-```bash
-make module TYPE=page WEB=ukazky.web NAME=ajax ARGS='--site Default'
-```
-
-Generátor založí `Pages/ajax/ajax.pm` s akcí `default`, šablony `main.html` a `msg.html` a texty
-`rb.tmpl` a `rb_EN.tmpl`. Následující soubory je nahrazují celé; šablony `clock.html`, `echo.html`
-a `zone.html` jsou nové.
+Stránka `ajax` má soubory podle [kostry stránky](../04-stranky.md#kostra).
+Všechny jsou v této kapitole v úplném znění.
 
 ## Co stránka předvádí
 

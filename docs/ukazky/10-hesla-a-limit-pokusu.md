@@ -4,7 +4,7 @@
 
 Heslo se ukládá jen jako hash bcrypt (`$USER->hashPassword`) a počet pokusů omezuje služba `Throttle`
 z enginu – atributem stránky, nebo voláním z kódu akce. Služba musí být v `pwe.core_services`
-(generátor webu ji tam zapisuje). Referenční popis:
+(v kostře webu tam je). Referenční popis:
 [11 — Uživatelé, session a práva, oddíl Hesla](../11-uzivatele-a-prava.md#hesla)
 a [08 — Služby, Throttle](../08-sluzby.md#throttle--limit-počtu-pokusů).
 
@@ -14,14 +14,9 @@ má engine pro web s databází ve stránce `account` a službě `Accounts`
 
 ## Kostra stránky
 
-<!-- pwe-web: ukazky.web | prikaz -->
-```bash
-make module TYPE=page WEB=ukazky.web NAME=prihlaseni ARGS='--site Default --services Throttle'
-```
-
-Generátor založí `Pages/prihlaseni/prihlaseni.pm` s akcí `default`, injektorem `Service_Throttle`
-a proměnnou `$THROTTLE`, šablony `main.html` a `msg.html` a texty `rb.tmpl` a `rb_EN.tmpl`. Následující
-soubory je nahrazují celé; šablony `result.html` a `state.html` jsou nové.
+Stránka `prihlaseni` má soubory podle [kostry stránky](../04-stranky.md#kostra). Kromě vzhledu si nechá injektovat službu
+`Throttle`.
+Všechny jsou v této kapitole v úplném znění.
 
 ## Co stránka předvádí
 
@@ -39,7 +34,7 @@ jiného (`sid`, `uid`, `param:jmeno`). Tlačítko projde třikrát za 30 sekund.
 
 `hashPassword` vrací hash s náhodnou solí (stejné heslo dá pokaždé jiný hash, 60 znaků, začíná `$2b$`),
 `verifyPassword` ho porovná s heslem v konstantním čase. Pravidlo `is_password` chce nejméně 10 znaků
-(`pwe.password_min`) a nejvýš 72 bajtů. Hash pro konfiguraci vytvoří `make passwd`. Akce má limit
+(`pwe.password_min`) a nejvýš 72 bajtů. Hash pro konfiguraci vytvoří `make hash`. Akce má limit
 5 volání za minutu, protože výpočet je záměrně drahý. `passwordNeedsRehash` říká, jestli je hash slabší
 než dnešní nastavení `pwe.password_cost` — u čerstvě spočítaného není.
 
@@ -53,7 +48,7 @@ minutu zamčená a akce heslo vůbec neověřuje. Ukázka nikoho nepřihlašuje.
 
 Pro neznámé jméno volá akce `verifyPassword` s hashem `undef`: výpočet trvá stejně dlouho a vrátí 0,
 takže doba odpovědi neprozradí, jestli účet existuje. Odpověď je pro neznámý účet i pro špatné heslo
-stejná. Hash účtu `demo` vznikl s cenou 10 (`make passwd ARGS='--cost 10'`), web má `pwe.password_cost`
+stejná. Hash účtu `demo` vznikl s cenou 10 (nižší než výchozí), web má `pwe.password_cost`
 12 — po úspěšném ověření proto zpráva připomíná, že by aplikace teď uložila nový hash.
 
 ## Soubory stránky
@@ -72,7 +67,7 @@ use strict;
 
 my ($CONF, $LOG, $VALIDATE, $DBI, $ENTITIES, $USER, $WEB, $THROTTLE);
 
-# ucet ukazky: jmeno => hash hesla (heslo horolezec-2026, cena 10: make passwd ARGS='--cost 10')
+# ucet ukazky: jmeno => hash hesla (heslo horolezec-2026, cena 10)
 my %ACCOUNT = (demo => '$2b$10$hbFM1/szV6ag/ZMocxK3lu9uqtnd9PBAcWkzSQtONrAzf8kGtYyVO');
 
 =head2 B<[Public] new($self,$conf,$log,$validate,$dbi,$entities,$user,$web)>

@@ -9,13 +9,8 @@
 
 ## Kostra stránky
 
-<!-- pwe-web: ukazky.web | prikaz -->
-```bash
-make module TYPE=page WEB=ukazky.web NAME=format ARGS='--site Default'
-```
-
-Generátor založí `Pages/format/format.pm` s akcí `default`, šablony `main.html` a `msg.html` a texty
-`rb.tmpl` a `rb_EN.tmpl`. Následující soubory je nahrazují celé.
+Stránka `format` má soubory podle [kostry stránky](../04-stranky.md#kostra).
+Všechny jsou v této kapitole v úplném znění.
 
 ## Co stránka předvádí
 

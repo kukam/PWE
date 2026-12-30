@@ -2,19 +2,16 @@
 
 [← Rozcestník ukázek](README.md) · další: [12 — Databáze a DAO](12-databaze-a-dao.md)
 
-Web `ukazky-db.web` je druhý web ukázek: má **databázi**. Tato kapitola ho založí generátorem, přidá
+Web `ukazky-db.web` je druhý web ukázek: má **databázi**. Tato kapitola ho založí z kostry webu, přidá
 do migrace schématu tabulky s daty ukázek, doplní menu a upraví úvodní stránku; každá další kapitola
 pak přidá jednu stránku. Referenční popis: [09 — Databáze a entity](../09-databaze-a-entity.md).
 
 ## Kostra webu
 
-<!-- pwe-web: ukazky-db.web | prikaz -->
-```bash
-make new WEB=ukazky-db.web ARGS='--title "Ukázky PWE s databází" --lang CZE,EN --db mariadb'
-```
+<!-- pwe-web: ukazky-db.web | zaklad mujweb-db -->
 
-Volba `--db` určuje výchozí profil databáze (`mariadb`, `mysql` nebo `postgres`). Generátor založí
-totéž co u webu bez databáze (viz [00 — Založení webu](00-zalozeni-webu.md)) a k tomu:
+Web má všechny soubory [kostry webu s databází](../23-kostra-webu.md#2-web-s-databází): totéž co web bez
+databáze (viz [00 — Založení webu](00-zalozeni-webu.md)) a k tomu:
 
 - `conf/mariadb.conf`, `conf/mysql.conf` a `conf/postgres.conf` — spojení s databází (sekce `dbi`,
   databáze `db1`) pro každý profil; `conf/database.conf` je symlink na soubor zvoleného profilu
@@ -24,6 +21,37 @@ totéž co u webu bez databáze (viz [00 — Založení webu](00-zalozeni-webu.m
   v `pwe.core_entities` a `pwe.save_opt_to => "db"`: session návštěvníka i počítadla pokusů jsou
   v databázi, takže je sdílejí všechny kontejnery webu.
 
+V konfiguraci se mění název webu, jeho doména a název cookie:
+
+<!-- pwe-web: ukazky-db.web | uprava conf/web.conf -->
+```diff
+         port     => 25,
+-        hello    => 'mujweb',                                       # jmeno, kterym se web predstavi SMTP serveru (HELO/EHLO) - domena webu
++        hello    => 'ukazky-db.web',                                       # jmeno, kterym se web predstavi SMTP serveru (HELO/EHLO) - domena webu
+         timeout  => 5,
+@@
+         # locale            => { CZE => { decimal => ",", thousands => " " } },    # zvyklosti formatovani podle jazyka (doplnuji vestavene cs, sk, en, de)
+-        name                => 'Můj web',
+-        title               => 'Můj web',
++        name                => 'Ukázky PWE s databází',
++        title               => 'Ukázky PWE s databází',
+         keywords            => '',
+         description         => '',
+-        cookie_name         => 'PWE-MUJWEB',
++        cookie_name         => 'PWE-UKAZKY-DB-WEB',
+         cookie_expire_guest => 3,                                     # dny
+@@
+         csp_report_only     => 0,                                     # 1 = politiku jen hlasit do konzole prohlizece (Content-Security-Policy-Report-Only), nic neblokovat
+-        base_url            => 'mujweb',                            # adresa webu pro absolutni odkazy ($WEB->absUrl, e-maily, sitemap) a povoleny cil presmerovani. V provozu
++        base_url            => 'ukazky-db.web',                            # adresa webu pro absolutni odkazy ($WEB->absUrl, e-maily, sitemap) a povoleny cil presmerovani. V provozu
+                                                                       # ji nastav se schematem ("https://www.example.cz"): jen tak je zavazna i behem requestu - s holym hostem
+@@
+         email_admin    => 'admin@example.com',                        # prijemce reportu enginu a e-mailu webu (musi projit is_email, ne @localhost)
+-        email_subtitle => 'Můj web',
++        email_subtitle => 'Ukázky PWE s databází',
+     },
+```
+
 ## Migrace schématu
 
 Soubor `conf/<profil>.dbversion` je hash kroků: klíč je číslo kroku, hodnota jeden příkaz SQL. Engine si
@@ -32,7 +60,7 @@ Soubor `conf/<profil>.dbversion` je hash kroků: klíč je číslo kroku, hodnot
 nemění; další změna schématu je vždy nový krok
 ([03 — Migrace schématu](../03-struktura-webu.md#migrace-schématu-confdriverdbversion)).
 
-Web z generátoru má kroky s tabulkami `session` a `throttle`. Ukázky přidávají tabulku `peaks`
+Kostra webu má kroky s tabulkami `session` a `throttle`. Ukázky přidávají tabulku `peaks`
 (čtrnáct osmitisícovek — stránky [dao](12-databaze-a-dao.md) a [dbtable](14-strankovana-tabulka.md) z ní
 jen čtou) a tabulku `notes` (poznámky návštěvníků, stránka [entity](13-entity.md)). Data tabulky `peaks`
 vkládá také krok migrace.
@@ -240,7 +268,8 @@ Názvy položek jsou texty vzhledu (`rb.menu_page.<stránka>`):
 
 <!-- pwe-web: ukazky-db.web | uprava Sites/Default/rb.tmpl -->
 ```diff
- [% SET rb.site_brand = "Ukázky PWE s databází" %]
+-[% SET rb.site_brand = "Můj web" %]
++[% SET rb.site_brand = "Ukázky PWE s databází" %]
  [% SET rb.menu_home = "Domů" %]
 +[% SET rb.menu_examples = "Ukázky" %]
 +[% SET rb.menu_page.dao = "Databáze: dotazy" %]
@@ -253,7 +282,8 @@ Názvy položek jsou texty vzhledu (`rb.menu_page.<stránka>`):
 
 <!-- pwe-web: ukazky-db.web | uprava Sites/Default/rb_EN.tmpl -->
 ```diff
- [% SET rb.site_brand = "Ukázky PWE s databází" %]
+-[% SET rb.site_brand = "Můj web" %]
++[% SET rb.site_brand = "Ukázky PWE s databází" %]
  [% SET rb.menu_home = "Home" %]
 +[% SET rb.menu_examples = "Examples" %]
 +[% SET rb.menu_page.dao = "Database: queries" %]
@@ -297,8 +327,9 @@ Stránky ukázek skládají obsah z rámečků s nadpisem — šablona, do kter�
 <!-- pwe-web: ukazky-db.web | uprava Pages/default/rb.tmpl -->
 ```diff
 
- [% SET rb.home_title = "Ukázky PWE s databází" %]
+-[% SET rb.home_title = "Můj web" %]
 -[% SET rb.home_intro = "Nový web vytvořený nad enginem PWE. Obsah této stránky je v Pages/default/main.html, vzhled v Sites/Default/layout_*.html, texty v rb.tmpl." %]
++[% SET rb.home_title = "Ukázky PWE s databází" %]
 +[% SET rb.home_intro = "Web s databází sestavený z příkladů v dokumentaci PWE. Každá stránka předvádí jedno téma; její úplný zdrojový kód je v kapitole dokumentace téhož jména." %]
 
  [% SET rb.msg.error_language = "Neznámý jazyk." %]
@@ -307,8 +338,9 @@ Stránky ukázek skládají obsah z rámečků s nadpisem — šablona, do kter�
 <!-- pwe-web: ukazky-db.web | uprava Pages/default/rb_EN.tmpl -->
 ```diff
 
- [% SET rb.home_title = "Ukázky PWE s databází" %]
+-[% SET rb.home_title = "Můj web" %]
 -[% SET rb.home_intro = "A new web built on the PWE engine. Edit Pages/default/main.html for content, Sites/Default/layout_*.html for the look and rb.tmpl for texts." %]
++[% SET rb.home_title = "Ukázky PWE s databází" %]
 +[% SET rb.home_intro = "A web with a database built from the examples in the PWE documentation. Each page shows one topic; its complete source code is in the documentation chapter of the same name." %]
 
  [% SET rb.msg.error_language = "Unknown language." %]
@@ -317,19 +349,17 @@ Stránky ukázek skládají obsah z rámečků s nadpisem — šablona, do kter�
 ## Spuštění
 
 ```bash
-make run WEB=ukazky-db.web PROFILE=mariadb     # http://127.0.0.1:7778/
-make check WEB=ukazky-db.web
+make run       # http://127.0.0.1:7778/
+make check
 ```
 
-`make run` spustí web spolu s databází profilu (`mariadb`, `mysql` nebo `postgres`); migrace schématu
-proběhne při startu enginu. Databáze vývojového stacku má data ve svazku Dockeru — krok migrace, který
+Příkazy jsou z `Makefile` webu ([24 — Prostředí webu](../24-prostredi-webu.md)). `make run` spustí web
+spolu s databází; migrace schématu proběhne při startu enginu. Databáze vývojového stacku má data ve svazku Dockeru — krok migrace, který
 už proběhl, se po úpravě souboru `.dbversion` znovu neprovede.
 
 ## Ověření
 
-Tabulky ověření webu s databází potřebují běžící databázi (prázdnou databázi `pwe`, uživatel a heslo
-`pwe`): `PWE/tools/docs-web.pl ukazky-db.web --db-host <adresa databáze>`. Zápisy z jedné tabulky
-v databázi zůstávají, proto se ověřuje vždy nad čerstvou databází.
+Tabulka počítá s prázdnou databází: zápisy z předchozího průchodu by její výsledek změnily.
 
 <!-- pwe-web: ukazky-db.web | overeni -->
 | Request | Stav | Odpověď obsahuje | Odpověď neobsahuje |

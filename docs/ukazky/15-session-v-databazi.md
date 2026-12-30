@@ -9,13 +9,9 @@ Referenční popis: [08 — Session](../08-sluzby.md#session--db-session-uživat
 
 ## Kostra stránky
 
-<!-- pwe-web: ukazky-db.web | prikaz -->
-```bash
-make module TYPE=page WEB=ukazky-db.web NAME=session ARGS='--site Default --services Session'
-```
-
-Generátor založí stránku `Pages/session/` se službou `Session` injektovanou metodou `Service_Session`.
-Následující soubory nahrazují vygenerované celé.
+Stránka `session` má soubory podle [kostry stránky](../04-stranky.md#kostra). Kromě vzhledu si nechá injektovat službu
+`Session`.
+Všechny jsou v této kapitole v úplném znění.
 
 ## Co stránka předvádí
 
@@ -282,7 +278,7 @@ session je zpět výchozí.
 <!-- pwe-web: ukazky-db.web | overeni -->
 | Request | Stav | Odpověď obsahuje | Odpověď neobsahuje |
 | --- | --- | --- | --- |
-| `page=session&func=default` | 200 | `<h1 class="border-bottom pb-2 mb-3">Session v databázi</h1>` `...</code>` `<dt>useragent</dt><dd>pwe-tools</dd>` `<dt>ipaddres</dt><dd>198.51.100.` `<dt>lang</dt><dd>CZE</dd>` ` UTC</dd>` | |
+| `page=session&func=default` | 200 | `<h1 class="border-bottom pb-2 mb-3">Session v databázi</h1>` `...</code>` `<dt>useragent</dt><dd>pwe-test</dd>` `<dt>ipaddres</dt><dd>198.51.100.` `<dt>lang</dt><dd>CZE</dd>` ` UTC</dd>` | |
 | `page=session&func=regenerate` | 405 | `Allow: POST` | |
 | `page=session&func=destroy` | 405 | `Allow: POST` | |
 | `POST page=session&func=destroy` bez tokenu | 403 | | |

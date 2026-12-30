@@ -8,17 +8,9 @@ popis: [08 — Služby](../08-sluzby.md).
 
 ## Kostra služby a stránky
 
-<!-- pwe-web: ukazky.web | prikaz -->
-```bash
-make module TYPE=service WEB=ukazky.web NAME=Ukazky
-make module TYPE=page WEB=ukazky.web NAME=sluzby ARGS='--site Default --services Ukazky'
-```
-
-První příkaz založí službu: modul `Services/Ukazky/Ukazky.pm` s konstruktorem a soubory textů `rb.tmpl`
-a `rb_EN.tmpl`. Druhý založí stránku `sluzby` (`sluzby.pm`, `main.html`, `msg.html`, `rb.tmpl`,
-`rb_EN.tmpl`); volba `--services Ukazky` jí připíše injektor `Service_Ukazky` a proměnnou `$UKAZKY`.
-Následující soubory nahrazují modul služby a soubory stránky celé. Texty služby zůstávají, jak je
-generátor založil — služba žádné nemá.
+Služba `Ukazky` je modul podle [kostry služby](../08-sluzby.md#kontrakt), stránka `sluzby` podle
+[kostry stránky](../04-stranky.md#kostra); službu dostane injektorem `Service_Ukazky` do proměnné
+`$UKAZKY`. Všechny soubory jsou v této kapitole v úplném znění.
 
 ## Co stránka předvádí
 

@@ -31,7 +31,7 @@ Co engine dává k dispozici:
 | uživatelé | session cookie, skupiny a práva na akce, data mezi requesty (opts / DB session) | [11](11-uzivatele-a-prava.md) |
 | robustnost | pád metody neshodí proces: modul se odregistruje, pošle se report, modul se znovu načte | [19](19-engine-internals.md) |
 
-Výchozí UI je Bootstrap 5.3.8, jQuery 4.0.0 a Font Awesome 6.4.2 — engine je nese v `PWE/assets`
+Výchozí UI je Bootstrap 5.3.8, jQuery 4.0.0 a Font Awesome 6.4.2 — engine je nese v `assets`
 a každý web je dostává bez kopírování.
 
 ## Filozofie
@@ -41,9 +41,9 @@ a každý web je dostává bez kopírování.
 2. **Závislosti předává engine.** Stránka si služby a vzhled ne-`require`-uje; deklaruje metodu
    `Service_<Nazev>` nebo `Site_<Nazev>` a engine do ní objekt při startu vloží (dependency
    injection). Konstruktor každého modulu dostane singletony enginu (`$CONF`, `$LOG`, `$USER`, …).
-3. **Web neobsahuje engine.** Web je jen to, co je specifické pro něj. Engine je v adresáři
-   `PWE/` v kořeni repozitáře, web ho dostane přes proměnné prostředí a v `conf/web.conf` vyjmenuje, které sdílené moduly
-   enginu používá. Oba se verzují a vydávají nezávisle.
+3. **Web neobsahuje engine.** Web je jen to, co je specifické pro něj. Engine
+   má ve svém repozitáři jako git submodul v adresáři `PWE/` a v `conf/web.conf` vyjmenuje, které sdílené
+   moduly enginu používá. Oba se verzují a vydávají nezávisle.
 4. **Pád není fatální.** Metoda stránky smí `die`-nout: engine to odchytí, pošle report, modul
    znovu načte a klient dostane 500. Píše se proto čitelný kód bez obranných `eval`ů, chyby
    vstupu se řeší deklarativní validací.
@@ -55,7 +55,7 @@ a každý web je dostává bez kopírování.
 
 ### Start procesu
 
-[`PWE/pwe.fcgi`](../PWE/pwe.fcgi) postaví singletony **v pevném pořadí** a každý dalšímu předá ty
+[`pwe.fcgi`](../pwe.fcgi) postaví singletony **v pevném pořadí** a každý dalšímu předá ty
 předchozí konstruktorem:
 
 ```
@@ -71,7 +71,7 @@ Libs::Sites     načte Sites/*,    injektuje Service_*/Site_*, autostart()
 Libs::Pages     načte Pages/*,    injektuje Site_*/Service_*, registruje rb soubory, autostart()
 ```
 
-Požadavek `pwe.require_core` ověří proti `PWE/VERSION` hned po načtení konfigurace a logu
+Požadavek `pwe.require_core` ověří proti `VERSION` hned po načtení konfigurace a logu
 (`Libs::Config`, `Libs::Log`) — ještě před připojením k databázi a sestavením ostatních singletonů;
 při nesplnění zapíše chybu do logu a skončí. Teprve po sestavení všech singletonů — tedy až po
 připojení k databázi a migracích schématu — otevře FastCGI socket (`FCGI_SOCKET_PATH`) a vstoupí do
@@ -117,13 +117,12 @@ Engine pracuje se dvěma adresáři:
 
 | Kořen | Odkud | Co obsahuje |
 | --- | --- | --- |
-| `pwe.home` = **web** (`webapps/<nazev>/`) | `PWE_CONF_pwe_home` (jinak adresář skriptu `pwe.fcgi`, tedy stejný jako engine) | `conf/web.conf`, vlastní `Pages/ Sites/ Services/ Entities/`, `static/`, dočasná data |
-| `pwe.core` = **engine** (adresář `PWE/`) | `PWE_CONF_pwe_core` (jinak adresář skriptu `pwe.fcgi`) | `Libs/`, `templates/`, `assets/`, sdílené `Pages/ Sites/ Services/ Entities/`, `VERSION` |
+| `pwe.home` = **web** (kořen repozitáře webu) | `PWE_CONF_pwe_home` (jinak adresář skriptu `pwe.fcgi`, tedy stejný jako engine) | `conf/web.conf`, vlastní `Pages/ Sites/ Services/ Entities/`, `static/`, dočasná data |
+| `pwe.core` = **engine** (submodul `PWE/`) | `PWE_CONF_pwe_core` (jinak adresář skriptu `pwe.fcgi`) | `Libs/`, `templates/`, `assets/`, sdílené `Pages/ Sites/ Services/ Entities/`, `VERSION` |
 
 Slovo `core` v názvech klíčů (`pwe.core`, `PWE_CONF_pwe_core`, `pwe.core_pages`, `pwe.require_core`, …)
-znamená „kořen enginu“; žádný adresář `core/` v repozitáři není. Engine leží v adresáři `PWE/`
-v kořeni repozitáře; v kontejnerech, kde je repozitář namountovaný do `/PWE`, je to `/PWE/PWE`
-(proto `PWE_CONF_pwe_core=/PWE/PWE`), weby jsou v `/PWE/webapps/<nazev>`.
+znamená „kořen enginu“; žádný adresář `core/` v repozitáři není. V kontejnerech je engine v `/PWE`
+(`PWE_CONF_pwe_core=/PWE`) a web ve `/web` (`PWE_CONF_pwe_home=/web`).
 
 Moduly, šablony (Template `INCLUDE_PATH`), resource bundly i statické soubory se hledají
 **nejdřív ve webu, pak v enginu**. Stejný název modulu ve webu i v enginu znamená, že platí
@@ -133,7 +132,7 @@ Z enginu se nenačítá všechno automaticky. Web v `conf/web.conf` vyjmenuje, c
 
 ```perl
 pwe => {
-    require_core  => ">=3.0",                                        # minimální verze enginu (PWE/VERSION)
+    require_core  => ">=3.0",                                        # minimální verze enginu (VERSION)
     core_pages    => ["css", "errorPage", "systemPage"],
     core_sites    => [],                                             # web má vlastní Sites/Default
     core_services => ["DBTable", "Session"],
@@ -146,61 +145,42 @@ Když klíč chybí, platí výchozí hodnoty (`core_pages` = css, errorPage, sy
 Bez `PWE_CONF_pwe_home` jsou oba kořeny stejné a engine funguje jako jeden celek (tak běží
 testovací fixture).
 
-## Mapa repozitáře
+## Mapa repozitářů
+
+Engine je knihovna s dokumentací. Neobsahuje web, vývojový stack ani skripty pro práci s webem — ty má každý
+web ve svém repozitáři a vznikají podle kapitol [23](23-kostra-webu.md) a [24](24-prostredi-webu.md).
 
 ```text
-PWE/                          KOŘEN REPOZITÁŘE (pracovní kopie; v kontejnerech namountovaný do /PWE)
-├── PWE/                      ENGINE = kořen pwe.core (v kontejnerech /PWE/PWE; tamtéž v image webu, kam se kopíruje při sestavení)
-│   ├── pwe.fcgi              vstupní bod
-│   ├── debug.cgi             tentýž engine pod jménem debug.cgi: ladění ve VS Code přes nginx /debug.cgi
-│   ├── Libs/                 jádro: Config, Log, Validate, User, Web, Pages, Sites, Services, Entities,
-│   │                         MyDBI (+ DAO, DRIVER/MySQL, DRIVER/Postgre), Send, Pics
-│   ├── templates/            HTTP hlavičky, výchozí layouty, messenger, resource_bundle, href
-│   ├── assets/               pwe.js, ajaxprogress.js, Bootstrap 5.3.8, jQuery 4.0.0, Font Awesome 6.4.2
-│   ├── Pages/                css, errorPage, systemPage, sitemap, ajaxExamples, formExamples, responsive
-│   ├── Sites/                Default (tenká fasáda), Responsive (ukázka)
-│   ├── Services/             Session, UserAccount (ukázka), DBTable, Email, Throttle, Cache, Http, Images, Sitemap
-│   ├── Entities/             Entity (základní třída), Session, MailQueue
-│   ├── tools/                new-webapp.pl, new-module.pl, check-webapp.pl, docs-web.pl, smtp-test.pl, pwe-cgi.sh, run-webapp.sh,
-│   │                         run-tests.sh, perl-compile.sh, build-images.sh (make images), smoke-images.sh
-│   │                         (make images-check), k8s.sh (make k8s-*), lib/images.sh (název image)
-│   ├── t/                    testy enginu
-│   ├── docker/               Dockerfile závislostních image (jeden vícestupňový: base, mariadb, mysql, postgres, debugger)
-│   │                         a entrypoint.sh (vstupní skript všech image včetně image webu)
-│   ├── VERSION  CHANGELOG.md   verze enginu = tag image (vedle latest)
-├── webapps/                  WEBY: každý ve vlastním adresáři, vlastní git (gitignore webapps/*)
-│   └── <nazev>/              conf/ Pages/ Sites/ Services/ Entities/ static/ Dockerfile README.md
-├── docs/                     tato dokumentace; docs/ukazky/ = úplné weby ukázek, které se z ní sestavují (make docs-web)
-├── Makefile                  jednotný vstup pro vývoj (make new/module/check/cgi/run/test/images/k8s-*)
-├── docker-compose.yml        vývojový stack: nginx + 3× fcgi + databáze
-├── docker-compose/           soubory stacku: docker-compose_nginx.conf (nginx) a docker-compose_*.env (proměnné služeb)
-├── kubernetes/               nasazení do Kubernetes (make k8s-*, chart nxs-universal-chart): vzory hodnot
-│                             values-template-<profil>.yml, vzory hesel secrets-template-<profil>.example.yml,
-│                             local.env.example, README.md
-├── docker-bake.hcl           sestavení pěti závislostních image PWE (cíle a tagy pro docker buildx bake)
-├── .github/                  GitHub Actions: workflows/images.yml (testy, sestavení, kouřové kontroly a publikace
-│                             image do ghcr.io/kukam z výchozí větve a z větví v proměnné PUBLISH_BRANCHES),
-│                             workflows/tests.yml (jen testy), dependabot.yml
-└── AGENTS.md                 závazná pravidla pro AI asistenty
+PWE/                          REPOZITÁŘ ENGINU = kořen pwe.core (v kontejnerech /PWE)
+├── pwe.fcgi                  vstupní bod
+├── debug.cgi                 tentýž engine pod jménem debug.cgi: ladění ve VS Code přes nginx /debug.cgi
+├── Libs/                     jádro: Config, Log, Validate, User, Web, Pages, Sites, Services, Entities,
+│                             MyDBI (+ DAO, DRIVER/MySQL, DRIVER/Postgre), Send, Pics
+├── templates/                výchozí layouty, messenger, resource_bundle, href, csrf, stránkování
+├── assets/                   pwe.js, ajaxprogress.js, Bootstrap 5.3.8, jQuery 4.0.0, Font Awesome 6.4.2
+├── Pages/ Sites/ Services/ Entities/     sdílené moduly, které si web zapíná v pwe.core_*
+├── VERSION  CHANGELOG.md     verze enginu = tag gitu i image závislostí
+├── docs/                     tato dokumentace; docs/ukazky/ = weby ukázek soubor po souboru
+├── AGENTS.md                 závazná pravidla pro AI asistenty
+├── docker/                   Dockerfile a vstupní skript závislostních image (Perl, knihovny, ovladače databází)
+├── t/                        testy enginu (t/run.sh)
+└── .github/                  testy a vydání závislostních image
+
+mujweb/                       REPOZITÁŘ WEBU = kořen pwe.home (v kontejnerech /web)
+├── PWE/                      engine: git submodul připnutý na tag verze
+├── conf/ Pages/ Sites/ Services/ Entities/ static/     vlastní kód webu
+└── Makefile  docker-compose.yml  docker/  Dockerfile  kubernetes/  VERSION  .github/     prostředí webu
 ```
 
-PWE se dodává jako pět image z registru `ghcr.io/kukam`; každý má právě dva tagy — verzi enginu
-(obsah `PWE/VERSION`) a `latest`. Všech pět jsou **závislostní image**: nesou jen závislosti, bez kódu
-enginu a bez webu: základ `pwe-base` (běhové knihovny; nad ním běží web bez databáze), `pwe-mariadb`,
-`pwe-mysql` a `pwe-postgres` (základ + DB ovladač) a `pwe-debugger` (všechny ovladače + ladicí
-nástroje). **Image webu** = závislostní image + engine zkopírovaný z repozitáře + web; staví ho
-`Dockerfile` webu z kořene repozitáře a patří k webu, ne k enginu. Podrobně
-[17 — Nasazení](17-nasazeni.md#image).
+Závislostní image `ghcr.io/kukam/pwe-*` nesou jen Perl, knihovny a ovladače databází, žádný kód enginu ani
+webu ([17 — Image](17-nasazeni.md#image)). **Image webu** = závislostní image + engine ze submodulu + web;
+staví ho `Dockerfile` webu a patří k webu, ne k enginu.
 
-Hotový web repozitář enginu neobsahuje. Weby ukázek (`ukazky.web`, `ukazky-db.web`) a web tutoriálu
-(`ukoly.web`) jsou celé zapsané v dokumentaci a sestaví je z ní `make docs-web WEB=<web>`
-([Ukázky](ukazky/README.md)).
+V kapitolách o webu jsou cesty relativní ke kořeni webu (`conf/web.conf`, `Pages/<X>/<X>.pm`) a soubory
+enginu mají předponu `PWE/`, kde by šlo o záměnu.
 
-Cesty v dokumentaci jsou relativní ke kořeni repozitáře: `PWE/pwe.fcgi` je tedy soubor enginu,
-`webapps/<nazev>/conf/web.conf` konfigurace webu.
-
-Verze enginu je v `PWE/VERSION` (semver). Web říká v `pwe.require_core`, jakou verzi
-potřebuje; změny enginu jsou v [`PWE/CHANGELOG.md`](../PWE/CHANGELOG.md).
+Verze enginu je v jeho souboru `VERSION` (semver). Web říká v `pwe.require_core`, jakou verzi
+potřebuje; změny enginu jsou v [`CHANGELOG.md`](../CHANGELOG.md).
 
 ## Co dál
 

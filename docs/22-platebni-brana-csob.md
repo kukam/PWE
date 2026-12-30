@@ -8,7 +8,7 @@ provozovaného nad PWE (web má vlastní repozitář, součástí tohoto repozit
 `navrat` stránky `objednavka`. Stejný vzor lze použít v libovolném webu nad PWE; `<web>` v příkazech
 níže je název adresáře webu.
 
-Oficiální dokumentace ČSOB: <https://github.com/csob/platebnibrana/wiki> (eAPI v1.9), generátor
+Oficiální dokumentace ČSOB: <https://github.com/csob/platebnibrana/wiki> (eAPI v1.9), kostra
 klíčů <https://iplatebnibrana.csob.cz/keygen/>, veřejné klíče bran
 <https://github.com/csob/platebnibrana/tree/main/keys>.
 
@@ -296,11 +296,11 @@ Příklad crontabu (každou minutu e-maily, každých 10 minut platby):
 */10 * * * * curl -fsS 'https://www.example.cz/pwe.fcgi?page=cron&func=platby&key=TAJNY_KLIC' > /dev/null
 ```
 
-Bez webserveru (CGI režim enginu v kontejneru webu, [13 — Cookbook §9](13-cookbook.md)):
+Bez webserveru ve vývoji ([16 — Jeden request bez serveru](16-ladeni.md#jeden-request-bez-serveru)):
 
 ```bash
-cd /PWE/webapps/<web> && . vars && QUERY_STRING='page=cron&func=platby&key=TAJNY_KLIC' perl /PWE/PWE/pwe.fcgi
-make cgi WEB=<web> Q='page=cron&func=mail&key=TAJNY_KLIC'        # z hostitele ve vývoji
+make cgi Q='page=cron&func=platby&key=TAJNY_KLIC'
+make cgi Q='page=cron&func=mail&key=TAJNY_KLIC'
 ```
 
 V simulátoru `platby` jen znovu vyhodnotí `pay_status` z DB (nic nevolá) — hodí se pro test cronu.
@@ -376,8 +376,8 @@ Závislosti služby: `Service_Orders` (`setPayment`, `setPaid`, `markPaidAfterCa
 - [ ] projít jeden nákup v režimu `test` s testovací kartou ČSOB (čísla karet jsou ve wiki ČSOB) včetně zamítnutí a zrušení
 - [ ] zkontrolovat, že e-mail „platba přijata“ a faktura vznikají jen po `setPaid` (stav 7/8)
 
-**Privátní klíč v kontejneru.** Image webu (`webapps/<web>/Dockerfile`) privátní klíč neobsahuje:
-kořenový `.dockerignore` vynechává z `conf/` webu soubory `*.pem`, `*.key`, `*.p12` a `*.pfx`, aby se
+**Privátní klíč v kontejneru.** Image webu privátní klíč neobsahuje:
+`.dockerignore` webu vynechává z `conf/` soubory `*.pem`, `*.key`, `*.p12` a `*.pfx`, aby se
 klíč nedostal do registru. Kontejneru ho dodejte až při spuštění a službě řekněte, kde je —
 absolutní cestu `csob.private_key` použije tak, jak je:
 
@@ -386,13 +386,13 @@ docker run … \
     -v /srv/secrets/csob/private.pem:/run/secrets/csob_private.pem:ro \
     -e PWE_CONF_csob_private_key=/run/secrets/csob_private.pem \
     -e PWE_CONF_csob_mode=production -e PWE_CONF_csob_merchant_id=… \
-    registry.example.com/<web>:1.0
+    ghcr.io/muj-ucet/pwe-mujweb:1.0.0
 ```
 
 V Kubernetes je to Secret namountovaný jako soubor a stejná proměnná v `env`. Jde i namountovat klíč
-přímo na výchozí cestu `/PWE/webapps/<web>/conf/csob/private.pem` — pak se `csob.private_key`
+přímo na výchozí cestu `/web/conf/csob/private.pem` — pak se `csob.private_key`
 nemění. Veřejný klíč brány (`*.pub`) v image je. Obecně o tajných údajích a image webu:
-[17 — Nasazení](17-nasazeni.md#image-vlastního-webu).
+[24 — .dockerignore](24-prostredi-webu.md#dockerignore).
 
 ## 11. Bezpečnost
 

@@ -2,20 +2,46 @@
 
 [← Rozcestník ukázek](README.md) · další: [01 — Stránka a akce](01-stranka-a-akce.md)
 
-Web `ukazky.web` je web **bez databáze** ve dvou jazycích. Tato kapitola ho založí generátorem,
+Web `ukazky.web` je web **bez databáze** ve dvou jazycích. Tato kapitola ho založí z kostry webu,
 doplní menu se stránkami ukázek a upraví úvodní stránku; každá další kapitola pak přidá jednu stránku.
 
 ## Kostra webu
 
-<!-- pwe-web: ukazky.web | prikaz -->
-```bash
-make new WEB=ukazky.web ARGS='--title "Ukázky PWE" --lang CZE,EN'
-```
+<!-- pwe-web: ukazky.web | zaklad mujweb -->
 
-Generátor vytvoří adresář `webapps/ukazky.web/` s úvodní stránkou (`Pages/default`), vzhledem
-(`Sites/Default`), službou `UserAccount`, konfigurací a `Dockerfile` — viz
-[03 — Struktura webu](../03-struktura-webu.md). První jazyk (`CZE`) má texty v souborech `rb.tmpl`,
-druhý v `rb_EN.tmpl`.
+Web má všechny soubory [kostry webu bez databáze](../23-kostra-webu.md#1-web-bez-databáze): úvodní
+stránku (`Pages/default`), vzhled (`Sites/Default`), službu `UserAccount` a konfiguraci. První jazyk
+(`CZE`) má texty v souborech `rb.tmpl`, druhý v `rb_EN.tmpl`. V konfiguraci se mění název webu, jeho
+doména a název cookie:
+
+<!-- pwe-web: ukazky.web | uprava conf/web.conf -->
+```diff
+         port     => 25,
+-        hello    => 'mujweb',                                       # jmeno, kterym se web predstavi SMTP serveru (HELO/EHLO) - domena webu
++        hello    => 'ukazky.web',                                       # jmeno, kterym se web predstavi SMTP serveru (HELO/EHLO) - domena webu
+         timeout  => 5,
+@@
+         # locale            => { CZE => { decimal => ",", thousands => " " } },    # zvyklosti formatovani podle jazyka (doplnuji vestavene cs, sk, en, de)
+-        name                => 'Můj web',
+-        title               => 'Můj web',
++        name                => 'Ukázky PWE',
++        title               => 'Ukázky PWE',
+         keywords            => '',
+         description         => '',
+-        cookie_name         => 'PWE-MUJWEB',
++        cookie_name         => 'PWE-UKAZKY-WEB',
+         cookie_expire_guest => 3,                                     # dny
+@@
+         csp_report_only     => 0,                                     # 1 = politiku jen hlasit do konzole prohlizece (Content-Security-Policy-Report-Only), nic neblokovat
+-        base_url            => 'mujweb',                            # adresa webu pro absolutni odkazy ($WEB->absUrl, e-maily, sitemap) a povoleny cil presmerovani. V provozu
++        base_url            => 'ukazky.web',                            # adresa webu pro absolutni odkazy ($WEB->absUrl, e-maily, sitemap) a povoleny cil presmerovani. V provozu
+                                                                       # ji nastav se schematem ("https://www.example.cz"): jen tak je zavazna i behem requestu - s holym hostem
+@@
+         email_admin    => 'admin@example.com',                        # prijemce reportu enginu a e-mailu webu (musi projit is_email, ne @localhost)
+-        email_subtitle => 'Můj web',
++        email_subtitle => 'Ukázky PWE',
+     },
+```
 
 ## Menu
 
@@ -55,7 +81,8 @@ najde podle názvu stránky v proměnné (`rb.menu_page.$p`):
 
 <!-- pwe-web: ukazky.web | uprava Sites/Default/rb.tmpl -->
 ```diff
- [% SET rb.site_brand = "Ukázky PWE" %]
+-[% SET rb.site_brand = "Můj web" %]
++[% SET rb.site_brand = "Ukázky PWE" %]
  [% SET rb.menu_home = "Domů" %]
 +[% SET rb.menu_examples = "Ukázky" %]
 +[% SET rb.menu_page.akce = "Stránka a akce" %]
@@ -74,7 +101,8 @@ najde podle názvu stránky v proměnné (`rb.menu_page.$p`):
 
 <!-- pwe-web: ukazky.web | uprava Sites/Default/rb_EN.tmpl -->
 ```diff
- [% SET rb.site_brand = "Ukázky PWE" %]
+-[% SET rb.site_brand = "Můj web" %]
++[% SET rb.site_brand = "Ukázky PWE" %]
  [% SET rb.menu_home = "Home" %]
 +[% SET rb.menu_examples = "Examples" %]
 +[% SET rb.menu_page.akce = "Page and actions" %]
@@ -126,8 +154,9 @@ proto v ní platí proměnná `ukazky` nastavená v layoutu i texty vzhledu (`rb
 <!-- pwe-web: ukazky.web | uprava Pages/default/rb.tmpl -->
 ```diff
 
- [% SET rb.home_title = "Ukázky PWE" %]
+-[% SET rb.home_title = "Můj web" %]
 -[% SET rb.home_intro = "Nový web vytvořený nad enginem PWE. Obsah této stránky je v Pages/default/main.html, vzhled v Sites/Default/layout_*.html, texty v rb.tmpl." %]
++[% SET rb.home_title = "Ukázky PWE" %]
 +[% SET rb.home_intro = "Web sestavený z příkladů v dokumentaci PWE. Každá stránka předvádí jedno téma; její úplný zdrojový kód je v kapitole dokumentace téhož jména." %]
 
  [% SET rb.msg.error_language = "Neznámý jazyk." %]
@@ -136,8 +165,9 @@ proto v ní platí proměnná `ukazky` nastavená v layoutu i texty vzhledu (`rb
 <!-- pwe-web: ukazky.web | uprava Pages/default/rb_EN.tmpl -->
 ```diff
 
- [% SET rb.home_title = "Ukázky PWE" %]
+-[% SET rb.home_title = "Můj web" %]
 -[% SET rb.home_intro = "A new web built on the PWE engine. Edit Pages/default/main.html for content, Sites/Default/layout_*.html for the look and rb.tmpl for texts." %]
++[% SET rb.home_title = "Ukázky PWE" %]
 +[% SET rb.home_intro = "A web built from the examples in the PWE documentation. Each page shows one topic; its complete source code is in the documentation chapter of the same name." %]
 
  [% SET rb.msg.error_language = "Unknown language." %]

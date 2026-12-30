@@ -8,20 +8,14 @@ popis: [07 — Vzhled](../07-vzhled-site.md).
 
 ## Kostra stránky
 
-<!-- pwe-web: ukazky.web | prikaz -->
-```bash
-make module TYPE=page WEB=ukazky.web NAME=vzhled ARGS='--site Default'
-```
-
-Generátor založí `Pages/vzhled/vzhled.pm` s akcí `default`, šablony `main.html` a `msg.html` a texty
-`rb.tmpl` a `rb_EN.tmpl`. Následující soubory je nahrazují celé, šablona `layout_bare.html` je nová.
-Šablona `msg.html` zůstává, jak ji generátor založil — stránka nemá validaci a žádnou zprávu neukládá.
+Stránka `vzhled` má soubory podle [kostry stránky](../04-stranky.md#kostra).
+Všechny jsou v této kapitole v úplném znění.
 
 ## Co stránka předvádí
 
 ### Vzhled webu
 
-Vzhled `Default` založil generátor spolu s webem a kapitola [00 — Založení webu](00-zalozeni-webu.md) do
+Vzhled `Default` je součást kostry webu a kapitola [00 — Založení webu](00-zalozeni-webu.md) do
 něj doplnila menu ukázek. Tvoří ho soubory v `Sites/Default/`:
 
 | Soubor | Co v něm je |
@@ -32,7 +26,7 @@ něj doplnila menu ukázek. Tvoří ho soubory v `Sites/Default/`:
 | `rb.tmpl`, `rb_EN.tmpl` | texty vzhledu: menu, titulky zpráv, patička |
 | `ukazka.html` | rámeček jedné ukázky (kapitola 00) |
 
-Úplný obsah modulu a layoutů, jak je generátor zakládá, je v referenční kapitole:
+Úplný obsah modulu a layoutů je v kostře webu, popis v referenční kapitole:
 [Vzhled webu `Sites/Default`](../07-vzhled-site.md#vzhled-webu-sitesdefault--web-bez-databáze)
 a [Layouty](../07-vzhled-site.md#layouty).
 

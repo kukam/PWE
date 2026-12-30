@@ -1,7 +1,7 @@
 # 13 — Cookbook
 
 Hotové recepty na časté úkoly. Všechny vycházejí z ověřeného tutoriálového webu
-([12](12-tutorial-ukolnicek.md)) nebo z ukázkových stránek enginu (`PWE/Pages/formExamples`,
+([12](12-tutorial-ukolnicek.md)) nebo z ukázkových stránek enginu (`Pages/formExamples`,
 `ajaxExamples`). Proměnné `$USER`, `$WEB`, `$ENTITIES`, `$DBI`, `$CONF`, `$LOG` jsou globály
 stránky ([04](04-stranky.md)).
 
@@ -87,7 +87,7 @@ Formulář musí mít `enctype="multipart/form-data"` (AJAX formulář to zvlád
 
 Co je potřeba nastavit a hlídat:
 
-- **Zapnout nahrávání**: vygenerovaný web ho má vypnuté. V `conf/web.conf` nastav
+- **Zapnout nahrávání**: web z kostry ho má vypnuté. V `conf/web.conf` nastav
   `cgi_disableupload => 0` a `cgi_maxfilesize` na největší tělo requestu, které web potřebuje
   (překročení → 413 přes `errorPage/cgi_error`); stejný limit dej webserveru (`client_max_body_size`,
   ve vývojovém stacku proměnná `PWE_MAX_BODY`).
@@ -95,7 +95,7 @@ Co je potřeba nastavit a hlídat:
   očistí (jen název souboru bez cesty, diakritika na ASCII, jiné znaky než `A-Za-z0-9._-` na `_`,
   nejvýš 200 znaků) a odmítne soubor začínající tečkou a soubor, který má **kdekoli ve jménu**
   spustitelnou příponu (`foto.php.jpg`): `php`, `phtml`, `pl`, `pm`, `cgi`, `py`, `rb`, `sh`, `jsp`,
-  `asp`, `tmpl`, `htaccess` a další, plus přípony z `pwe.upload_deny_ext` (generátor: `html`, `htm`,
+  `asp`, `tmpl`, `htaccess` a další, plus přípony z `pwe.upload_deny_ext` (kostra: `html`, `htm`,
   `xhtml`, `svg`, `xml`, `js`, `mjs`). Které typy web přijímá, musí říct stránka (`ext` — přípona
   výslovně povolená v `ext` má přednost před seznamem zakázaných; soubor bez přípony nebo s jinou se
   odmítne). `max_size` je limit jednoho souboru v bajtech, `max_files` počet souborů v parametru.
@@ -127,7 +127,7 @@ Co je potřeba nastavit a hlídat:
   (`$self->{'func'}->{'form'} = ['admin']`) nebo aspoň přísné limity.
 - **Servírování**: nahrané soubory jsou na `uploadfile/<soubor>`. Ve vývojovém stacku je vydává nginx
   a posílá jako obsah jen obrázky a PDF, vše ostatní jako přílohu ke stažení (`nosniff`); totéž nastav
-  ve vlastním webserveru ([17 — Nasazení](17-nasazeni.md#nginx-docker-composedocker-compose_nginxconf)). Má-li soubory vydávat engine
+  ve vlastním webserveru ([17 — Nasazení](17-nasazeni.md#nginx)). Má-li soubory vydávat engine
   (`systemPage`), přidej `uploadfile/` do `pwe.assets_dir`; výpis adresáře (`pwe.assets_browse_dir`)
   je veřejný pro každého — zapínej ho jen vědomě.
 
@@ -199,7 +199,7 @@ cílové stránce. Cíl musí být místní — přesměrování na adresu z req
 
 ## 6. Přepnutí jazyka
 
-Vygenerovaná úvodní stránka to má hotové:
+Úvodní stránka z kostry to má hotové:
 
 ```perl
 $self->{'func'}->{'setlanguage'} = [];
@@ -247,7 +247,7 @@ Jak se uživatel do skupiny `admin` dostane: [11 — Uživatelé a práva](11-uz
 # conf/web.conf: pwe.core_services => [..., "Email"], pwe.smtp_servers => ["smtp_primary"],
 # sekce smtp_primary => { host => "smtp.example.cz", port => 25, ... } a sekce email (úložiště fronty).
 # Web s databází a email.storage => "db" navíc: core_entities => [..., "MailQueue"] a tabulka mailqueue
-# v dbversion (SQL v POD PWE/Entities/MailQueue/MailQueue.pm). Web bez databáze nepotřebuje nic dalšího.
+# v dbversion (SQL v POD Entities/MailQueue/MailQueue.pm). Web bez databáze nepotřebuje nic dalšího.
 
 sub Service_Email { my ($self, $input) = @_; $EMAIL = $input; }
 
@@ -297,11 +297,11 @@ sub minute {
 
 ```bash
 # v kontejneru webu (image webu má PWE_CONF_pwe_home zapečené)
-perl /PWE/PWE/pwe.fcgi --cli page=cron func=minute limit=50
+perl /PWE/pwe.fcgi --cli page=cron func=minute limit=50
 # crontab hostitele: každou minutu v běžícím kontejneru
-* * * * * docker exec pwe-fcgi-1 perl /PWE/PWE/pwe.fcgi --cli page=cron func=minute >> /var/log/pwe-cron.log 2>&1
-# z hostitele ve vývoji (stack webu běží: make run WEB=<web>)
-make cgi WEB=<web> Q='page=cron&func=minute&limit=50' ARGS=--cli
+* * * * * docker exec mujweb-fcgi-1 perl /PWE/pwe.fcgi --cli page=cron func=minute >> /var/log/pwe-cron.log 2>&1
+# z hostitele ve vývoji
+make cli Q='page=cron&func=minute&limit=50'
 ```
 
 Na standardní výstup jde jen tělo odpovědi (`sent: 3`), hlavičky ne. Návratový kód `0` = v pořádku,
@@ -312,15 +312,13 @@ spouštěj úlohu jako `CronJob` se stejným image a stejnými proměnnými pros
 
 Co k receptu patří:
 
-- **Kostra stránky.** Stránku bez vzhledu založí
-  `make module TYPE=page WEB=<web> NAME=cron ARGS='--site none --services Email'`
-  ([04](04-stranky.md#stránka-bez-vzhledu-api-cron-callbacky)).
-- **`make cgi` a `--cli`.** `make cgi … ARGS=--cli` spustí `pwe.fcgi --cli` v kontejneru nástrojů:
-  parametry z `Q` se oddělují znakem `&` a berou se doslova, výstup a návratový kód jsou stejné jako
-  u příkazů výše. Bez `ARGS=--cli` vypíše `make cgi` celou odpověď včetně hlaviček HTTP a končí kódem 0
-  i pro odpověď 4xx a 5xx. V obou případech platí proměnné `PWE_CONF_*` ze souboru `conf/local.env` webu
+- **Kostra stránky.** Je to [stránka bez vzhledu](04-stranky.md#stránka-bez-vzhledu-api-cron-callbacky)
+  se službou `Email`.
+- **`make cli` a `make cgi`.** `make cli` spustí `pwe.fcgi --cli` v novém kontejneru: parametry z `Q` se
+  oddělují znakem `&` a berou se doslova. `make cgi` vypíše celou odpověď včetně hlaviček HTTP a končí
+  kódem 0 i pro odpověď 4xx a 5xx. V obou případech platí proměnné `PWE_CONF_*` ze souboru `conf/local.env` webu
   (SMTP účet, `PWE_CONF_http_base_url`) jako ve vývojovém stacku
-  ([16](16-nastroje.md#pwetoolspwe-cgish--jeden-request-bez-serveru)).
+  ([16](16-ladeni.md#jeden-request-bez-serveru)).
 - **Atribut `error`.** Akce `cli` ho mít nemusí: s `pwe.strict_validation => 1` neplatný parametr akci
   nespustí, v logu je `[E]` a běh končí kódem 4. Engine na chybějící `error` u takové akce při startu
   neupozorňuje.
@@ -382,7 +380,7 @@ Stránka enginu `errorPage` pro kódy 400, 401, 403, 404, 405, 429, 500 a 503 vy
    `http.layout_error_body => "Sites/Default/layout_body.html"` — chyba se vykreslí v designu webu
    (layout musí snést chybějící `html_main`); šablonu zprávy mění `http.layout_error_msg`.
 3. **Vlastní stránka**: web vytvoří `Pages/errorPage/errorPage.pm` (přebije modul enginu) —
-   nejjednodušší je zkopírovat `PWE/Pages/errorPage/` do webu a upravit šablony a `rb*.tmpl`.
+   nejjednodušší je zkopírovat `Pages/errorPage/` do webu a upravit šablony a `rb*.tmpl`.
    Kopie musí mít metody `e400`, `e401`, `e404`, `e500`, `cgi_error` (s `$self->{'internal'}->{'cgi_error'} = 1`)
    a `status($kod | {status => …, msg => …, headers => {…}})`; bez metody `status` engine vykreslí 403
    přes `e401` a ostatní kódy přes `e500`.
@@ -396,7 +394,7 @@ $WEB->printHtmlLayout(html_main => "Pages/X/odstavka.html");
 return;
 ```
 
-Odstávku **celého webu** nepiš do stránek — zapíná ji `make maintenance WEB=<web> ARGS=on` nebo
+Odstávku **celého webu** nepiš do stránek — zapíná ji soubor příznaku nebo
 `pwe.maintenance => 1` a engine pak odpovídá 503 sám, bez session a databáze
 ([17](17-nasazeni.md#údržba-webu)).
 
@@ -486,11 +484,8 @@ $S->flush; $S->logit; $S->error ? $S->rollback : $S->commit;
 
 ## 16. Druhý vzhled pro administraci
 
-```bash
-make module TYPE=site WEB=<web> NAME=Admin ARGS='--parent Default --services Session,UserAccount'
-```
-
-Uprav `Sites/Admin/layout_body.html` (jiné menu) a ve stránkách administrace použij
+Založ `Sites/Admin/Admin.pm` podle kostry [odvozeného vzhledu](07-vzhled-site.md#odvozený-vzhled-druhý-vzhled-s-rodičem),
+uprav `Sites/Admin/layout_body.html` (jiné menu) a ve stránkách administrace použij
 `sub Site_Admin { $WEB = $_[1] }` místo `Site_Default`. Stránka může mít oba injektory a vybrat
 vzhled podle skupiny.
 
@@ -528,7 +523,7 @@ Token proti CSRF má engine: je odvozený ze session id, nikam se neukládá a k
 akcí. Web pro něj potřebuje tři věci:
 
 ```perl
-# 1. conf/web.conf (generátor to zapisuje): http => { csrf_check => 1, ... }
+# 1. conf/web.conf (kostra to má): http => { csrf_check => 1, ... }
 
 # 2. stránka: akce měnící data jen metodou POST
 $self->{'method'}->{'save'} = ['POST'];
@@ -545,7 +540,7 @@ $self->{'method'}->{'save'} = ['POST'];
 
 AJAX: formuláře s atributem `data-pwe-ajaxform` a odkazy přes `templates/href.tmpl` posílají token samy
 (hlavička `X-CSRF-Token`), pokud má layout v `<head>` řádek `[% INCLUDE templates/meta.html %]`
-(vygenerovaný vzhled ho má) nebo je na stránce formulář s polem `csrf_token`. Vlastní `$.ajax`:
+(vzhled z kostry ho má) nebo je na stránce formulář s polem `csrf_token`. Vlastní `$.ajax`:
 
 ```js
 $.ajax({ url: adresa, method: 'POST', data: data, headers: { 'X-CSRF-Token': pweCsrfToken() } });
@@ -561,7 +556,7 @@ $self->{'csrf'}->{'smazat'}  = 1;     # token povinný i při GET (když akce ne
 
 Token v kódu: `$USER->csrfToken()`, ověření `$USER->checkCsrfToken($hodnota)`. S novým sid
 (přihlášení `regenerate`, odhlášení `destroySession`) se token mění sám. Web založený starším
-generátorem, který token držel ve vlastním sloupci session a kontroloval ho pravidlem v `rules`,
+kostrou, který token držel ve vlastním sloupci session a kontroloval ho pravidlem v `rules`,
 může tento kód odstranit — do té doby obě kontroly fungují vedle sebe (vlastní pole se jmenovalo
 `csrf`, pole enginu je `csrf_token`).
 
@@ -801,7 +796,7 @@ sub detail {
 }
 ```
 
-Layout je vypíše řádkem `[% INCLUDE templates/meta.html %]` v `<head>` (vygenerovaný vzhled ho má);
+Layout je vypíše řádkem `[% INCLUDE templates/meta.html %]` v `<head>` (vzhled z kostry ho má);
 hodnoty se escapují v šabloně, do `setMeta` patří čistý text. Stránku mimo vyhledávače označ
 `$WEB->setMeta(robots => 'noindex')`. Absolutní adresy bere `absUrl` z `http.base_url` (se schématem
 je závazná — doporučeno pro kanonické adresy) a jazyk dokumentu z proměnné `lang_code`
@@ -856,7 +851,7 @@ sub setPassword {                                    # pravidlo: ['is_password',
   neexistuje — odpověď trvá stejně dlouho;
 - `hit` a `reset` u počítadla v databázi volej před vlastními zápisy, nebo až po jejich `commit`
   ([08 — Služby](08-sluzby.md#throttle--limit-počtu-pokusů));
-- hash hesla správce do konfigurace vytvoří `make passwd`
+- hash hesla správce do konfigurace vytvoří `make hash`
   ([11 — Uživatelé a práva](11-uzivatele-a-prava.md#hesla)).
 
 ## 29. JSON API pro vlastní JavaScript nebo jinou aplikaci
@@ -892,8 +887,8 @@ sub pridat {
   jako JSON `{ "error": { "status": …, "reason": …, "fields": {…} } }`;
 - atribut `error` akce `json` mít nemusí — chyba validace je odpověď 400 s klíčem `fields` a engine na
   chybějící `error` při startu neupozorňuje;
-- kostru stránky bez vzhledu založí `make module TYPE=page WEB=mujweb.web NAME=api ARGS='--site none'`;
-- z příkazové řádky: `make cgi WEB=mujweb.web Q='page=ukoly&func=seznam'`.
+- modul je [stránka bez vzhledu](04-stranky.md#stránka-bez-vzhledu-api-cron-callbacky);
+- z příkazové řádky: `make cgi Q='page=ukoly&func=seznam'`.
 
 ## 30. Cache drahého dotazu a její invalidace
 
@@ -1046,7 +1041,7 @@ Aby šel dohledat request, který návštěvník nahlásí, zapni `http.request_
 $WEB->printHtmlLayout(html_main => "Pages/X/main.html", request_id => $LOG->getRequestId());
 ```
 
-Podrobnosti a log ve formátu JSON pro sběrače: [16 — Nástroje a ladění](16-nastroje.md#auditní-záznamy).
+Podrobnosti a log ve formátu JSON pro sběrače: [16 — Ladění](16-ladeni.md#auditní-záznamy).
 
 ## 33. Měření návštěvnosti až po souhlasu s cookies
 
@@ -1057,7 +1052,7 @@ consent => { categories => ["analytics"], cookie => "pwe_consent", days => 180, 
 http    => { …, csp => "default-src 'self'; script-src 'self' https://stats.example.cz; connect-src 'self' https://stats.example.cz; …" },
 ```
 
-Layout (`Sites/Default/layout_footer.html` — web z generátoru má lištu i odkaz hotové):
+Layout (`Sites/Default/layout_footer.html` — web z kostry má lištu i odkaz hotové):
 
 ```html
 <a href="#" data-pwe-consent-action="open">[% rb.consent.open || consent.labels.open %]</a>
@@ -1116,8 +1111,8 @@ sub notFound { return 404; }
 [% INCLUDE templates/pagination.html pager=pager param='strana' args={ page='clanek' } %]
 ```
 
-Stránkování vede na `/clanky/2`, `/clanky/3`. Po změně ověř `make check WEB=<web>` (zápis cest, existence
-stránek, relativní odkazy v layoutu). Podrobnosti: [04 — Hezké adresy](04-stranky.md#hezké-adresy-httproutes).
+Stránkování vede na `/clanky/2`, `/clanky/3`. Chybu v zápisu cest hlásí engine
+při startu v logu. Podrobnosti: [04 — Hezké adresy](04-stranky.md#hezké-adresy-httproutes).
 
 ## 35. `sitemap.xml` a `robots.txt`
 
@@ -1158,7 +1153,7 @@ sub Service_Sitemap {
 }
 ```
 
-Kontrola: `make cgi WEB=<web> Q='page=sitemap&func=xml'`. Zkušební prostředí skryj před vyhledávači
+Kontrola: `make cgi Q='page=sitemap&func=xml'`. Zkušební prostředí skryj před vyhledávači
 proměnnou `PWE_CONF_sitemap_disallow_all=1` (klíč `disallow_all` musí v `conf/web.conf` být).
 Podrobnosti: [08 — Sitemap](08-sluzby.md#sitemap--sitemapxml-a-robotstxt).
 
@@ -1166,7 +1161,7 @@ Podrobnosti: [08 — Sitemap](08-sluzby.md#sitemap--sitemapxml-a-robotstxt).
 
 Přihlášení e-mailem a heslem, registrace s potvrzením e-mailu a zapomenuté heslo jsou v enginu hotové
 ([11 — Účty](11-uzivatele-a-prava.md#účty)). Web je zapne v konfiguraci (web z
-`make new … --db <profil> --accounts` to má hotové):
+[varianty kostry s účty](23-kostra-webu.md#3-web-s-účty-uživatelů) to má hotové):
 
 ```perl
 # conf/web.conf

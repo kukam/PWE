@@ -1,23 +1,23 @@
 # 19 — Vnitřní fungování enginu
 
-Kapitola pro **údržbáře enginu** (`PWE/Libs/`, `PWE/pwe.fcgi`). Autoři webů ji nepotřebují.
-Pravidla změn v enginu: každá oprava má regresní test v `PWE/t/`, `make test` a `make compile`
-zelené, záznam v `PWE/CHANGELOG.md`, změna kontraktu = zvýšení `PWE/VERSION`.
+Kapitola pro **údržbáře enginu** (`Libs/`, `pwe.fcgi`). Autoři webů ji nepotřebují.
+Pravidla změn v enginu: každá oprava má regresní test v `t/`, celá sada `t/run.sh`
+zelená, záznam v `CHANGELOG.md`, změna kontraktu = zvýšení `VERSION`.
 
-Engine je celý v adresáři `PWE/` v kořeni repozitáře (v kontejneru `/PWE/PWE`). V kódu a konfiguraci
-se tento adresář nazývá **kořen enginu** a nese historické jméno „core“: klíč `pwe.core`, proměnná
+Repozitář enginu je zároveň jeho kořen (ve webu submodul `PWE/`, v kontejneru `/PWE`). V kódu a konfiguraci
+se **kořen enginu** jmenuje „core“: klíč `pwe.core`, proměnná
 `PWE_CONF_pwe_core`, metody `getCore()`/`coreVersion()`, seznamy `pwe.core_pages` atd. Tyto názvy
-jsou kontrakt a s názvem adresáře nesouvisejí.
+jsou kontrakt a adresář toho jména neexistuje.
 
 ## Vstupní bod a FastCGI smyčka
 
-[`PWE/pwe.fcgi`](../PWE/pwe.fcgi):
+[`pwe.fcgi`](../pwe.fcgi):
 
 - `dirname`/`basename` skriptu se odvodí ručně (kvůli relativnímu i absolutnímu spuštění, cronu).
 - Kořeny: `pwe.home` (web) z `PWE_CONF_pwe_home` (jinak adresář skriptu), `pwe.core` (engine, adresář
   `PWE/`) z `PWE_CONF_pwe_core` (jinak adresář skriptu). `@INC` se seřadí tak, aby web byl před enginem
   (odstranění a `unshift`).
-- `Libs::Config::checkCoreVersion` ověří `pwe.require_core` proti `PWE/VERSION`; při nesplnění
+- `Libs::Config::checkCoreVersion` ověří `pwe.require_core` proti `VERSION`; při nesplnění
   skript skončí s chybou.
 - Limity uploadu z conf (`cgi_disableupload` → `$CGI::DISABLE_UPLOADS`, `cgi_maxfilesize` →
   `$CGI::POST_MAX`); `FCGI_DAEMONIZE` → `daemonize()` (fork + `setsid`). Dočasné soubory uploadu
@@ -50,15 +50,15 @@ jsou kontrakt a s názvem adresáře nesouvisejí.
   po signálu = kód 0 (`startup_failed`), jiná chyba se vyhodí znovu beze změny. Handlery se nastavují
   už v bloku `BEGIN` před načtením `FCGI` — knihovna by si jinak na `TERM` a `USR1` pověsila vlastní.
   Chyba čekání na request = `[E]` a kód 1. Popis pro provozovatele:
-  [17 — Běh procesu enginu](17-nasazeni.md#běh-procesu-enginu); testy `PWE/t/24-shutdown.t`.
+  [17 — Běh procesu enginu](17-nasazeni.md#běh-procesu-enginu); testy `t/24-shutdown.t`.
 
 Engine tím závisí na vnitřnostech `CGI::Fast` (`$CGI::Fast::Ext_Request`) a `FCGI` (dědění z třídy
 `FCGI`, `FAIL_ACCEPT_ON_INTR`, `LastCall`); změnu jejich chování po aktualizaci balíčků odhalí
 `24-shutdown.t`.
 
-Vedle něj leží [`PWE/debug.cgi`](../PWE/debug.cgi): přes `require` načte tentýž `pwe.fcgi`, jen pod
+Vedle něj leží [`debug.cgi`](../debug.cgi): přes `require` načte tentýž `pwe.fcgi`, jen pod
 jménem `debug.cgi` — slouží k ladění ve VS Code přes nginx location `/debug.cgi`
-([16 — Nástroje a ladění](16-nastroje.md)).
+([16 — Ladění](16-ladeni.md)).
 
 Singletony se staví jednou a žijí po celou dobu procesu — proto stav requestu patří do `$USER`.
 
@@ -134,7 +134,7 @@ kontrole `pwe.require_core`; chyba = `die` ještě před připojením k databáz
 
 ## Loadery (Pages / Sites / Services / Entities)
 
-Čtyři loadery jsou potomci jedné třídy **`Libs::Loader`** ([`PWE/Libs/Loader.pm`](../PWE/Libs/Loader.pm),
+Čtyři loadery jsou potomci jedné třídy **`Libs::Loader`** ([`Libs/Loader.pm`](../Libs/Loader.pm),
 `use base qw(Libs::Loader)`). Společná třída drží to, co všechny dělají stejně; potomek dodává popis
 typu, konstruktor a to, čím se typ liší. Dřívější jména metod (`loadPage`, `isExistService`,
 `getSiteObject`, …) v potomcích zůstala se stejnou signaturou a návratovou hodnotou jako tenké obálky
@@ -199,7 +199,7 @@ Společná třída nemá vlastní stav ani proměnné na úrovni souboru; single
 drží potomek a nastavuje je v `new()`. Metody volané při každém requestu (`isLoaded`,
 `hasModuleMethod`, `getModuleObject`, `callModuleMethod`) čtou registr přímo — adresáře se procházejí
 a třídy zkoumají (`Class::Inspector`) jen při načítání modulu, nikdy při běžném requestu. Vše výše
-hlídá [`PWE/t/35-loader.t`](../PWE/t/35-loader.t). Blok `KOMODO` modulů je mrtvý kód pro IDE.
+hlídá [`t/35-loader.t`](../t/35-loader.t). Blok `KOMODO` modulů je mrtvý kód pro IDE.
 
 ## Routing a volání stránky
 
@@ -410,7 +410,7 @@ místo tichého pokračování nebo nekonečné smyčky.
 Proměnné paketu pro testy: `$STOP_REQUESTED`, `$DBVERSION_POLL` (1 s), `$DBVERSION_LOG_INTERVAL`
 (30 s), `$DBVERSION_MAX_TRIES` (20), `$DBVERSION_LEGACY_WAIT` (300 s), `$DBVERSION_CLOCK`. Hlášky
 a provozní důsledky: [17 — Migrace schématu při startu](17-nasazeni.md#migrace-schématu-při-startu);
-testy `PWE/t/23-dbversion-lock.t` (falešná databáze) a `PWE/t/10-drivers.t` (ovladače).
+testy `t/23-dbversion-lock.t` (falešná databáze) a `t/10-drivers.t` (ovladače).
 
 ## `Libs::MyDBI::DAO` a `Entities::Entity`
 
@@ -471,9 +471,7 @@ s `log.sql_values`. Selhání zápisu do souboru logu ohlásí jednou na STDERR.
 - nahrané soubory: omezení typu při ukládání (`saveUploadFile`) i při vydávání (`systemPage`
   posílá aktivní typy z `pwe.assets_untrusted_dir` jen ke stažení);
 - log na jednom řádku, maskování citlivých hodnot, report bez tajných proměnných prostředí;
-- engine nemá žádnou stránku, která by zapisovala kód: kostry modulů zakládá jen nástroj
-  `PWE/tools/new-module.pl` (do image webu se nekopíruje) a názvy z příkazové řádky přijme jen jako
-  identifikátory;
+- engine nemá žádnou stránku, která by zapisovala kód;
 - vývojový režim (`pwe.development`) se čte přísně (`Libs::Config::isDevelopment`: jen `1`, `true`,
   `yes`, `on`) a image webu ho má vypnutý proměnnou prostředí;
 - routing odmítne `..` v `SCRIPT_FILENAME` (401, `pwe.static_deny_status`), statiku servíruje jen
@@ -484,19 +482,7 @@ s `log.sql_values`. Selhání zápisu do souboru logu ohlásí jednou na STDERR.
 
 ## Náměty na další vývoj
 
-- CI: pipeline `.github/workflows/images.yml` už před publikací image spouští `run-tests.sh`
-  a `perl-compile.sh` v `pwe-base` ([18 — Testy](18-testy.md#ci)); zbývá `check-webapp.pl` na
-  vygenerovaném webu a integrační průchod přes compose.
-- Testy nad skutečnou DB (service container MariaDB nebo `DBD::SQLite` v image).
+- Integrační průchod webu z kostry přes compose v CI ([18 — Testy](18-testy.md#ci)).
+- Testy vrstvy DAO nad skutečnou databází; dnes běží nad mockem.
 - Postupné zapnutí `use warnings` v `Libs/`.
 - `Perl::Critic`/`Perl::Tidy` jsou v image `pwe-debugger`; zbývá je zapojit do CI.
-- Sdílená služba účtů v enginu (tabulka uživatelů, hash hesla), aby ji weby jen linkovaly.
-- Logovat validační chyby vstupu úrovní `warning` místo `error`.
-
-Hotovo z dřívějších námětů: základní image je připnutý na `ubuntu:26.04` (dřív plovoucí tag; pipeline
-ho navíc připíná na digest) a image se publikují automaticky do `ghcr.io/kukam` s tagy `<verze>`
-a `latest` — z výchozí větve repozitáře a z větví v proměnné `PUBLISH_BRANCHES`; uspořádání pěti
-závislostních image popisuje [17 — Nasazení](17-nasazeni.md#image). Od 2.2.1 je vyřešené i ukončování na `SIGTERM`
-a zámek migrace, který přežil pád procesu (dřívější známá omezení).
-
-Historie oprav a změn enginu je v [`PWE/CHANGELOG.md`](../PWE/CHANGELOG.md).

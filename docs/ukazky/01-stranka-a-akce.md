@@ -8,13 +8,8 @@ stránky `akce` — pokud ji stránka zaregistrovala jako akci. Referenční pop
 
 ## Kostra stránky
 
-<!-- pwe-web: ukazky.web | prikaz -->
-```bash
-make module TYPE=page WEB=ukazky.web NAME=akce ARGS='--site Default'
-```
-
-Generátor založí `Pages/akce/akce.pm` s akcí `default`, šablony `main.html` a `msg.html` a texty
-`rb.tmpl` a `rb_EN.tmpl`. Následující soubory je nahrazují celé.
+Stránka `akce` má soubory podle [kostry stránky](../04-stranky.md#kostra).
+Všechny jsou v této kapitole v úplném znění.
 
 ## Co stránka předvádí
 

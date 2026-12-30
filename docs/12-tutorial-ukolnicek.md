@@ -1,14 +1,10 @@
 # 12 — Tutoriál: Úkolníček
 
 Kompletní web nad PWE od prázdného adresáře po běžící aplikaci. Soubory, které tutoriál zakládá, jsou
-uvedeny v plném znění; změny souborů z generátoru jsou zapsané jako bloky `diff` (řádek s `+` přidej,
-řádek s `-` odeber, ostatní řádky ukazují místo v souboru; zápis bloků popisuje
-[rozcestník ukázek](ukazky/README.md)).
-
-Web se dá sestavit i přímo z této kapitoly: `make docs-web WEB=ukoly.web` provede příkazy generátoru,
-uloží soubory a provede úpravy v pořadí, v jakém jsou tady zapsané (výsledek je ve `webapps/ukoly.web`).
-Requesty z tabulek v [kapitole 9](#ověření-requesty) proti takto sestavenému webu pouští `make test-db`
-(s dočasnou databází MariaDB, `make test-db DB=postgres` s PostgreSQL).
+uvedeny v plném znění; změny souborů z [kostry webu](23-kostra-webu.md) jsou zapsané jako bloky `diff`
+(řádek s `+` přidej, řádek s `-` odeber, ostatní řádky ukazují místo v souboru; zápis bloků popisuje
+[rozcestník ukázek](ukazky/README.md)). Requesty z tabulek v [kapitole 9](#ověření-requesty) pouští proti
+webu sestavenému z této kapitoly test enginu ([18 — Testy](18-testy.md)).
 
 ## Co postavíme
 
@@ -29,30 +25,55 @@ resource bundle, messenger, migrace schématu.
 
 ## 1. Kostra webu
 
-<!-- pwe-web: ukoly.web | prikaz -->
-```bash
-make new WEB=ukoly.web ARGS='--db mariadb --title "Úkolníček" --lang CZE,EN'
+<!-- pwe-web: ukoly.web | zaklad mujweb-db -->
+
+Začni soubory [kostry webu s databází](23-kostra-webu.md#2-web-s-databází): úvodní stránka
+(`Pages/default`), vzhled (`Sites/Default`), služba účtu (`Services/UserAccount`), konfigurace
+(`conf/web.conf`, `conf/{mariadb,mysql,postgres}.conf`, migrace s tabulkami `session` a `throttle`)
+a `static/css/site.css`. Soubory pro spuštění (`Makefile`, `docker-compose.yml`, `Dockerfile` a další)
+vezmi z [kapitoly 24](24-prostredi-webu.md). V konfiguraci nastav název webu, doménu a název cookie:
+
+<!-- pwe-web: ukoly.web | uprava conf/web.conf -->
+```diff
+         port     => 25,
+-        hello    => 'mujweb',                                       # jmeno, kterym se web predstavi SMTP serveru (HELO/EHLO) - domena webu
++        hello    => 'ukoly.web',                                       # jmeno, kterym se web predstavi SMTP serveru (HELO/EHLO) - domena webu
+         timeout  => 5,
+@@
+         # locale            => { CZE => { decimal => ",", thousands => " " } },    # zvyklosti formatovani podle jazyka (doplnuji vestavene cs, sk, en, de)
+-        name                => 'Můj web',
+-        title               => 'Můj web',
++        name                => 'Úkolníček',
++        title               => 'Úkolníček',
+         keywords            => '',
+         description         => '',
+-        cookie_name         => 'PWE-MUJWEB',
++        cookie_name         => 'PWE-UKOLY-WEB',
+         cookie_expire_guest => 3,                                     # dny
+@@
+         csp_report_only     => 0,                                     # 1 = politiku jen hlasit do konzole prohlizece (Content-Security-Policy-Report-Only), nic neblokovat
+-        base_url            => 'mujweb',                            # adresa webu pro absolutni odkazy ($WEB->absUrl, e-maily, sitemap) a povoleny cil presmerovani. V provozu
++        base_url            => 'ukoly.web',                            # adresa webu pro absolutni odkazy ($WEB->absUrl, e-maily, sitemap) a povoleny cil presmerovani. V provozu
+                                                                       # ji nastav se schematem ("https://www.example.cz"): jen tak je zavazna i behem requestu - s holym hostem
+@@
+         email_admin    => 'admin@example.com',                        # prijemce reportu enginu a e-mailu webu (musi projit is_email, ne @localhost)
+-        email_subtitle => 'Můj web',
++        email_subtitle => 'Úkolníček',
+     },
 ```
 
-Generátor vytvoří `webapps/ukoly.web/` s úvodní stránkou (`Pages/default`), vzhledem
-(`Sites/Default`), službou účtu (`Services/UserAccount`), konfigurací (`conf/web.conf`,
-`conf/{mariadb,mysql,postgres}.conf`, migrace s tabulkami `session` a `throttle`), `static/css/site.css`,
-`Dockerfile`, `.htaccess`, `.gitignore`, `robots.txt`, `vars`, `README.md` (vstupní skript `entrypoint.sh` web nemá —
-image webu ho dědí ze závislostního image `pwe-<profil>`, ze kterého vychází; engine do image webu
-kopíruje `Dockerfile` z repozitáře). Co si web bere
-z enginu, je v `conf/web.conf`:
+Co si web bere z enginu, je v `conf/web.conf`:
 
 ```perl
-require_core  => ">=3.2",
+require_core  => ">=4.0",
 core_pages    => ["css", "errorPage", "systemPage"],
 core_sites    => [],
 core_services => ["DBTable", "Session", "Throttle"],
 core_entities => ["Session"],
 ```
 
-Soubory, které v dalších krocích **nebudeme měnit** (generátor je vytvořil hotové):
-`Sites/Default/layout_header.html`, `layout_footer.html`, `Pages/default/msg.html`, všechny
-`conf/*.conf`, `Dockerfile`, `.htaccess`, `.gitignore`, `robots.txt`, `vars`.
+Soubory, které v dalších krocích **nebudeme měnit**: `Sites/Default/layout_header.html`,
+`layout_footer.html`, `Pages/default/msg.html`, všechny `conf/*.conf` a soubory z kapitoly 24.
 
 Web vzniká s **bezpečnými výchozími hodnotami**: `pwe.development => 0` (žádný výpis dat šablon,
 nikdo nedostává skupinu `admin`) a nahrávání souborů vypnuté. Vývojový režim si pro ladění zapni jen
@@ -61,11 +82,11 @@ nedostane); tutoriál ho nepotřebuje, protože přihlášení správce doplním
 i ochrana proti CSRF (`http.csrf_check => 1`): každý formulář s metodou POST proto vkládá
 `[% INCLUDE templates/csrf.html %]` a akce, které mění data, deklarují `method => ['POST']`
 ([11 — CSRF](11-uzivatele-a-prava.md#csrf)). Token pro AJAX bere `pwe.js` z hlavičky stránky
-(`templates/meta.html` ve vygenerovaném `layout_header.html`).
+(`templates/meta.html` v `layout_header.html`).
 
 ## 2. Databáze: tabulka úkolů
 
-Soubory migrací mají z generátoru krok 1 (tabulka `session`) a tabulku počítadla pokusů `throttle`
+Soubory migrací mají z kostry krok 1 (tabulka `session`) a tabulku počítadla pokusů `throttle`
 (MariaDB a MySQL krok 2, PostgreSQL kroky 2 a 3), vlastní kroky proto začínají číslem 3, u PostgreSQL
 číslem 4. Do `conf/mariadb.dbversion` přidej za poslední krok další migraci:
 
@@ -130,10 +151,7 @@ enginu ([03 — Migrace](03-struktura-webu.md#migrace-schématu-confdriverdbvers
 
 ## 3. Entita `Task`
 
-<!-- pwe-web: ukoly.web | prikaz -->
-```bash
-make module TYPE=entity WEB=ukoly.web NAME=Task ARGS='--table tasks'
-```
+Entita vychází z [kostry entity](09-databaze-a-entity.md#definice):
 
 `Entities/Task/Task.pm` — doplněný o vlastní validaci sloupce `title`:
 
@@ -218,10 +236,7 @@ sub KOMODO {
 
 ## 4. Služba `Tasks`
 
-<!-- pwe-web: ukoly.web | prikaz -->
-```bash
-make module TYPE=service WEB=ukoly.web NAME=Tasks
-```
+Služba vychází z [kostry služby](08-sluzby.md#kontrakt):
 
 `Services/Tasks/Tasks.pm`:
 
@@ -406,9 +421,8 @@ sub KOMODO {
 
 ### Konfigurace
 
-Do `conf/web.conf`, sekce `web`, přidej přihlašovací údaje (dva nové řádky `admin_*`; ostatní
-vytvořil generátor). Heslo se neukládá otevřené, jen jeho hash — ten v ukázce patří k heslu
-`tajneheslo`; vlastní vytvoří `make passwd` (zeptá se na heslo a vypíše hash). Hash obsahuje znak `$`,
+Do `conf/web.conf`, sekce `web`, přidej přihlašovací údaje (dva nové řádky `admin_*`). Heslo se neukládá otevřené, jen jeho hash — ten v ukázce patří k heslu
+`tajneheslo`; vlastní vytvoří `make hash` (zeptá se na heslo a vypíše hash). Hash obsahuje znak `$`,
 proto je v **jednoduchých** uvozovkách:
 
 <!-- pwe-web: ukoly.web | uprava conf/web.conf -->
@@ -417,13 +431,13 @@ proto je v **jednoduchých** uvozovkách:
          email_admin    => 'admin@example.com',                        # prijemce reportu enginu a e-mailu webu (musi projit is_email, ne @localhost)
          email_subtitle => 'Úkolníček',
 +        admin_login    => 'admin',            # prihlaseni spravce (Services/UserAccount::login)
-+        admin_password_hash => '$2b$12$M1lFmcq2bBVZ0C4yptXjReMVmG3Sh6quqjO1h7vBs8HpoFerFOTgK',    # hash z "make passwd"; v produkci prepsat promennou PWE_CONF_web_admin_password_hash
++        admin_password_hash => '$2b$12$M1lFmcq2bBVZ0C4yptXjReMVmG3Sh6quqjO1h7vBs8HpoFerFOTgK',    # hash z "make hash"; v produkci prepsat promennou PWE_CONF_web_admin_password_hash
      },
 ```
 
 ### Služba `UserAccount`
 
-Generátor vytvořil `Services/UserAccount/UserAccount.pm` s vývojovou zkratkou (každý je admin).
+Kostra má v `Services/UserAccount/UserAccount.pm` vývojovou zkratku (každý je admin).
 Nahraď ji skutečným přihlášením nad DB session (sloupec `admin` v tabulce `session`):
 
 <!-- pwe-web: ukoly.web | soubor Services/UserAccount/UserAccount.pm -->
@@ -446,7 +460,7 @@ my ($CONF, $LOG, $VALIDATE, $DBI, $ENTITIES, $USER, $WEB, $SESSION);
     Sluzba uzivatelskeho uctu nad Services::Session (tabulka session v DB). Prihlaseny spravce
     ma ve sve session admin = 't'; newRequest mu podle toho prideli skupinu 'admin', kterou
     stranky pouzivaji v $self->{'func'}->{akce} = ['admin']. Prihlasovaci udaje jsou v conf
-    web.admin_login / web.admin_password_hash (hash z "make passwd"; v produkci prepsat promennou
+    web.admin_login / web.admin_password_hash (hash z "make hash"; v produkci prepsat promennou
     PWE_CONF_web_admin_password_hash).
 
     Do stranek se injektuje metodou Service_UserAccount a nahrazuje $USER: nezname metody
@@ -675,10 +689,7 @@ sub KOMODO {
 
 ### Stránka `prihlaseni`
 
-<!-- pwe-web: ukoly.web | prikaz -->
-```bash
-make module TYPE=page WEB=ukoly.web NAME=prihlaseni ARGS='--site Default --services UserAccount'
-```
+Stránka vychází z [kostry stránky](04-stranky.md#kostra) a injektuje si službu `UserAccount`:
 
 `Pages/prihlaseni/prihlaseni.pm`:
 
@@ -884,6 +895,15 @@ metodou POST a nese token proti CSRF):
 [% END %]
 ```
 
+`Pages/prihlaseni/msg.html` (zprávy uživateli):
+
+<!-- pwe-web: ukoly.web | soubor Pages/prihlaseni/msg.html -->
+```html
+[% PROCESS templates/resource_bundle.tmpl %]
+
+[% INCLUDE templates/messenger.html %]
+```
+
 `Pages/prihlaseni/rb.tmpl`:
 
 <!-- pwe-web: ukoly.web | soubor Pages/prihlaseni/rb.tmpl -->
@@ -930,7 +950,7 @@ metodou POST a nese token proti CSRF):
 
 ```
 
-Generovaný `Pages/prihlaseni/msg.html` zůstává:
+Soubor `Pages/prihlaseni/msg.html` je z kostry stránky:
 
 ```
 [% PROCESS templates/resource_bundle.tmpl %]
@@ -940,10 +960,8 @@ Generovaný `Pages/prihlaseni/msg.html` zůstává:
 
 ## 6. Stránka `ukoly`
 
-<!-- pwe-web: ukoly.web | prikaz -->
-```bash
-make module TYPE=page WEB=ukoly.web NAME=ukoly ARGS='--site Default --services UserAccount,DBTable,Tasks'
-```
+Stránka vychází z [kostry stránky](04-stranky.md#kostra) a injektuje si služby `UserAccount`, `DBTable`
+a `Tasks`:
 
 `Pages/ukoly/ukoly.pm`:
 
@@ -1407,12 +1425,19 @@ a hlavně by ho mohla spustit cizí stránka nebo přednačítání prohlížeč
 
 ```
 
-`Pages/ukoly/msg.html` zůstává vygenerovaný (stejný jako u `prihlaseni`).
+`Pages/ukoly/msg.html` (stejný jako u `prihlaseni`):
+
+<!-- pwe-web: ukoly.web | soubor Pages/ukoly/msg.html -->
+```html
+[% PROCESS templates/resource_bundle.tmpl %]
+
+[% INCLUDE templates/messenger.html %]
+```
 
 ## 7. Vzhled: menu a přihlášený uživatel
 
 V `Sites/Default/Default.pm` přidej injektáž služby účtu a proměnnou `account` do výchozích
-hodnot šablon (změny v generovaném souboru: proměnná `$ACCOUNT`, nová metoda `Service_UserAccount`,
+hodnot šablon (změny proti kostře: proměnná `$ACCOUNT`, nová metoda `Service_UserAccount`,
 nový klíč `account` a dva řádky v bloku `KOMODO`):
 
 <!-- pwe-web: ukoly.web | uprava Sites/Default/Default.pm -->
@@ -1555,7 +1580,7 @@ Do `static/css/site.css` přidej na konec styl hotových úkolů:
 ## 8. Úvodní stránka s počty úkolů
 
 V `Pages/default/default.pm` přidej injektáž služby `Tasks` a předej statistiku šabloně (změny
-v generovaném souboru: proměnná `$TASKS`, nová metoda `Service_Tasks`, dva řádky v bloku `KOMODO`
+proti kostře: proměnná `$TASKS`, nová metoda `Service_Tasks`, dva řádky v bloku `KOMODO`
 a volání `printHtmlLayout` v akci `default`):
 
 <!-- pwe-web: ukoly.web | uprava Pages/default/default.pm -->
@@ -1593,7 +1618,7 @@ a volání `printHtmlLayout` v akci `default`):
 +    );
 ```
 
-Zbytek souboru — akce `setlanguage` a `error` — zůstává z generátoru. `Pages/default/main.html`:
+Zbytek souboru — akce `setlanguage` a `error` — se nemění. `Pages/default/main.html`:
 
 <!-- pwe-web: ukoly.web | soubor Pages/default/main.html -->
 ```html
@@ -1648,9 +1673,9 @@ Zbytek souboru — akce `setlanguage` a `error` — zůstává z generátoru. `P
 ## 9. Spuštění a ověření
 
 ```bash
-make check WEB=ukoly.web                              # ---- VYSLEDEK: bez chyb, 0 varovani
-make run   WEB=ukoly.web PROFILE=mariadb ARGS=-d       # http://127.0.0.1:7778/
-make logs  WEB=ukoly.web PROFILE=mariadb               # při startu proběhnou migrace 1–3 (Dbversion update to id 1, 2, 3); log sleduje, ukonči Ctrl+C
+make check       # kompilace modulů a request na úvodní stránku
+make run         # http://127.0.0.1:7778/
+make logs        # při startu proběhnou migrace 1–3 (Dbversion update to id 1, 2, 3); log sleduje, ukonči Ctrl+C
 ```
 
 V logu nemá být žádné `[E]` — s jedinou výjimkou: při prvním spuštění se databáze teprve zakládá a engine
@@ -1680,7 +1705,7 @@ Ruční průchod v prohlížeči nebo přes `curl` (očekávané chování):
 Totéž jako skript přes `curl` je v [18 — Testy](18-testy.md#integrační-test-webu-přes-compose).
 V logu enginu (`make logs`) se validační chyby objeví jako `[W] Libs::Pages … Not-defined input
 parameter` / `Invalid rule` — to jsou chyby vstupu uživatele, ne enginu. Stack zastavíš
-`make down WEB=ukoly.web PROFILE=mariadb` (`ARGS=-v` smaže i databázi).
+`make stop` (`make clean` smaže i databázi).
 
 ### Ověření requesty
 
@@ -1689,7 +1714,7 @@ Stejný průchod jako tabulky requestů a očekávaných odpovědí. Řádky jed
 z poslední zobrazené stránky a poznámka „bez tokenu“ ho vynechá. Odpověď musí mít uvedený stav
 a obsahovat (nebo neobsahovat) uvedené úseky, hlavičky v to počítaje, a engine při ní nesmí zapsat do
 logu `[E]`. Tabulky počítají s čerstvou databází — první úkol dostane `id` 1 a počítadlo pokusů
-o přihlášení je prázdné — a nad webem sestaveným z této kapitoly je provádí `make test-db`
+o přihlášení je prázdné — a nad webem sestaveným z této kapitoly je provádí test enginu
 (zápis tabulky popisuje [rozcestník ukázek](ukazky/README.md)).
 
 Host, přihlášení správce, práce s úkoly, angličtina a odhlášení:

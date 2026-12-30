@@ -1,7 +1,7 @@
 # 14 — API reference
 
 Přehled veřejných metod objektů, které má kód webu k dispozici. Zdrojem pravdy je POD ve zdrojácích
-enginu v adresáři `PWE/` (v kontejneru `perldoc /PWE/PWE/Libs/Web.pm`); zde je výtah s tím, co stránky
+enginu (v kontejneru `perldoc /PWE/Libs/Web.pm`); zde je výtah s tím, co stránky
 a služby používají.
 Signatury: `$x` skalár, `\@x` reference na pole, `%opt` seznam `klíč => hodnota`.
 
@@ -43,7 +43,7 @@ sub new { my ($class, $conf, $log, $validate, $dbi, $user, $web, $opts) = @_; �
 | `envNotes()` | pole poznámek k proměnným `PWE_CONF_*`, které engine nepoužil (klíč s hashem); engine je při startu zapíše do logu |
 | `isDevelopment()` | 1/0 — vývojový režim (`pwe.development` čtené přísně: jen `1`, `true`, `yes`, `on`) |
 | `isExistValue($sekce, $klic)` | 1/0 existence klíče (i s `undef`) |
-| `getHome()`, `getCore()` | kořen webu (`pwe.home`) / kořen enginu (`pwe.core`, adresář `PWE/`) s koncovým lomítkem |
+| `getHome()`, `getCore()` | kořen webu (`pwe.home`) / kořen enginu (`pwe.core`, submodul `PWE/`) s koncovým lomítkem |
 | `getRoots()` | seznam kořenů v pořadí hledání (web, engine) |
 | `resolveFile($rel)`, `resolveDir($rel)` | kořen, ve kterém soubor/adresář existuje (web, pak engine), nebo `undef` |
 | `getModuleRoots($typ)` | adresáře modulů `pages\|sites\|services\|entities` s povolenými názvy z `pwe.core_*` |
@@ -57,7 +57,7 @@ sub new { my ($class, $conf, $log, $validate, $dbi, $user, $web, $opts) = @_; �
 | `delay($key)`, `delay($key, $text)` | 1. volání uloží čas, 2. zapíše `[d]` s uplynulým časem a vrátí ho (jen při `log.log_delay`) |
 | `getLogLevel()`, `setLogLevel($n)` | úroveň 0–4 |
 | `setIP($ip)` | IP do záznamů (volá engine) |
-| `audit($udalost, %pole)` | auditní záznam `[A]` — kdo, kdy a odkud provedl změnu: `$LOG->audit('order.delete', id => $id, reason => $duvod)`. Píše se při každé úrovni logu kromě 0 a bez ohledu na filtry balíčků (`log.audit => 0` ho vypíná); `uid` přihlášeného uživatele doplní sám, tajné hodnoty podle názvu pole jsou `***`. Vrací 1, když se zapsal ([16](16-nastroje.md#auditní-záznamy)) |
+| `audit($udalost, %pole)` | auditní záznam `[A]` — kdo, kdy a odkud provedl změnu: `$LOG->audit('order.delete', id => $id, reason => $duvod)`. Píše se při každé úrovni logu kromě 0 a bez ohledu na filtry balíčků (`log.audit => 0` ho vypíná); `uid` přihlášeného uživatele doplní sám, tajné hodnoty podle názvu pole jsou `***`. Vrací 1, když se zapsal ([16](16-ladeni.md#auditní-záznamy)) |
 | `setUser($uid)` | id přihlášeného uživatele do auditních záznamů a do záznamů ve formátu JSON; volá ho `$USER->setUid`, na začátku requestu a při `destroySession` se nuluje |
 | `request(%pole)` | záznam o obslouženém requestu (`Page printed : …`); volá engine na konci requestu |
 | `setRequestId($id)`, `getRequestId()` | id requestu v záznamech logu (nastavuje engine z hlavičky `X-Request-Id`, jinak náhodné); `getRequestId()` se hodí do vlastních hlášení a odpovědí API |
@@ -67,7 +67,7 @@ sub new { my ($class, $conf, $log, $validate, $dbi, $user, $web, $opts) = @_; �
 Záznam logu je vždy **jeden řádek** tvaru `[čas] ip [pid:id requestu] [E|W|I|D|d|A] Balíček:řádek :: text`
 — znaky nového řádku v textu se zapisují jako `\n`, řídicí znaky jako `\xNN`, délku omezuje
 `log.max_line_length`. S `log.format => "json"` je každý záznam objekt JSON na jednom řádku
-([16 — Nástroje a ladění](16-nastroje.md#log)).
+([16 — Ladění](16-ladeni.md#log)).
 
 ## `$VALIDATE` — `Libs::Validate`
 
@@ -136,7 +136,7 @@ Ve stránce je `$USER` obvykle služba `UserAccount`, která tyto metody deleguj
 Vzhled webu (`Sites/Default`) tyto metody buď deleguje, nebo obaluje (`printHtmlHeader`,
 `printHtmlLayout`, `printAjaxLayout`, `setMessenger`, `existMessenger`) a přidává
 `getDefaultTemplateValues()` a `getMessenger()`. Celé API má na vzhledu k dispozici jen stránka, jejíž
-vzhled má metodu `AUTOLOAD` (vzhled z generátoru ji má) — přes ni se na `Libs::Web` dostanou i metody
+vzhled má metodu `AUTOLOAD` (vzhled z kostry ji má) — přes ni se na `Libs::Web` dostanou i metody
 přidané ve verzi 3.0.0 (`redirect`, `url`, `absUrl`, `setMeta`, …). `Libs::Web::getMessenger()`
 deleguje na `Libs::User`; vzhled webu s databází čte zprávu z DB session
 ([07](07-vzhled-site.md#modul-vzhledu)).
@@ -256,7 +256,7 @@ session příležitostně (každá `http.session_cleanup_every`-tá, výchozí 2
 V běhu bez ukládané session (`$USER->isSessionless()`, `pwe.fcgi --cli`) do databáze nesahá: `setValue`
 a `getValue` pracují s daty v paměti do konce requestu, `flush()` je zahodí a `regenerate()` jen vymění sid.
 
-### `Services::UserAccount` (vygenerovaný ve webu; tutoriál přidává `login`, `logout`, `isLoggedIn`)
+### `Services::UserAccount` (z kostry webu; tutoriál přidává `login`, `logout`, `isLoggedIn`)
 
 `newRequest()`, `setLanguage($lang)`, `getSession()`, `getAccount()`, `getGroup()`, `flush()`;
 ostatní deleguje na `Session` → `Libs::User`.
@@ -330,7 +330,7 @@ kontrolují, takže název souboru ani rozměr z requestu nemůže spustit jiný
 podle **obsahu** jeden z povolených typů — výchozí `jpeg png gif webp bmp tiff` (volba
 `types => […]`; `undef` = bez kontroly) —, jiný (SVG, PDF, skript ImageMagicku) se odmítne. Zdroje
 omezuje `limits` (výchozí čas 60 s, paměť 512 MiB, mapa 1 GiB, disk 2 GiB; `{}` = bez omezení); cesty
-k nástrojům mění `identify` a `convert`. Detail v POD `PWE/Libs/Pics.pm`.
+k nástrojům mění `identify` a `convert`. Detail v POD `Libs/Pics.pm`.
 
 ### `Services::Throttle`
 
@@ -530,7 +530,3 @@ s nulovým bajtem `hash()` odmítne — bcrypt by ho potichu zkrátil ([11](11-u
 | `pweConsent.get()`, `pweConsent.has(kategorie)` | stav souhlasu s cookies `{ decided, version, <kategorie>: true\|false }`; `has('necessary')` je vždy `true` |
 | `pweConsent.set(volba)`, `pweConsent.open()` | uloží volbu (`['analytics']`, `{analytics: true}`, `true` = vše, `false` = jen nezbytné), skryje lištu, spustí odložené skripty (`<script type="text/plain" data-pwe-consent="…">`) a vyvolá událost `pwe:consent`; `open()` zobrazí lištu s výběrem. Ovládací prvky: `data-pwe-consent-action="all \| necessary \| settings \| save \| open"`; zaškrtávací pole kategorie ve výběru má `data-pwe-consent-category="<kategorie>"` |
 | `addprogress(dst, 'start'\|'end')`, `addpercent_progress(dst, pct)` | `ajaxprogress.js` — indikátory průběhu |
-
-## Nástroje (`PWE/tools`)
-
-Přehled skriptů, voleb a `make` cílů: [16 — Nástroje a ladění](16-nastroje.md).

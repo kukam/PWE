@@ -28,7 +28,7 @@ a [15 — Session v databázi](ukazky/15-session-v-databazi.md).
   „přihlášení“ — identita je jen klíč k datům uživatele.
 - Tvar je přísný: přesně `C0`/`C1` + 32 hexadecimálních znaků. Cokoli jiného (kratší, delší,
   podstrčené `C0ABC`) engine zahodí a vygeneruje nové sid.
-- **Přísný režim** (`pwe.session_strict => 1` — výchozí u webu z generátoru, výchozí hodnota enginu
+- **Přísný režim** (`pwe.session_strict => 1` — výchozí u webu z kostry, výchozí hodnota enginu
   je 0): sid z cookie engine přijme jen tehdy, když k němu má uložený stav — u webu bez databáze
   soubor opts, u `Services::Session` řádek tabulky `session`. Id správného tvaru, které nikdy
   nevydal (vymyšlené útočníkem, expirované, zrušené odhlášením), nahradí novým a novou cookie pošle
@@ -62,7 +62,7 @@ neukládá a mění se se sid (přihlášení, odhlášení).
 | šablona | proměnná `csrf_token` |
 | kód | `$USER->csrfToken()`; ověření `$USER->checkCsrfToken($hodnota)` (1/0, porovnání v konstantním čase) |
 
-Kontrolu dělá engine před akcí: při `http.csrf_check = 1` (hodnota z generátoru; výchozí hodnota
+Kontrolu dělá engine před akcí: při `http.csrf_check = 1` (hodnota z kostry; výchozí hodnota
 enginu je 0) u každého requestu jinou metodou než GET, HEAD a OPTIONS, a vždy u akce s atributem
 `$self->{'csrf'}->{<akce>} = 1`. Token čte z parametru `csrf_token` nebo z hlavičky `X-CSRF-Token`;
 bez platného tokenu vrací 403. Akce volaná cizím systémem (webhook) se z kontroly vyjímá
@@ -117,7 +117,7 @@ $USER->delOpts("eshop", "basket");
 Soubor opts vzniká **až když je co uložit** (něco v `setOpts`, messenger nebo jiný než výchozí jazyk)
 a přepisuje se jen při změně — návštěvník, který si web jen prohlíží, na disku nic nezakládá. Soubor
 má práva 0600 (adresář 0700) a zapisuje se atomicky. Platnost řídí `pwe.expire_opts_time` (hodiny od
-poslední změny; výchozí hodnota enginu 0 = bez expirace, generátor zapisuje 48): starší soubor se
+poslední změny; výchozí hodnota enginu 0 = bez expirace, kostra má 48): starší soubor se
 nenačte a smaže. Soubory session, které se už neohlásí, uklízí engine při každém
 `pwe.opts_cleanup_every`-tém nově založeném souboru (výchozí 20, `0` = vypnuto).
 
@@ -133,12 +133,12 @@ Expirovaná session se smaže při dalším requestu daného sid (`expire` = `ht
 při první a pak každé `http.session_cleanup_every`-té (výchozí 20.) nově založené session smaže
 všechny řádky s `expire < now` (`0` = vypnuto).
 
-Vygenerovaný vzhled webu s DB ukládá messenger do session, web bez DB do opts — obojí
+Vzhled z kostry webu s DB ukládá messenger do session, web bez DB do opts — obojí
 transparentně přes `$WEB->setMessenger`.
 
 ## Služba účtu (`Services/UserAccount`)
 
-Generátor vytvoří ve webu vlastní `Services/UserAccount/UserAccount.pm`, která v `newRequest`
+Kostra webu má vlastní `Services/UserAccount/UserAccount.pm`, která v `newRequest`
 načte session a **jen** ve vývojovém režimu (`pwe.development = 1`; výchozí je 0) dá každému skupinu
 `admin` — zkratka pro vývoj stránek s právy, než web dostane přihlášení.
 Stránky ji injektují do `$USER`:
@@ -149,10 +149,9 @@ sub Service_UserAccount { my ($self, $input) = @_; $USER = $input; }
 
 Proč do `$USER`: služba deleguje neznámé metody na `Session` a ta na `Libs::User`, takže
 `$USER->getParam`, `getSid`, `setLanguage` fungují beze změny a navíc jsou k dispozici
-`getAccount`, `getSession`, `login`, `logout`. Stejný injektor zapíše do stránky generátor
-(`make module TYPE=page … ARGS='--services UserAccount'`).
+`getAccount`, `getSession`, `login`, `logout`.
 
-Vzhled z generátoru (`Sites/Default`) službu účtu neinjektuje (jen `Session`) a šablony proměnnou
+Vzhled z kostry (`Sites/Default`) službu účtu neinjektuje (jen `Session`) a šablony proměnnou
 `account` nedostávají. Má-li menu ukazovat přihlášeného uživatele, doplň do vzhledu injektor
 `Service_UserAccount` a klíč `account` v `getDefaultTemplateValues` —
 [07 — Data pro menu a patičku](07-vzhled-site.md#data-pro-menu-a-patičku).
@@ -164,14 +163,14 @@ Vzhled z generátoru (`Sites/Default`) službu účtu neinjektuje (jen `Session`
 `AUTOLOAD` deleguje na `Session`, nefunguje ve stránce `$USER->getValue("language", undef, "CZE")`. Služba
 webu proto definuje vlastní `getLanguage()` (čte `Libs::User`) a případně `getValue` se sémantikou
 `Libs::User`. `Libs::User::setLanguage` jazyk sama **neukládá** do DB session — u webu s DB ho zapisuje
-služba účtu (`$SESSION->setValue('lang', $lang)`), jak to dělá generovaná `setLanguage`.
+služba účtu (`$SESSION->setValue('lang', $lang)`), jak to dělá `setLanguage` z kostry.
 
 ## Hotový vzor přihlášení (tutoriál)
 
-Tabulka `session` z generátoru má sloupec `admin enum('t','f')`. Přihlášení správce je pak:
+Tabulka `session` z kostry má sloupec `admin enum('t','f')`. Přihlášení správce je pak:
 
 1. `web.conf`, sekce `web`: `admin_login => 'admin'`, `admin_password_hash => '$2b$12$…'` — hash
-   z `make passwd`, v jednoduchých uvozovkách (v produkci přepsat proměnnou
+   z `make hash`, v jednoduchých uvozovkách (v produkci přepsat proměnnou
    `PWE_CONF_web_admin_password_hash`).
 2. Služba `UserAccount` — jádro (celý soubor v [12 — Tutoriál](12-tutorial-ukolnicek.md#5-přihlášení-správce)):
 
@@ -249,8 +248,7 @@ Heslo se ukládá jen jako hash. Engine k tomu má tři metody `$USER` a jeden v
   hashe přepočítají postupně při přihlášení (`passwordNeedsRehash`).
 - **Sloupec** pro hash: `varchar(255)`. Sůl je součástí hashe, zvláštní sloupec ani klíč
   v konfiguraci nepotřebuje.
-- **Hash do konfigurace** vytvoří `make passwd` (heslo se ptá dvakrát bez výpisu, nebo ho čte ze
-  standardního vstupu; `ARGS='--verify <hash>'` ověří heslo proti hashi). Hash obsahuje `$`: v
+- **Hash do konfigurace** vytvoří `make hash` (na heslo se zeptá bez výpisu). Hash obsahuje `$`: v
   `conf/web.conf` patří do jednoduchých uvozovek, v `docker-compose.yml` a v `Makefile` se `$` zdvojuje.
 - **Hesla ze staršího webu** v jiném formátu ověří funkce z volby `legacy`; zavolá se jen pro hash,
   který engine nezná, a po úspěchu hash nahraď:
@@ -298,7 +296,8 @@ bez databáze je použít nemůže.
 
 ### Zapnutí
 
-Web z `make new … --db <profil> --accounts` má všechno níže hotové. U existujícího webu:
+Web založený z [varianty kostry s účty](23-kostra-webu.md#3-web-s-účty-uživatelů) má všechno níže hotové.
+U existujícího webu:
 
 1. **`conf/web.conf`** — k tomu, co web z enginu už bere, přidej:
 
@@ -321,7 +320,7 @@ Web z `make new … --db <profil> --accounts` má všechno níže hotové. U exi
    webu (`$WEB->absUrl`, kanonická adresa, `sitemap.xml`). Hodnota bez schématu (`www.example.cz`) slouží
    jen odkazům v e-mailech účtů — ty se z ní a z `http.base_scheme` (výchozí `https`) složí a hlavičku
    `Host` requestu nepoužijí nikdy —, ostatní absolutní adresy pak berou schéma a host z requestu.
-   Generátor zapisuje název webu bez schématu jako zástupnou hodnotu; ve vývoji ji přepiš v
+   Kostra zapisuje název webu bez schématu jako zástupnou hodnotu; ve vývoji ji přepiš v
    `conf/local.env` řádkem `PWE_CONF_http_base_url=http://127.0.0.1:7778`, aby odkazy v e-mailech vedly
    na běžící stack.
 2. **Migrace** — kroky s tabulkami `mailqueue` a `account` a se sloupcem `session.uid` (oddíl
@@ -331,9 +330,9 @@ Web z `make new … --db <profil> --accounts` má všechno níže hotové. U exi
 4. **Odkaz v menu** na `?page=account` (`[% pwe.url(page='account') | html %]`) — nepřihlášenému stránka
    ukáže přihlášení, přihlášenému jeho účet s odkazem na změnu hesla a tlačítkem odhlášení.
 
-`make check` u webu se službou `Accounts` hlídá, že má databázi, služby `Session`, `Throttle` a `Email`,
-entity `Account` a `Session`, kroky migrace s tabulkou `account` a sloupcem `session.uid`, vyplněné
-`http.base_url` a stránku z `accounts.page` ([16](16-nastroje.md#pwetoolscheck-webapppl--kontrola-webu)).
+Web se službou `Accounts` tedy potřebuje databázi, služby `Session`, `Throttle` a `Email`, entity `Account`,
+`Session` a `MailQueue`, tabulku `account`, sloupec `session.uid`, vyplněné `http.base_url` a stránku
+z `accounts.page`.
 
 ### Stránka `account`
 
@@ -419,8 +418,8 @@ my $vysledek = $ACCOUNTS->create(email => 'spravce@example.cz', name => 'Správc
 ```
 
 Volání patří do akce, kterou nespustí návštěvník — typicky akce s atributem
-[`cli`](04-stranky.md#cli--akce-jen-pro-příkazovou-řádku) na stránce bez vzhledu
-(`make module TYPE=page WEB=<web> NAME=sprava ARGS='--site none --services Accounts'`):
+[`cli`](04-stranky.md#cli--akce-jen-pro-příkazovou-řádku) na
+[stránce bez vzhledu](04-stranky.md#stránka-bez-vzhledu-api-cron-callbacky) se službou `Accounts`:
 
 ```perl
 # Pages/sprava/sprava.pm, new()
@@ -441,18 +440,18 @@ sub spravce {
 ```
 
 ```bash
-make cgi WEB=mujweb.web Q='page=sprava&func=spravce&email=spravce@example.cz' ARGS=--cli   # z hostitele, stack běží
-perl /PWE/PWE/pwe.fcgi --cli page=sprava func=spravce email=spravce@example.cz             # v kontejneru webu
+make cli Q='page=sprava&func=spravce&email=spravce@example.cz'                 # z hostitele ve vývoji
+perl /PWE/pwe.fcgi --cli page=sprava func=spravce email=spravce@example.cz     # v kontejneru webu
 ```
 
 Pozvánka (`invite => 1`) jde do fronty e-mailů — odešle ji až úloha, která frontu odesílá
 (`$EMAIL->sendAllEmail()`); ve vývojovém stacku ji pak najdeš v Mailpitu.
 
-Druhá možnost je jeden řádek v databázi s hashem z `make passwd` (e-mail malými písmeny):
+Druhá možnost je jeden řádek v databázi s hashem z `make hash` (e-mail malými písmeny):
 
 ```sql
 INSERT INTO account (email, password_hash, `groups`, active, email_verified)
-VALUES ('spravce@example.cz', '<hash z make passwd>', 'admin', 1, CURRENT_TIMESTAMP);
+VALUES ('spravce@example.cz', '<hash z make hash>', 'admin', 1, CURRENT_TIMESTAMP);
 ```
 
 (v PostgreSQL `groups` bez zpětných apostrofů a `TRUE` místo `1`; v MySQL je `groups` vyhrazené slovo,
@@ -467,14 +466,13 @@ UPDATE account SET `groups` = 'admin' WHERE email = 'spravce@example.cz';   -- P
 ```
 
 Skupiny se čtou z databáze při každém requestu, změna tedy platí **od dalšího requestu** účtu — bez
-nového přihlášení. SQL ve vývojovém stacku spustíš klientem v kontejneru databáze (služby compose
-`mariadb`, `mysql`, `postgres`; přihlášení i název databáze `pwe`, pokud je nemění `DB_USER`,
-`DB_USER_PASSWORD` a `DB_NAME`):
+nového přihlášení. SQL ve vývojovém stacku spustíš klientem v kontejneru databáze (přihlášení
+i název databáze je `pwe`):
 
 ```bash
-PWE/tools/run-webapp.sh mujweb.web mariadb  exec mariadb  mariadb -upwe -ppwe pwe     # MariaDB
-PWE/tools/run-webapp.sh mujweb.web mysql    exec mysql    mysql   -upwe -ppwe pwe     # MySQL
-PWE/tools/run-webapp.sh mujweb.web postgres exec postgres psql -U pwe pwe             # PostgreSQL
+docker compose exec mariadb mariadb -upwe -ppwe pwe      # MariaDB
+docker compose exec mysql mysql -upwe -ppwe pwe          # MySQL
+docker compose exec postgres psql -U pwe pwe             # PostgreSQL
 ```
 
 Na produkční databázi příkaz, který mění data, spouštěj až po kontrole, na kterou databázi míříš.
@@ -560,7 +558,7 @@ ve více kontejnerech počítadlo v databázi (`throttle.storage => "db"`).
 ### Napojení služby `UserAccount`
 
 Stránky dál injektují `Service_UserAccount`; ta si přihlášený účet bere ze služby `Accounts`. Ve
-vygenerované `Services/UserAccount/UserAccount.pm`:
+`Services/UserAccount/UserAccount.pm` z kostry:
 
 1. řádek proměnných: `my ($CONF, $LOG, $VALIDATE, $DBI, $ENTITIES, $USER, $WEB, $SESSION, $ACCOUNTS);`
 2. injektor za `Service_Session`:
@@ -598,7 +596,7 @@ po změně přesměruje.
 
 ### Tabulky
 
-Kroky pro `conf/<profil>.dbversion` (čísla navazují na poslední krok webu; u webu z generátoru je
+Kroky pro `conf/<profil>.dbversion` (čísla navazují na poslední krok webu; u webu z kostry je
 `session` krok 1 a `throttle` krok 2, v PostgreSQL 2 a 3).
 
 MariaDB a MySQL:
@@ -703,8 +701,8 @@ a jedinečný; sloupec `session.uid` je obyčejný sloupec session (`$SESSION->g
 ## Content-Security-Policy a HSTS
 
 Dvě hlavičky, které prohlížeči říkají, odkud smí stránka načítat obsah a že web běží jen přes HTTPS,
-posílá engine podle sekce `http`. Výchozí hodnota enginu je neposílat nic (web založený starším
-generátorem se nemění); web z `make new` má obě nastavené.
+posílá engine podle sekce `http`. Výchozí hodnota enginu je neposílat nic (web bez těchto klíčů
+se nemění); web z kostry má obě nastavené.
 
 | Klíč | Hlavička | Kdy se posílá |
 | --- | --- | --- |
@@ -712,7 +710,7 @@ generátorem se nemění); web z `make new` má obě nastavené.
 | `http.csp_report_only => 1` | `Content-Security-Policy-Report-Only` místo předchozí | prohlížeč porušení jen hlásí do konzole, nic neblokuje |
 | `http.hsts` | `Strict-Transport-Security` | jen v odpovědi na request přes HTTPS (webserver předal `HTTPS=on`) |
 
-Politika z generátoru:
+Politika z kostry:
 
 ```text
 default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self';
@@ -734,16 +732,16 @@ object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'
   `$WEB->printHttpHeader(headers => { 'Content-Security-Policy' => "default-src 'none'" })`; hodnota
   `undef` hlavičku neposílá. Šablony enginu se řídí politikou z konfigurace (`http.csp`), ne hlavičkou
   jedné odpovědi — politika jedné akce má být stejně přísná nebo přísnější.
-- `http.hsts` (generátor `max-age=31536000`): prohlížeč si rok pamatuje, že web smí otevírat jen přes
+- `http.hsts` (kostra `max-age=31536000`): prohlížeč si rok pamatuje, že web smí otevírat jen přes
   HTTPS. Přes HTTP se hlavička neposílá — ve vývojovém stacku ji proto neuvidíš. `includeSubDomains`
   a `preload` přidej, jen když přes HTTPS běží i všechny subdomény; vrátit to jde až po vypršení
   `max-age`.
 - K souborům, které webserver vydává sám (`assets/`, `static/`), přidává hlavičky webserver
-  ([17 — Nasazení](17-nasazeni.md#nginx-docker-composedocker-compose_nginxconf)).
+  ([17 — Nasazení](17-nasazeni.md#nginx)).
 
 ### Stránka bez vloženého skriptu a stylu
 
-S politikou generátoru prohlížeč přeskočí blok `<script>…</script>` bez `src`, atributy `onclick`,
+S politikou kostry prohlížeč přeskočí blok `<script>…</script>` bez `src`, atributy `onclick`,
 `onsubmit`, `onchange` a ostatní `on…`, adresu `javascript:`, blok `<style>` i atribut `style="…"`
 a do konzole napíše `Refused to execute inline script …` nebo `Refused to apply inline style …`.
 Chování se proto zapíná atributy `data-pwe-*`, které obsluhuje `pwe.js`
@@ -764,7 +762,7 @@ Chování se proto zapíná atributy `data-pwe-*`, které obsluhuje `pwe.js`
 webu, aby se web bez přísné politiky nezměnil: `templates/href.tmpl` dává atributy `data-pwe-*`, když
 politika skript ve stránce nedovoluje (jinak `onclick`), a `templates/niceprice.tmpl` třídu
 `pwe-currency` místo atributu `style` (pravidlo `.pwe-currency { text-transform: none !important; }`
-má `static/css/site.css` z generátoru). Rozhoduje `$WEB->cspStrict()`, v šabloně proměnné `csp_strict`
+má `static/css/site.css` z kostry). Rozhoduje `$WEB->cspStrict()`, v šabloně proměnné `csp_strict`
 (skripty) a `csp_strict_style` (styly): 1, když direktiva `script-src`, resp. `style-src` (jinak
 `default-src`) v `http.csp` nemá `'unsafe-inline'`, nebo ho ruší `nonce`, hash či `'strict-dynamic'`;
 bez politiky 0. Vlastní šablona je smí použít stejně (`[% IF csp_strict %]`).
@@ -780,14 +778,16 @@ stranky`).
    `data-pwe-*` neobslouží.
 2. Nastav novou politiku a `http.csp_report_only => 1`: prohlížeč nic neblokuje, porušení jen píše do
    konzole. Šablony enginu už dávají atributy `data-pwe-*`.
-3. Spusť `make check WEB=<web>` a oprav vypsaná místa podle tabulky výše. Výraz JavaScriptu v parametru
+3. Najdi skripty, obsluhu událostí a styly napsané v šablonách
+   (`grep -rnE '<script>|<style|style="|on(click|submit|change)=' Pages Sites templates`) a oprav je podle
+   tabulky výše. Výraz JavaScriptu v parametru
    `src` nebo `dst` šablony `href.tmpl` nahraď selektorem (`dst="#cil"`); výraz `$('#cil')` s jedním
    selektorem šablona převede sama, jiný výraz zůstane v `onclick` a prohlížeč ho nespustí.
 4. Projdi web s otevřenou konzolí (i stránky po přihlášení, AJAX a chybové stavy). Bez hlášení
    přepni `csp_report_only` na `0`.
 
-Ověřeno ve skutečném prohlížeči (headless Chromium): weby ukázek, web z tutoriálu a web s účty
-z generátoru (`--accounts`) s politikou generátoru nehlásí žádné porušení — stránky, AJAX odkazy,
+Ověřeno ve skutečném prohlížeči (headless Chromium): weby ukázek, web z tutoriálu a kostra
+webu s účty nehlásí s politikou kostry žádné porušení — stránky, AJAX odkazy,
 formuláře, atributy `data-pwe-confirm` a `data-pwe-autosubmit`, lišta souhlasu s cookies, registrace,
 přihlášení a změna hesla, řazení a stránkování tabulek ani rámec stránky `responsive`. Žádná stránka
 neposílá skript, obsluhu události ani styl přímo ve stránce.
@@ -803,20 +803,19 @@ a názvy povolených kategorií.
 
 ## Bezpečnostní poznámky
 
-- Heslo nikdy do gitu a nikdy otevřené: do konfigurace patří jen hash (`make passwd`), v provozu
+- Heslo nikdy do gitu a nikdy otevřené: do konfigurace patří jen hash (`make hash`), v provozu
   `PWE_CONF_web_admin_password_hash` (heslo k databázi `PWE_CONF_dbi_db1_password`) v prostředí
   kontejneru ([17 — Nasazení](17-nasazeni.md)).
 - Akce, která ověřuje heslo, posílá e-mail nebo jinak stojí prostředky, má mít limit pokusů
   (atribut `throttle`, [04 — Stránky](04-stranky.md#throttle--limit-počtu-volání)).
 - **Vývojový režim (`pwe.development`) je ve výchozím stavu vypnutý** a v provozu vypnutý zůstává:
-  generátor píše do `conf/web.conf` `development => 0` a `Dockerfile` webu zapéká
-  `PWE_CONF_pwe_development=0`. Zapnutý režim znamená, že vygenerovaná služba `UserAccount` (i ukázková
+  kostra má v `conf/web.conf` `development => 0` a `Dockerfile` webu zapéká
+  `PWE_CONF_pwe_development=0`. Zapnutý režim znamená, že služba `UserAccount` z kostry (i ukázková
   služba enginu) dává skupinu `admin` **každému návštěvníkovi** a layout zobrazuje DataDump s obsahem
   proměnných šablon — tutoriál tuto zkratku nahrazuje přihlášením. Pro vývoj ho zapni jen lokálně
   (`PWE_CONF_pwe_development=1` v `conf/local.env`). Přepínač se čte přísně: zapíná ho jen `1`, `true`,
-  `yes`, `on`; hodnoty `false`, `off`, `no` ani prázdný řetězec ho nezapnou. `make check` na zapnutý
-  režim v `conf/web.conf` upozorní.
-- Vlastní službu `UserAccount` ve webu má mít každý web (generátor ji vytváří). Ukázková služba
+  `yes`, `on`; hodnoty `false`, `off`, `no` ani prázdný řetězec ho nezapnou.
+- Vlastní službu `UserAccount` ve webu má mít každý web (kostra ji obsahuje). Ukázková služba
   enginu `Services/UserAccount` (přes `pwe.core_services`) žádné přihlášení nemá.
 - Session fixation: po přihlášení vždy `$SESSION->regenerate()` (resp. `$USER->regenerateSid()`
   bez DB), při odhlášení `destroySession()`, viz výše; engine přijme jen cookie přesného tvaru
@@ -826,7 +825,7 @@ a názvy povolených kategorií.
 - **Hlavičky odpovědi.** Engine ke každé odpovědi přidává `X-Content-Type-Options: nosniff`,
   `X-Frame-Options: SAMEORIGIN` a `Referrer-Policy: strict-origin-when-cross-origin`
   (`http.security_headers`; vlastní hash sadu nahradí celou, `{}` ji vypne). `Content-Security-Policy`
-  posílá podle `http.csp` a `Strict-Transport-Security` podle `http.hsts` — generátor oba klíče
+  posílá podle `http.csp` a `Strict-Transport-Security` podle `http.hsts` — kostra oba klíče
   nastavuje, bez nich engine tyto hlavičky neposílá
   ([Content-Security-Policy a HSTS](#content-security-policy-a-hsts)).
 - Výstup uživatelských dat escapuj (`| html`), vstup validuj deklarativně ([05](05-validace.md)).
@@ -834,14 +833,14 @@ a názvy povolených kategorií.
   vždy přípony, velikost a počet souborů (volby `ext`, `max_size`, `max_files`; soubory se
   spustitelnou příponou a s tečkou na začátku odmítá sám — [13 §2](13-cookbook.md#2-upload-souboru)).
   Soubory pak servíruje webserver ze **stejného původu** jako
-  web: dodaná konfigurace nginx (`docker-compose/docker-compose_nginx.conf`) proto z `/uploadfile/`
+  web: konfigurace nginx [vývojového stacku](24-prostredi-webu.md#nginx) proto z `/uploadfile/`
   posílá jako obsah jen obrázky a PDF, vše ostatní (HTML, SVG, skripty) jako přílohu ke stažení
   s `X-Content-Type-Options: nosniff` — stejné pravidlo si přenes do vlastní konfigurace webserveru
-  ([17 — Nasazení](17-nasazeni.md#nginx-docker-composedocker-compose_nginxconf)). Klíče `pwe.assets_dir`/`assets_browse_dir` řídí jen
+  ([17 — Nasazení](17-nasazeni.md#nginx)). Klíče `pwe.assets_dir`/`assets_browse_dir` řídí jen
   servírování a výpis adresáře **enginem** (`systemPage`); webserver, který soubory vydává sám, je
   nečte. Servíruje-li nahrané soubory engine, posílá aktivní typy (HTML, SVG, XML, JavaScript)
   z adresářů `pwe.assets_untrusted_dir` (výchozí `pwe.upload_dir`) jen jako přílohu. Nahrávání je ve
-  vygenerovaném webu vypnuté (`pwe.cgi_disableupload => 1`) a `uploadfile/` v `assets_dir` není.
+  webu z kostry vypnuté (`pwe.cgi_disableupload => 1`) a `uploadfile/` v `assets_dir` není.
 - Přístup k `.pm`, `.conf`, `.tmpl` chrání webserver (nginx servíruje jen `assets/`, `static/`
   a `uploadfile/`; pod Apachem `.htaccess` webu povoluje jen tyto cesty), engine servíruje jen cesty
   z `pwe.assets_dir`/`assets_file` a odmítá `..`.

@@ -1,7 +1,7 @@
 # 10 — AJAX
 
 PWE má lehkou AJAX vrstvu bez frameworku: server vrátí buď **HTML fragment**, nebo **JSON
-s instrukcemi „nahraď obsah elementu #ID tímto HTML“**, klient (`PWE/assets/javascript/pwe.js`,
+s instrukcemi „nahraď obsah elementu #ID tímto HTML“**, klient (`assets/javascript/pwe.js`,
 závisí na jQuery 4 a `ajaxprogress.js`) odpověď aplikuje, zobrazí messenger a zvládne
 přesměrování i chyby.
 
@@ -158,7 +158,7 @@ Na webu, jehož politika `http.csp` skript ve stránce dovoluje (nebo žádnou n
 odkazu bez `src` a `dst` atribut `onclick` se stejným chováním
 ([06](06-sablony-a-i18n.md#odkazy-a-tlačítka-templateshreftmpl)).
 
-**Skript uvnitř odpovědi AJAXu** prohlížeč s politikou generátoru nespustí. Po vložení odpovědi do
+**Skript uvnitř odpovědi AJAXu** prohlížeč s politikou kostry nespustí. Po vložení odpovědi do
 prvku na něm `pwe.js` vyvolá událost `pwe:content` (probublá na dokument) — vlastní prvky v odpovědi
 oživ v souboru skriptu webu:
 
@@ -221,7 +221,7 @@ z ní skončí kódem 403.
 | chybový status (400, 401, 403, 404, 405, 413, 500, …) | z HTML chybové stránky vyjme `#messenger-body` do `#messenger`, odroluje; bez něj vypíše `Error <kód>` |
 | status 0 | „Broken Pipe error“ v `#messenger` |
 
-Stránka proto má mít prázdný `<div id="messenger"></div>` (layout vygenerovaného vzhledu ho má).
+Stránka proto má mít prázdný `<div id="messenger"></div>` (layout vzhledu z kostry ho má).
 Ve vývojovém režimu klient navíc zapisuje odpověď do `#DATA_DUMPER` (modal DataDump).
 
 ## JSON API
@@ -270,7 +270,7 @@ const data = await res.json();          // 201: { id: 7, title: "…" }   400: {
   (`fields`) a engine na chybějící `error` při startu neupozorňuje.
 - **Volání z jiné adresy** (jiný host nebo port) povolí atribut `cors`
   ([04](04-stranky.md#cors--odpověď-pro-skript-z-jiné-adresy)).
-- **Metody `PUT`, `PATCH`, `DELETE`** musí být v `http.allowed_methods` (generátor zapisuje jen `GET`,
+- **Metody `PUT`, `PATCH`, `DELETE`** musí být v `http.allowed_methods` (kostra má jen `GET`,
   `HEAD`, `POST`, `OPTIONS`) a v atributu `method` akce.
 
 ## Typy HTTP hlaviček

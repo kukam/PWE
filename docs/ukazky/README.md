@@ -3,11 +3,11 @@
 [← Rozcestník dokumentace](../README.md)
 
 Ukázky jsou dva úplné weby nad PWE. **Každý jejich soubor je v těchto kapitolách** — repozitář enginu
-žádný hotový web neobsahuje. Kapitola vždy přidá jednu stránku: příkaz generátoru, vysvětlení, úplné
-soubory a tabulku requestů s očekávanou odpovědí.
+žádný hotový web neobsahuje. Kapitola vždy přidá jednu stránku: vysvětlení, úplné soubory a tabulku requestů
+s očekávanou odpovědí.
 
-Z kapitol jde web sestavit jedním příkazem a stejné kapitoly prochází test enginu
-(`PWE/t/54-docs-web.t`): co je v dokumentaci, to prokazatelně běží.
+Weby vycházejí z [kostry webu](../23-kostra-webu.md) a kapitoly prochází test enginu (`t/54-docs-web.t`):
+co je v dokumentaci, to prokazatelně běží.
 
 | Web | Co ukazuje | Kapitoly |
 | --- | --- | --- |
@@ -21,8 +21,8 @@ Z kapitol jde web sestavit jedním příkazem a stejné kapitoly prochází test
 
 | Kapitola | Stránka | Co předvádí |
 | --- | --- | --- |
-| [00 — Založení webu](00-zalozeni-webu.md) | `default` | `make new`, menu ve vzhledu, texty ve dvou jazycích, úvodní stránka |
-| [01 — Stránka a akce](01-stranka-a-akce.md) | `akce` | `make module`, registrace akcí, parametry requestu, návratové kódy, jiný typ odpovědi, práva akce |
+| [00 — Založení webu](00-zalozeni-webu.md) | `default` | kostra webu, menu ve vzhledu, texty ve dvou jazycích, úvodní stránka |
+| [01 — Stránka a akce](01-stranka-a-akce.md) | `akce` | registrace akcí, parametry requestu, návratové kódy, jiný typ odpovědi, práva akce |
 | [02 — Validace vstupu](02-validace-vstupu.md) | `validace` | atributy `defined` a `rules`, vlastní validátor, metoda `error` a texty chyb |
 | [03 — Šablony a texty](03-sablony-a-texty.md) | `sablony` | Template Toolkit, texty v `rb.tmpl`, přepnutí jazyka, filtry `html`, `attr`, `uri`, `js`, `json` |
 | [04 — Formátování a stránkování](04-formatovani-a-strankovani.md) | `format` | `paginate` a `pagination.html`, filtry `number`, `money`, `date`, množné číslo, text s hodnotami |
@@ -37,47 +37,26 @@ Z kapitol jde web sestavit jedním příkazem a stejné kapitoly prochází test
 
 | Kapitola | Stránka | Co předvádí |
 | --- | --- | --- |
-| [11 — Web s databází](11-web-s-databazi.md) | `default` | `make new … --db`, migrace schématu v `conf/<profil>.dbversion`, spuštění s databází |
+| [11 — Web s databází](11-web-s-databazi.md) | `default` | kostra webu s databází, migrace schématu v `conf/<profil>.dbversion`, spuštění s databází |
 | [12 — Databáze a DAO](12-databaze-a-dao.md) | `dao` | `$DBI->select` s vázanými hodnotami, agregace, chyba dotazu, řádek jako objekt DAO |
 | [13 — Entity](13-entity.md) | `entity` | entita nad tabulkou, služba, která zapisuje, akce jen POST, úprava a smazání řádku |
 | [14 — Stránkovaná tabulka](14-strankovana-tabulka.md) | `dbtable` | služba `DBTable`: dotaz, řazení, stránkování, pravidla pro parametry tabulky |
 | [15 — Session v databázi](15-session-v-databazi.md) | `session` | hodnoty session, nové id session, zrušení session |
 
-Účty uživatelů (registrace, přihlášení, obnova hesla) web nepíše sám — bere je z enginu volbou
-`make new … --accounts`: [11 — Uživatelé a práva](../11-uzivatele-a-prava.md#účty).
+Účty uživatelů (registrace, přihlášení, obnova hesla) web nepíše sám — bere je z enginu:
+[kostra webu s účty](../23-kostra-webu.md#3-web-s-účty-uživatelů), popis v [11 — Uživatelé a práva](../11-uzivatele-a-prava.md#účty).
 
 ## Sestavení a spuštění
 
-Příkazy se spouštějí z kořene repozitáře. Potřebují Docker a image nástrojů
-(`ghcr.io/kukam/pwe-debugger`, viz [17 — Nasazení](../17-nasazeni.md#image)).
+Web ukázek vznikne stejně jako každý jiný: založ soubory [kostry](../23-kostra-webu.md) a prostředí
+([kapitola 24](../24-prostredi-webu.md)), projdi kapitoly v pořadí a web spusť příkazem `make run`. AI asistentovi
+stačí zadání „založ web ukázek podle PWE/docs/ukazky/README.md, kapitoly 00–10“.
+
+Sestavení a ověření všech webů z dokumentace dělá test v repozitáři enginu ([18 — Testy](../18-testy.md)):
 
 ```bash
-make docs-web                                 # které weby dokumentace obsahuje
-make docs-web WEB=ukazky.web                  # sestaví webapps/ukazky.web a ověří ho
-make run WEB=ukazky.web PROFILE=static        # http://127.0.0.1:7778/
-```
-
-Web s databází se sestaví stejně; tabulky ověření potřebují běžící databázi, proto je `make docs-web`
-bez ní přeskočí. Výchozí ovladač je MariaDB, jiný vybírá volba `--db`:
-
-```bash
-make docs-web WEB=ukazky-db.web                       # sestaví webapps/ukazky-db.web (MariaDB)
-make run WEB=ukazky-db.web PROFILE=mariadb
-
-make docs-web WEB=ukazky-db.web ARGS='--db postgres'  # totéž pro PostgreSQL
-make run WEB=ukazky-db.web PROFILE=postgres
-```
-
-Adresář `webapps/<web>` nesmí před sestavením existovat — hotový web skript nepřepisuje. Sestavený web
-je obyčejný web: platí pro něj `make check`, `make cgi`, `make restart` i ostatní nástroje
-([16 — Nástroje](../16-nastroje.md)).
-
-Ověření všech webů včetně těch s databází dělá test; databázi si na dobu běhu spustí sám:
-
-```bash
-make test ARGS='t/54-docs-web.t'      # sestavení všech webů, konvence, requesty webu bez databáze
-make test-db                          # navíc requesty webů s databází proti MariaDB
-make test-db DB=postgres              # … proti PostgreSQL (DB=mariadb|mysql|postgres)
+t/run.sh t/54-docs-web.t                         # sestavení všech webů, konvence, requesty webů bez databáze
+PWE_TEST_DB=mariadb t/run.sh t/54-docs-web.t     # navíc requesty webů s databází (mariadb | mysql | postgres)
 ```
 
 ## Jak kapitoly číst
@@ -87,13 +66,13 @@ zdroji souboru). Značky jsou čtyři:
 
 | Značka nad blokem | Blok | Co s ním sestavení udělá |
 | --- | --- | --- |
-| `<!-- pwe-web: <web> \| prikaz -->` | `bash` | spustí `make new` a `make module` (jiný příkaz v bloku být nesmí) |
+| `<!-- pwe-web: <web> \| zaklad <jiný web> -->` | — | web začíná soubory jiného webu z dokumentace |
 | `<!-- pwe-web: <web> \| soubor <cesta> -->` | kód | zapíše blok jako úplný obsah souboru `<cesta>` ve webu |
 | `<!-- pwe-web: <web> \| uprava <cesta> -->` | `diff` | změní existující soubor: řádek s `-` odebere, s `+` přidá |
 | `<!-- pwe-web: <web> \| overeni -->` | tabulka | pošle requesty z tabulky a porovná odpověď |
 
 Kroky se provádějí v pořadí kapitol a v pořadí, v jakém jsou v kapitole. Kdo web píše ručně, postupuje
-stejně: spustí příkaz, soubor z bloku `soubor` uloží celý, v bloku `uprava` přidá řádky s plusem
+stejně: soubor z bloku `soubor` uloží celý, v bloku `uprava` přidá řádky s plusem
 a smaže řádky s minusem.
 
 ### Blok `uprava`
@@ -124,11 +103,10 @@ podle nich se místo najde. Blok, který na soubor nesedí, sestavení zastaví.
 
 ## Nová kapitola
 
-1. Web sestav (`make docs-web WEB=ukazky.web`) a novou stránku v něm napiš a vyzkoušej.
-2. Do `docs/ukazky/NN-nazev.md` zapiš příkaz generátoru, úplné soubory stránky a tabulku ověření — každý
+1. Novou stránku napiš a vyzkoušej ve spuštěném webu ukázek.
+2. Do `docs/ukazky/NN-nazev.md` zapiš úplné soubory stránky a tabulku ověření — každý
    blok se značkou. Kapitolu doplň do tabulky výše a do menu webu (seznam `ukazky` v kapitole 00).
-3. Smaž `webapps/ukazky.web` a ověř, že se web z dokumentace sestaví a projde:
-   `make docs-web WEB=ukazky.web` a `make test ARGS='t/54-docs-web.t'`.
+3. Ověř, že se web z dokumentace sestaví a projde: `t/run.sh t/54-docs-web.t`.
 
 Test hlídá i konvence souborů z dokumentace: POD nad každou metodou, blok `KOMODO`, texty ve všech
 jazycích webu, výstup šablon přes filtr, formuláře s tokenem proti CSRF

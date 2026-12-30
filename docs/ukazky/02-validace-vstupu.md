@@ -8,13 +8,8 @@ Referenční popis: [05 — Validace vstupu](../05-validace.md).
 
 ## Kostra stránky
 
-<!-- pwe-web: ukazky.web | prikaz -->
-```bash
-make module TYPE=page WEB=ukazky.web NAME=validace ARGS='--site Default'
-```
-
-Generátor založí `Pages/validace/validace.pm` s akcí `default`, šablony `main.html` a `msg.html`
-a texty `rb.tmpl` a `rb_EN.tmpl`. Následující soubory je nahrazují celé.
+Stránka `validace` má soubory podle [kostry stránky](../04-stranky.md#kostra).
+Všechny jsou v této kapitole v úplném znění.
 
 ## Co stránka předvádí
 

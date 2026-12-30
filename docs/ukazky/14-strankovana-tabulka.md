@@ -4,19 +4,15 @@
 
 Služba `DBTable` z enginu udělá z dotazu stránkovanou a řazenou tabulku: spočítá řádky, přidá
 `ORDER BY` a `LIMIT` a dá šabloně data. Nic si neukládá: stranu, řazení a počet řádků nese adresa,
-takže odkaz na tabulku jde poslat dál. Web ji povoluje v `pwe.core_services` (`DBTable`) — web
-z generátoru s databází ji tam má. Referenční popis:
+takže odkaz na tabulku jde poslat dál. Web ji povoluje v `pwe.core_services` (`DBTable`) — kostra
+webu s databází ji tam má. Referenční popis:
 [09 — Stránkované tabulky](../09-databaze-a-entity.md#stránkované-tabulky-servicesdbtable).
 
 ## Kostra stránky
 
-<!-- pwe-web: ukazky-db.web | prikaz -->
-```bash
-make module TYPE=page WEB=ukazky-db.web NAME=dbtable ARGS='--site Default --services DBTable'
-```
-
-Generátor založí stránku `Pages/dbtable/` se službou `DBTable` injektovanou metodou `Service_DBTable`.
-Následující soubory nahrazují vygenerované celé; šablona `table.html` je nová.
+Stránka `dbtable` má soubory podle [kostry stránky](../04-stranky.md#kostra). Kromě vzhledu si nechá injektovat službu
+`DBTable`.
+Všechny jsou v této kapitole v úplném znění.
 
 ## Co stránka předvádí
 
