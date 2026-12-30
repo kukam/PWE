@@ -159,7 +159,7 @@ PWE/                          REPOZITÁŘ ENGINU = kořen pwe.core (v kontejnere
 ├── templates/                výchozí layouty, messenger, resource_bundle, href, csrf, stránkování
 ├── assets/                   pwe.js, ajaxprogress.js, Bootstrap 5.3.8, jQuery 4.0.0, Font Awesome 6.4.2
 ├── Pages/ Sites/ Services/ Entities/     sdílené moduly, které si web zapíná v pwe.core_*
-├── VERSION  CHANGELOG.md     verze enginu = tag gitu i image závislostí
+├── VERSION  CHANGELOG.md     verze enginu X.Y.Z = tag gitu vX.Y.Z a tag image závislostí
 ├── docs/                     tato dokumentace; docs/ukazky/ = weby ukázek soubor po souboru
 ├── AGENTS.md                 závazná pravidla pro AI asistenty
 ├── docker/                   Dockerfile a vstupní skript závislostních image (Perl, knihovny, ovladače databází)

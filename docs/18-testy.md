@@ -176,9 +176,9 @@ make clean
 
 ## CI
 
-- **Engine:** `.github/workflows/tests.yml` při každém `push` a pull requestu sestaví `pwe-base`
+- **Engine:** `.github/workflows/ci.yml` při každém `push` a pull requestu sestaví `pwe-base`
   a `pwe-mariadb`, v prvním spustí celou sadu a v druhém weby z dokumentace nad databází. Běh v `pwe-base`
   zároveň hlídá, že image obsahuje všechny knihovny, které engine potřebuje. Tytéž testy předcházejí
-  [vydání image](17-nasazeni.md#vydání-image).
+  [vydání verze](17-nasazeni.md#vydání-verze-enginu).
 - **Vlastní web:** před vydáním image spusť `make check`, podle potřeby i testy v `t/` a průchod stacku
   popsaný výše.

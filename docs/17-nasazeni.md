@@ -36,18 +36,26 @@ bitově stejný základ, připne ho v `Dockerfile` digestem (`FROM ghcr.io/kukam
 Hlásí-li Docker `denied`, `manifest unknown` nebo `403 Forbidden`, image v registru nejsou, nebo jsou
 soukromé (`docker login ghcr.io`). Vývojový stack si chybějící image sestaví sám z `PWE/docker/Dockerfile`.
 
-### Vydání image
+### Vydání verze enginu
 
-Image staví workflow `.github/workflows/images.yml` enginu. Spouští ho **jen tag verze nad hlavní větví**:
+Verzi určuje soubor `VERSION` (`4.0.0`). Vydá ji workflow `.github/workflows/ci.yml` enginu, jakmile se nová
+hodnota dostane do **hlavní větve** — commitem nebo sloučením pull requestu. Nová je verze, ke které ještě
+neexistuje tag. Kroky jdou po sobě a chyba v kterémkoli z nich další zastaví:
 
-```bash
-git tag 4.0.0            # stejná verze jako v souboru VERSION
-git push origin 4.0.0
-```
+1. testy enginu v `pwe-base` a weby z dokumentace nad databází v `pwe-mariadb`,
+2. sestavení a publikace všech pěti image pro `linux/amd64` a `linux/arm64` s tagem `4.0.0`; nejvyšší verze
+   dostane i `latest`,
+3. tag gitu `v4.0.0` a release `PWE v4.0.0`.
 
-Workflow ověří, že tag odpovídá `VERSION` a ukazuje na commit hlavní větve, sestaví všech pět image,
-v `pwe-base` spustí testy enginu, v `pwe-mariadb` weby z dokumentace nad databází, a teprve pak image
-publikuje pro `linux/amd64` a `linux/arm64`. Commity bez tagu jen testuje `.github/workflows/tests.yml`.
+Ostatní větve, pull requesty a commity bez nové verze jen projdou testy.
+
+**Text release** je zpráva commitu, který v hlavní větvi změnil `VERSION`: první řádek je nadpis, zbytek tělo.
+Sloučení pull requestu se squashem dá jeden commit, u merge commitu se vypíšou zprávy všech commitů větve.
+Na konec workflow přidá názvy image a odkaz na `CHANGELOG.md`.
+
+Když vydání selže, spusť neúspěšné joby znovu (**Re-run failed jobs**), nebo chybu oprav dalším commitem:
+dokud tag neexistuje, workflow se o vydání pokusí znovu. Tag ručně nevytvářej — verzi s tagem
+workflow považuje za vydanou.
 
 Lokálně se image sestaví v kořeni enginu:
 
@@ -774,7 +782,7 @@ Provoz:
 
 ```bash
 git -C PWE fetch --tags
-git -C PWE checkout 4.0.0      # tag nové verze
+git -C PWE checkout v4.0.0     # tag nové verze
 make check && make run
 ```
 
@@ -793,7 +801,7 @@ služeb, vzhledů ani entit se nemění.
 | `Makefile`, `docker-compose.yml`, `Dockerfile`, hodnoty pro Kubernetes, `.dockerignore` | patří webu: převezmi je z [kapitoly 24](24-prostredi-webu.md) a nahraď názvy |
 | cesty v kontejneru | web je v `/web` (dřív `/PWE/webapps/<web>`), engine zůstává v `/PWE`; uprav mounty, svazky a vlastní konfiguraci webserveru |
 | nástroje enginu (`make new`, `make module`, `make check`, `make passwd`) | nejsou: kostru dává [kapitola 23](23-kostra-webu.md), kontrolu `make check` webu, hash hesla `make hash` |
-| tagy image | vznikají jen z tagu verze enginu; `latest` je nejvyšší vydaná verze |
+| tagy image | odpovídají verzi enginu (`4.0.0`), git tag je `v4.0.0`; `latest` je nejvyšší vydaná verze |
 | `pwe.require_core` | `">=4.0"` |
 
 Změny starších verzí (3.x a 2.x) jsou v [`CHANGELOG.md`](../CHANGELOG.md).

@@ -35,9 +35,11 @@ a vydávání image; API stránek, služeb, vzhledů a entit se nemění. Postup
 
 **Image a workflow:**
 
-- Pět závislostních image (`pwe-base`, `pwe-mariadb`, `pwe-mysql`, `pwe-postgres`, `pwe-debugger`) vydává
-  workflow `images.yml` po vytvoření tagu `X.Y.Z` nad hlavní větví; tag se musí shodovat s `VERSION`. Kód enginu
-  v nich není. Commity bez tagu jen testuje `tests.yml`. Proměnná repozitáře `PUBLISH_BRANCHES` se nepoužívá.
+- Novou verzi vydá workflow `ci.yml`, jakmile se změna `VERSION` dostane do hlavní větve: po testech publikuje pět
+  závislostních image (`pwe-base`, `pwe-mariadb`, `pwe-mysql`, `pwe-postgres`, `pwe-debugger`), vytvoří tag a release
+  s textem z commit message. Ostatní větve a commity se jen testují. Kód enginu v image není. Proměnná repozitáře
+  `PUBLISH_BRANCHES` se nepoužívá.
+- Tagy gitu mají tvar `v4.0.0`, tagy image a soubor `VERSION` zůstávají `4.0.0`.
 - Image webu si sestavuje web ze svého kořene; verzi enginu v něm určuje submodul.
 
 **Testy:**

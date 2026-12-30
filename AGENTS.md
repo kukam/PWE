@@ -251,8 +251,10 @@ závislosti nemá):
   změna má záznam v `CHANGELOG.md`.
 - Závislostní image (`docker/Dockerfile`, `docker/entrypoint.sh`, `docker/bake.hcl`) nesou jen Perl, knihovny
   a ovladače databází, **žádný kód enginu ani webu**. Mají tag verze enginu a `latest`; vydává je workflow
-  `.github/workflows/images.yml` po vytvoření tagu `X.Y.Z` nad hlavní větví
-  ([`docs/17`](docs/17-nasazeni.md#vydání-image)). Kvůli jednomu webu se neupravují.
+  `.github/workflows/ci.yml`, když se do hlavní větve dostane nová verze v souboru `VERSION`
+  ([`docs/17`](docs/17-nasazeni.md#vydání-verze-enginu)). Kvůli jednomu webu se neupravují.
+- Tag `vX.Y.Z` a release vytváří stejný workflow, ručně je nezakládej. Text release je commit message, která mění
+  `VERSION`: piš ji anglicky, první řádek je hlavní důvod změny.
 
 ## 7. Kam sahat a kam ne
 

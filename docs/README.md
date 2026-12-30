@@ -69,7 +69,7 @@ Na počítači stačí Docker, `make` a `git`.
 ```bash
 mkdir mujweb && cd mujweb && git init -b main
 git submodule add https://github.com/kukam/PWE.git PWE
-git -C PWE checkout 4.0.0
+git -C PWE checkout v4.0.0
 ```
 
 AI asistentovi v kořeni webu napiš: *„Založ mi web mujweb nad enginem v adresáři PWE/ podle

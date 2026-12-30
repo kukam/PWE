@@ -494,9 +494,9 @@ jobs:
             echo "::error file=VERSION::VERSION nema tvar X.Y.Z"
             exit 1
           fi
-          tag="$(git -C PWE ls-remote --tags origin "refs/tags/$engine" "refs/tags/$engine^{}" | tail -n 1 | cut -f 1)"
+          tag="$(git -C PWE ls-remote --tags origin "refs/tags/v$engine" "refs/tags/v$engine^{}" | tail -n 1 | cut -f 1)"
           if [ "$tag" != "$(git -C PWE rev-parse HEAD)" ]; then
-            echo "::error::Submodul PWE neni na tagu $engine"
+            echo "::error::Submodul PWE neni na tagu v$engine"
             exit 1
           fi
           owner="$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')"
@@ -544,7 +544,7 @@ Novou verzi enginu web převezme přepnutím submodulu na její tag:
 
 ```bash
 git -C PWE fetch --tags
-git -C PWE checkout 4.0.0
+git -C PWE checkout v4.0.0
 make check
 ```
 

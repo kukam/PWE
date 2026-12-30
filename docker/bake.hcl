@@ -4,7 +4,7 @@
 #   VERSION=$(cat VERSION) docker buildx bake -f docker/bake.hcl --load mariadb     # jen jeden cil
 #
 # Spousti se v koreni enginu. Kazdy image ma tag <VERSION>, a je-li LATEST=true, i tag latest.
-# Publikuje je workflow .github/workflows/images.yml nad tagem verze.
+# Publikuje je workflow .github/workflows/ci.yml pri vydani nove verze.
 #
 # Platformy se tu zamerne nenastavuji: vychozi je platforma stroje, CI je dodava parametrem
 #   --set '*.platform=linux/amd64,linux/arm64'

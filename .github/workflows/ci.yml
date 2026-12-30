@@ -1,0 +1,185 @@
+# Kazda vetev a pull request: testy enginu. Hlavni vetev s novou verzi v souboru VERSION navic:
+# zavislostni image do ghcr.io, tag vX.Y.Z a release. Nova je verze, ktera jeste nema tag.
+name: CI
+
+on:
+  push:
+    branches:
+      - '**'
+      - '!dependabot/**'
+  pull_request:
+
+permissions:
+  contents: read
+
+# rozbehnute vydani na hlavni vetvi dalsi commit neprerusi
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_name != github.event.repository.default_branch }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  tests:
+    name: Engine tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      REGISTRIES: localhost/pwe-tests
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # primo na runneru: kroky vydani potrebuji git, ktery zavislostni image nemaji
+      - name: Release steps test
+        run: prove -I. -It/lib t/25-pipeline.t
+
+      - name: Build pwe-base and pwe-mariadb (linux/amd64)
+        run: |
+          set -euo pipefail
+          VERSION="$(tr -d '[:space:]' < VERSION)" docker buildx bake -f docker/bake.hcl \
+            --provenance=false --set '*.platform=linux/amd64' --load base mariadb
+
+      - name: Engine tests (pwe-base)
+        env:
+          PWE_TEST_IMAGE: localhost/pwe-tests/pwe-base:latest
+        run: bash t/run.sh
+
+      - name: Docs webs with a database (pwe-mariadb)
+        env:
+          PWE_TEST_IMAGE: localhost/pwe-tests/pwe-mariadb:latest
+          PWE_TEST_DB: mariadb
+        run: bash t/run.sh t/54-docs-web.t
+
+  version:
+    name: Version
+    if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      release: ${{ steps.version.outputs.release }}
+      latest: ${{ steps.version.outputs.latest }}
+      registry: ${{ steps.version.outputs.registry }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Version
+        id: version
+        env:
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          version="$(tr -d '[:space:]' < VERSION)"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error file=VERSION::VERSION nema tvar X.Y.Z"
+            exit 1
+          fi
+          release=true
+          if git rev-parse -q --verify "refs/tags/v$version" > /dev/null; then release=false; fi
+          # latest dostane jen nejvyssi verze
+          newest="$({ git tag --list 'v[0-9]*.[0-9]*.[0-9]*'; echo "v$version"; } | sort -V | tail -n 1)"
+          {
+            echo "version=$version"
+            echo "release=$release"
+            echo "latest=$([ "$newest" = "v$version" ] && echo true || echo false)"
+            echo "registry=ghcr.io/$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')"
+          } >> "$GITHUB_OUTPUT"
+
+  images:
+    name: Images
+    needs: [tests, version]
+    if: needs.version.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      REGISTRIES: ${{ needs.version.outputs.registry }}
+      LATEST: ${{ needs.version.outputs.latest }}
+      SOURCE: ${{ github.server_url }}/${{ github.repository }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      # jen do cache builderu: publikuje se, az kdyz jdou sestavit vsechny image pro obe platformy
+      - name: Build (linux/amd64, linux/arm64)
+        run: docker buildx bake -f docker/bake.hcl --set '*.platform=linux/amd64,linux/arm64' --provenance=false
+
+      - name: Login to ghcr.io
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish (linux/amd64, linux/arm64)
+        run: docker buildx bake -f docker/bake.hcl --set '*.platform=linux/amd64,linux/arm64' --provenance=false --push
+
+  release:
+    name: Tag and release
+    needs: [version, images]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      LATEST: ${{ needs.version.outputs.latest }}
+      REGISTRY: ${{ needs.version.outputs.registry }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Text = zprava commitu, ktery zmenil VERSION; u merge commitu zpravy vsech commitu sloucene vetve.
+      - name: Notes
+        env:
+          REPOSITORY: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          set -euo pipefail
+          commit="$(git log -1 --first-parent --format=%H "$GITHUB_SHA" -- VERSION)"
+          range=(-1 "$commit")
+          if git rev-parse -q --verify "$commit^2" > /dev/null; then
+            range=(--reverse --no-merges "$commit^1..$commit^2")
+          fi
+          {
+            git log --format='## %s%n%n%b' "${range[@]}" | sed -E '/^(co-authored-by|signed-off-by):/Id'
+            echo
+            echo "---"
+            echo
+            echo "Images: \`$REGISTRY/pwe-{base,mariadb,mysql,postgres,debugger}:$VERSION\`"
+            echo
+            echo "All changes: [CHANGELOG.md]($REPOSITORY/blob/v$VERSION/CHANGELOG.md)"
+          } > "$RUNNER_TEMP/notes.md"
+
+      # tag vznikne spolu s releasem na otestovanem commitu
+      - name: Tag and release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "v$VERSION" --target "$GITHUB_SHA" --latest="$LATEST" \
+            --title "PWE v$VERSION" --notes-file "$RUNNER_TEMP/notes.md"

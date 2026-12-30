@@ -26,7 +26,7 @@ dokumentace, která obsahuje jejich úplné znění.
    ```bash
    mkdir mujweb && cd mujweb && git init -b main     # nebo naklonovaný prázdný repozitář
    git submodule add https://github.com/kukam/PWE.git PWE
-   git -C PWE checkout 4.0.0
+   git -C PWE checkout v4.0.0
    ```
 
 2. AI asistentovi (Claude Code, Cursor, Copilot, …) spuštěnému v kořeni webu napiš, co má vzniknout:
@@ -91,9 +91,9 @@ v nich není:
 
 Image webu si sestavuje web svým `Dockerfile`: závislostní image + engine ze submodulu + kód webu.
 
-Nová verze enginu: zvyš `VERSION`, zapiš změny do `CHANGELOG.md` a nad hlavní větví vytvoř tag stejného jména
-(`git tag 4.0.0 && git push origin 4.0.0`). Tag spustí testy, sestavení a publikaci všech pěti image
-([17 — Vydání image](docs/17-nasazeni.md#vydání-image)).
+Nová verze enginu: zvyš `VERSION`, zapiš změny do `CHANGELOG.md` a dostaň obojí do hlavní větve jedním commitem
+nebo pull requestem. Po úspěšných testech workflow publikuje všech pět image, vytvoří tag `v<verze>` a release
+s textem z commit message ([17 — Vydání verze enginu](docs/17-nasazeni.md#vydání-verze-enginu)).
 
 ## Licence
 
