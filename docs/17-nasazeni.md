@@ -38,14 +38,14 @@ soukromé (`docker login ghcr.io`). Vývojový stack si chybějící image sesta
 
 ### Vydání verze enginu
 
-Verzi určuje soubor `VERSION` (`4.0.0`). Vydá ji workflow `.github/workflows/ci.yml` enginu, jakmile se nová
+Verzi určuje soubor `VERSION` (`4.1.0`). Vydá ji workflow `.github/workflows/ci.yml` enginu, jakmile se nová
 hodnota dostane do **hlavní větve** — commitem nebo sloučením pull requestu. Nová je verze, ke které ještě
 neexistuje tag. Kroky jdou po sobě a chyba v kterémkoli z nich další zastaví:
 
 1. testy enginu v `pwe-base` a weby z dokumentace nad databází v `pwe-mariadb`,
-2. sestavení a publikace všech pěti image pro `linux/amd64` a `linux/arm64` s tagem `4.0.0`; nejvyšší verze
+2. sestavení a publikace všech pěti image pro `linux/amd64` a `linux/arm64` s tagem `4.1.0`; nejvyšší verze
    dostane i `latest`,
-3. tag gitu `v4.0.0` a release `PWE v4.0.0`.
+3. tag gitu `v4.1.0` a release `PWE v4.1.0`.
 
 Ostatní větve, pull requesty a commity bez nové verze jen projdou testy.
 
@@ -782,7 +782,7 @@ Provoz:
 
 ```bash
 git -C PWE fetch --tags
-git -C PWE checkout v4.0.0     # tag nové verze
+git -C PWE checkout v4.1.0     # tag nové verze
 make check && make run
 ```
 

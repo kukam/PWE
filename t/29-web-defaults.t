@@ -1,6 +1,6 @@
 #!/usr/bin/env perl
 # Bezpecne vychozi hodnoty noveho webu. Kostra webu je v docs/23-kostra-webu.md (weby mujweb bez databaze,
-# mujweb-db s databazi, mujweb-ucty s ucty uzivatelu); test z ni weby sestavi a overi:
+# mujweb-db s databazi, mujweb-ucty s ucty uzivatelu, mujweb-identita s prihlasenim pres sluzbu); test z ni weby sestavi a overi:
 #   - vyvojovy rezim se zapina prisne a nikdo v nem bez nej nedostava skupinu admin,
 #   - bezpecnostni funkce enginu jsou v conf/web.conf zapnute a za behu funguji (CSRF, cookie, hlavicky,
 #     metody HTTP, UTF-8, health endpoint, staticke soubory bez session),
@@ -46,7 +46,7 @@ sub files_under {
 my %WEB;
 {
     my @steps = PWE::DocsWeb::scan(PWE::DocsWeb::doc_files());
-    foreach my $name (qw(mujweb mujweb-db mujweb-ucty)) {
+    foreach my $name (qw(mujweb mujweb-db mujweb-ucty mujweb-identita)) {
         $WEB{$name} = "$base/$name";
         ok(eval { PWE::DocsWeb::build(web => $name, dir => $WEB{$name}, steps => \@steps) }, "web $name z dokumentace je sestaveny") or BAIL_OUT($@);
     }

@@ -1,0 +1,12 @@
+[% PROCESS templates/resource_bundle.tmpl %]
+[% # Tlacitka prihlaseni pres jinou sluzbu: identity_providers = [{ id, name, icon }] %]
+<p class="text-body-secondary mt-4 mb-2">[% rb.identity.intro | html %]</p>
+<form action="[% script_name | html %]" method="POST" class="row row-cols-1 row-cols-sm-2 g-2">
+  [% INCLUDE templates/csrf.html %]
+  <input type="hidden" name="page" value="identity" />
+  <input type="hidden" name="func" value="start" />
+  [% FOREACH s IN identity_providers %]
+  <div class="col"><button type="submit" name="provider" value="[% s.id | html %]" class="btn btn-outline-secondary w-100"><i class="[% s.icon | html %] fa-fw me-1" aria-hidden="true"></i>[% s.name | html %]</button></div>
+  [% END %]
+</form>
+<p class="small text-body-secondary mt-2 mb-0">[% rb.identity.hint | html %]</p>

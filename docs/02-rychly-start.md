@@ -21,7 +21,7 @@ Web má vlastní repozitář a engine je v něm submodul v adresáři `PWE/`, p�
 ```bash
 mkdir mujweb && cd mujweb && git init -b main     # nebo naklonovaný prázdný repozitář
 git submodule add https://github.com/kukam/PWE.git PWE
-git -C PWE checkout v4.0.0                        # tag verze enginu, viz PWE/CHANGELOG.md
+git -C PWE checkout v4.1.0                        # tag verze enginu, viz PWE/CHANGELOG.md
 ```
 
 ## 2. Kostra webu

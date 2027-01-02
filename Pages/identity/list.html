@@ -1,0 +1,17 @@
+[% PROCESS templates/resource_bundle.tmpl %]
+[% # Propojeni prihlaseneho uctu: identities = [{ id, name, icon, linked, available }] %]
+<h2 class="h5 mt-4">[% rb.identity.list_title | html %]</h2>
+<ul class="list-unstyled">
+  [% FOREACH s IN identities %]
+  <li class="d-flex align-items-center justify-content-between py-1">
+    <span><i class="[% s.icon | html %] fa-fw me-1" aria-hidden="true"></i>[% s.name | html %]</span>
+    <form action="[% script_name | html %]" method="POST"[% IF s.linked %] data-pwe-confirm="[% rb.identity.unlink_confirm | html %]"[% END %]>
+      [% INCLUDE templates/csrf.html %]
+      <input type="hidden" name="page" value="identity" />
+      <input type="hidden" name="func" value="[% (s.linked ? 'unlink' : 'start') | html %]" />
+      <input type="hidden" name="provider" value="[% s.id | html %]" />
+      <button type="submit" class="btn btn-link btn-sm p-0" aria-label="[% (s.linked ? rb.identity.unlink : rb.identity.link) | html %]: [% s.name | html %]">[% (s.linked ? rb.identity.unlink : rb.identity.link) | html %]</button>
+    </form>
+  </li>
+  [% END %]
+</ul>

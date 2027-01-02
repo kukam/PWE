@@ -312,6 +312,7 @@ $T->DELETE_ROW; $T->logit; $T->error ? $T->rollback : $T->commit;    # smazání
 Setter sám **nepadá** — zapíše chybu do objektu a vrátí `undef`; `flush` pak nezapíše nic (ani
 ostatní, platné sloupce — jinak by se uložila jen část dat) a `error()` je pravdivé. Sloupec `UNIQUE`
 se před zápisem ověřuje dotazem: duplicita = `flush` vrátí `undef` a `existsUniqueError()` je pravdivé.
+Složené omezení `UNIQUE (a, b)` předem neověřuje, hlídá ho databáze: `flush` skončí její chybou (`error()`).
 Sloupec se nesmí jmenovat jako metoda DAO — konstruktor to odmítne (`die`). Jsou to názvy `new`,
 `flush`, `select`, `insert`, `update`, `delete`, `commit`, `rollback`, `error`, `logit`, `DB`, `DAO`,
 `DESTROY`, `AUTOLOAD`, `KOMODO`, `DELETE_ROW`, `refreshTABLE`, `resetRow`, `clearAllMethod`,

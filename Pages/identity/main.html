@@ -1,0 +1,28 @@
+[% PROCESS templates/resource_bundle.tmpl %]
+[% # Overeni e-mailu: pending = { provider, name (sluzba), email, code_sent } %]
+<div class="row justify-content-center">
+  <div class="col-md-8 col-lg-6">
+    <h1 class="h3 mb-4">[% rb.identity.title | html %]</h1>
+    [% IF pending.code_sent %]
+    <p>[% pwe.rb('identity.code_text', email = pending.email) | html %]</p>
+    <form action="[% script_name | html %]" method="POST" class="mb-5">
+      [% INCLUDE templates/csrf.html %]
+      <input type="hidden" name="page" value="identity" />
+      <input type="hidden" name="func" value="verify" />
+      [% INCLUDE templates/form_field.html field={ name='code' label=rb.identity.code required=1 maxlength=12 inputmode='numeric' autocomplete='one-time-code' } %]
+      <button type="submit" class="btn btn-primary">[% rb.identity.code_submit | html %]</button>
+    </form>
+    <h2 class="h5">[% rb.identity.again | html %]</h2>
+    [% ELSE %]
+    <p>[% pwe.rb('identity.email_text', provider = pending.name) | html %]</p>
+    [% END %]
+    <form action="[% script_name | html %]" method="POST">
+      [% INCLUDE templates/csrf.html %]
+      <input type="hidden" name="page" value="identity" />
+      <input type="hidden" name="func" value="email" />
+      [% INCLUDE templates/form_field.html field={ name='email' type='email' label=rb.identity.email value=pending.email required=1 maxlength=254 autocomplete='email' } %]
+      <button type="submit" class="btn [% (pending.code_sent ? 'btn-outline-secondary' : 'btn-primary') | html %]">[% rb.identity.email_submit | html %]</button>
+    </form>
+    <p class="mt-4 mb-0"><a href="[% pwe.url(page=login_page, func='default') | html %]">[% rb.identity.back | html %]</a></p>
+  </div>
+</div>

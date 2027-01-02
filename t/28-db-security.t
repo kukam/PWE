@@ -66,19 +66,30 @@ sub prepare { my ($s, $sql) = @_; $s->{'plain'}++; push(@{$s->{'sql'}}, $sql); r
 package SecMetaDBH;
 our @ISA = ('SecDBH');
 
+# Omezeni sloupcu tabulky users: primarni klic (a cizi klic JINE tabulky, ktery na sloupec odkazuje),
+# unikatni sloupec a slozene UNIQUE (provider, subject).
+my %USAGE = (
+    id       => ['users_pkey', 'orders_user_id_fkey'],
+    email    => ['users_email_key'],
+    provider => ['users_provider_subject_key'],
+    subject  => ['users_provider_subject_key'],
+);
+
 sub prepare {
     my ($s, $sql) = @_;
     my $rows = [];
     if ($sql =~ /information_schema\.tables\b/) {
         $rows = [{table_name => 'users', table_type => 'BASE TABLE', table_schema => 'public'}];
     } elsif ($sql =~ /information_schema\.columns\b/) {
-        $rows = [{column_name => 'id', is_nullable => 'NO', column_default => undef, data_type => 'integer', character_maximum_length => undef, numeric_precision => 32}];
+        $rows = [map { {column_name => $_, is_nullable => 'NO', column_default => undef, data_type => 'integer', character_maximum_length => undef, numeric_precision => 32} } qw(id email provider subject)];
+    } elsif ($sql =~ /COUNT\(\*\) FROM information_schema\.constraint_column_usage\b.*constraint_name = '(\w+)'/) {
+        $rows = [[scalar(grep { $_ eq $1 } map { @{$_} } values(%USAGE))]];
     } elsif ($sql =~ /information_schema\.constraint_column_usage\b/) {
-
-        # primarni klic tabulky a za nim cizi klic JINE tabulky, ktery na sloupec odkazuje
-        $rows = [{constraint_name => 'users_pkey'}, {constraint_name => 'orders_user_id_fkey'}];
+        my ($column) = ($sql =~ /column_name = '(\w+)'/);
+        $rows = [map { {constraint_name => $_} } @{$USAGE{$column}}];
     } elsif ($sql =~ /information_schema\.table_constraints\b/) {
-        $rows = (($sql =~ /constraint_name = 'users_pkey'/) ? [['PRIMARY KEY']] : []);
+        $rows = [['PRIMARY KEY']] if ($sql =~ /constraint_name = 'users_pkey'/);
+        $rows = [['UNIQUE']]      if ($sql =~ /constraint_name = 'users_\w+_key'/);
     }
     return SecSTH->new(dbh => $s, sql => $sql, rows => $rows);
 }
@@ -367,12 +378,14 @@ section 'cache pripravenych dotazu ma strop (mydbi-2)' => sub {
     is($d5->{'password'}, 'tajne', 'reconnect bez konfigurace heslo nemeni');
 };
 
-section 'Postgre: cizi klic odkazujici na sloupec nezrusi jeho primarni klic' => sub {
+section 'Postgre: priznaky primarniho a unikatniho sloupce z information_schema' => sub {
     my $p = Libs::MyDBI::DRIVER::Postgre->new;
     $p->{'DBI'} = SecMetaDBH->new(AutoCommit => 0);
     my $meta = $p->getMetaData();
     is($meta->{'users'}->{'TABLE_COLUMNS'}->{'id'}->{'COLUMN_PRIMARY'}, 1, 'regrese: COLUMN_PRIMARY prepsal radek ciziho klice (DAO pak nemel primarni klic)');
     is($meta->{'users'}->{'TABLE_COLUMNS'}->{'id'}->{'COLUMN_UNIQUE'}, 0, 'COLUMN_UNIQUE zustava 0');
+    is($meta->{'users'}->{'TABLE_COLUMNS'}->{'email'}->{'COLUMN_UNIQUE'}, 1, 'UNIQUE nad jednim sloupcem: COLUMN_UNIQUE');
+    is($meta->{'users'}->{'TABLE_COLUMNS'}->{$_}->{'COLUMN_UNIQUE'}, 0, "regrese: $_ ze slozeneho UNIQUE (provider, subject) se bral jako unikatni sam o sobe") foreach (qw(provider subject));
     is($p->inTransaction(), 1, 'cteni metadat se eviduje jako otevrena transakce (ukonci ji endRequest)');
 };
 

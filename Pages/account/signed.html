@@ -1,7 +1,13 @@
 [% PROCESS templates/resource_bundle.tmpl %]
 <h1 class="h3 mb-4">[% rb.account.title_signed | html %]</h1>
 <p>[% rb.account.signed_as | html %] <strong>[% account.email | html %]</strong>[% IF account.name.length %] ([% account.name | html %])[% END %].</p>
+[% # ucet bez hesla si ho nastavi odkazem z e-mailu %]
+[% IF account.has_password %]
 <p><a href="[% pwe.url(page='account', func='default', form='password') | html %]">[% rb.account.link_password | html %]</a></p>
+[% ELSE %]
+<p><a href="[% pwe.url(page='account', func='default', form='forgot') | html %]">[% rb.account.link_password_new | html %]</a></p>
+[% END %]
+[% IF identities.size %][% INCLUDE Pages/identity/list.html %][% END %]
 <form action="[% script_name | html %]" method="POST">
   [% INCLUDE templates/csrf.html %]
   <input type="hidden" name="page" value="account" />

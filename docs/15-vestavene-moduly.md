@@ -14,6 +14,7 @@ kořen enginu); šablony a statika enginu jsou dostupné vždy. Modul nebo
 | `systemPage` | výchozí | servírování souborů z `pwe.assets_dir`/`assets_file` (`file`; Content-Type podle přípony, cache, `X-Content-Type-Options: nosniff`) a výpis adresářů z `pwe.assets_browse_dir` (`folder`); volá ji engine, ne web. Cesta mimo povolené adresáře = 401 (`pwe.static_deny_status`), skrytý soubor (jméno začíná tečkou) = 404; soubory s aktivním obsahem (`html htm xhtml xht shtml svg svgz xml xsl xslt js mjs`) z adresáře nahraných souborů (`pwe.assets_untrusted_dir`, výchozí `pwe.upload_dir`) posílá jen ke stažení (`Content-Disposition: attachment`) |
 | `sitemap` | ručně (+ `core_services => ["Sitemap"]`) | `sitemap.xml` (akce `xml`) a `robots.txt` (akce `robots`) ze služby `Sitemap`; veřejná cache, `ETag`, bez cookie session. Adresy `/sitemap.xml` a `/robots.txt` jí přiřadí `http.routes` ([08](08-sluzby.md#sitemap--sitemapxml-a-robotstxt)) |
 | `account` | ručně (+ `core_services => ["Session", "Throttle", "Email", "Accounts"]`, `core_entities => ["Session", "MailQueue", "Account"]`; [varianta kostry s účty](23-kostra-webu.md#3-web-s-účty-uživatelů)) | přihlášení, registrace, potvrzení e-mailu, zapomenuté heslo, změna hesla a odhlášení (`?page=account`) nad službou `Accounts`; vzhled `Default`. Šablony a texty přepíše stejnojmenný soubor v `Pages/account/` webu; názvy polí formulářů (`email`, `password`, `password2`, `password_old`, `name`, `token`) jsou v [11](11-uzivatele-a-prava.md#stránka-account); shodu `password2` s `password` hlídá validátor stránky `samePassword` |
+| `identity` | ručně (+ stránka `account`, `core_services => ["Http", "Identity"]`, `core_entities => ["Identity"]`; [varianta kostry](23-kostra-webu.md#4-web-s-přihlášením-přes-jinou-službu)) | přihlášení účtem Google, Seznam, Facebook, Microsoft, mojeID nebo LinkedIn a ověření e-mailu kódem nad službou `Identity`; vzhled `Default` ([11](11-uzivatele-a-prava.md#přihlášení-přes-jinou-službu)) |
 | `formExamples` | ručně | ukázka formuláře s `defined`, uploadem a AJAX odpovědí; nahrávat smí jen přihlášený uživatel (`$USER->getUid`), bez přihlášení jen ve vývojovém režimu — jinak chyba `error_upload_disabled` |
 | `ajaxExamples` | ručně | ukázka AJAX odkazů a náhrady více elementů (akce `replaceHTMLSimple`, `replaceHTML`), přesměrování hlavičkou `AjaxRedirect` (`redirectAjax`, se zprávou po přesměrování `redirectAjax2`) a chyby vstupu s kódem 400 a zprávou v messengeru (`replaceHTMLSimpleError`, `replaceHTMLError`) |
 | `responsive` | ručně (+ `core_sites => ["Responsive"]`) | ukázka stránky v jiném vzhledu |
@@ -58,6 +59,7 @@ Každý reálný web má vlastní `Sites/Default` (je v kostře webu) — [07 �
 | `Images` | `Image::Magick` (je ve všech image PWE); soubory v `uploadfile/thumbs/` | miniatury obrázků s cache: `thumbnail`, `info`, `purge`, `cleanup` |
 | `Sitemap` | stránka `sitemap` | adresy webu pro vyhledávače a text `robots.txt`: `addSource`, `entries`, `xml`, `robots` |
 | `Accounts` | služby `Session`, `Throttle`, `Email`; entity `Account`, `Session`, `MailQueue`; tabulka `account`, sloupec `session.uid`; `http.base_url` | účty uživatelů: `login`, `logout`, `current`, `register`, `confirm`, `requestReset`, `resetPassword`, `changePassword`, `create` ([11](11-uzivatele-a-prava.md#účty)) |
+| `Identity` | služby `Session`, `Accounts`, `Http`, `Throttle`, `Email`; entita `Identity`; tabulka `account_identity`, sloupec `session.login_flow` | přihlášení přes jinou službu: `providers`, `begin`, `finish`, `overview`, `removeLink`, `addProvider` ([11](11-uzivatele-a-prava.md#přihlášení-přes-jinou-službu)) |
 
 API: [08 — Služby](08-sluzby.md), [14 — API reference](14-api-reference.md).
 
@@ -69,8 +71,9 @@ API: [08 — Služby](08-sluzby.md), [14 — API reference](14-api-reference.md)
 | `Session` | `session` | setter `messenger` zhušťuje HTML |
 | `MailQueue` | `mailqueue` | validace `mailto`/`mailfrom`, stavy `sendstatus` Y/N/E, příloha base64 (tar) |
 | `Account` | `account` | účet uživatele: e-mail malými písmeny (jedinečný), hash hesla, skupiny jako seznam oddělený čárkou, otisk jednorázového odkazu |
+| `Identity` | `account_identity` | propojení účtu se službou: `uid`, `provider`, `subject` (neměnné id uživatele u služby) |
 
-SQL tabulek `session`, `mailqueue` a `account` je v migracích [kostry webu](23-kostra-webu.md#migrace-schématu).
+SQL tabulek `session`, `mailqueue`, `account` a `account_identity` je v migracích [kostry webu](23-kostra-webu.md#migrace-schématu).
 Služba `DBTable` tabulku nemá, nic si neukládá.
 
 ## Šablony (`templates`)

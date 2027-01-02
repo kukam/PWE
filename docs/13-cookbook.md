@@ -1205,3 +1205,18 @@ my $vysledek = $ACCOUNTS->create(email => $email, name => $jmeno, groups => ['ad
 Vzhled a texty formulářů web změní stejnojmenným souborem ve svém `Pages/account/` (například jen
 `login.html`, nebo celou kopií `rb.tmpl` s upravenými texty), texty e-mailů v `Services/Accounts/rb.tmpl`. E-maily s odkazy čekají ve
 frontě, dokud je neodešle `$EMAIL->sendAllEmail()` (recept 9).
+
+## 37. Přihlášení přes Google, Seznam a další služby
+
+Hotové v enginu ([11 — Přihlášení přes jinou službu](11-uzivatele-a-prava.md#přihlášení-přes-jinou-službu)); web s účty ho zapne
+podle [čtvrté varianty kostry](23-kostra-webu.md#4-web-s-přihlášením-přes-jinou-službu). Tlačítka služeb ukáže stránka `account`
+sama. Vlastní stránka účtu nabídne propojení a odpojení ze seznamu služeb:
+
+```perl
+sub Service_Identity { $IDENTITY = $_[1]; }
+
+$WEB->printHtmlLayout(html_main => "Pages/muj/main.html", identities => $IDENTITY->overview());
+```
+
+Každá položka (`id`, `name`, `icon`, `linked`, `available`) dostane formulář POST na `page=identity` s akcí `start` (propojit)
+nebo `unlink` (odpojit) a parametrem `provider`. Aby se návštěvník vrátil na tuto stránku, zapiš její název do `identity.page`.

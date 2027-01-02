@@ -117,6 +117,7 @@ sub new {
     $ENTITIES = $entities;
 
     my $self = {
+        'identity'    => undef,    # sluzba Identity, kdyz ji web pouziva
         'request'     => undef,    # ucet nacteny v tomto requestu: { sid, uid, account, groups }
         'error'       => undef,    # duvod posledniho neuspesneho login()
         'retry_after' => 0,
@@ -203,6 +204,29 @@ sub flush {
     $self->{'request'}     = undef;
     $self->{'error'}       = undef;
     $self->{'retry_after'} = 0;
+}
+
+=head2 B<[Public] setIdentity($sluzba)>
+
+    Prihlasi sluzbu Identity (prihlaseni pres ucet u jine sluzby). Vola ji sama ve svem injektoru
+    Service_Accounts, takze web bez ni nic nenastavuje.
+
+=cut
+
+sub setIdentity {
+    my ($self, $service) = @_;
+    $self->{'identity'} = $service;
+}
+
+=head2 B<[Public] identity()>
+
+    Sluzba Identity, kdyz ji web pouziva, jinak undef.
+
+=cut
+
+sub identity {
+    my $self = shift;
+    return $self->{'identity'};
 }
 
 =head2 B<[Public] conf($klic)>
@@ -310,18 +334,7 @@ sub login {
         return $self->fail('unverified');
     }
 
-    # session se nacte, i kdyz to v tomto requestu jeste nikdo neudelal
-    $SESSION->newSession() unless ($SESSION->existKey('sid'));
-    unless ($SESSION->existKey('uid')) {
-        $LOG->error("Accounts: tabulka session nema sloupec uid - prihlaseni nejde ulozit (krok migrace uctu)");
-        return $self->fail('error');
-    }
-
-    my %change = ('last_login' => $self->stamp(time()));
-    my $lang = $USER->getValue('language', undef, undef);
-    $change{'lang'} = $lang if (!$self->filled($row->{'lang'}) and defined($VALIDATE->is_language($lang)));
-    $self->save($row->{'uid'}, \%change);
-    $row->{$_} = $change{$_} foreach (keys %change);
+    return $self->fail('error') unless ($self->sessionReady());
 
     # novy hash jen na miste toho, proti kteremu se heslo overilo (soubezna zmena hesla zustava)
     if ($USER->passwordNeedsRehash($row->{'password_hash'})) {
@@ -330,6 +343,64 @@ sub login {
     }
 
     $THROTTLE->reset('accounts:login', $pair_key);
+
+    return $self->enter($row);
+}
+
+=head2 B<[Public] signIn($uid)>
+
+    Prihlasi ucet bez hesla - vola ji kod, ktery navstevnika overil jinak (Services::Identity).
+    Session, skupiny a cas prihlaseni nastavi stejne jako login(). Vraci hash uctu, pri neuspechu
+    undef (duvod lastError): 'invalid' (ucet neexistuje nebo je vypnuty), 'unverified', 'error'.
+
+=cut
+
+sub signIn {
+    my ($self, $uid) = @_;
+
+    $self->{'error'}       = undef;
+    $self->{'retry_after'} = 0;
+
+    my $row = $self->row('uid', $uid);
+    return $self->fail('invalid')    unless ($row and $row->{'active'});
+    return $self->fail('unverified') if ($self->conf('verify_email') and !$self->filled($row->{'email_verified'}));
+    return $self->fail('error')      unless ($self->sessionReady());
+
+    return $self->enter($row);
+}
+
+=head2 B<[Private] sessionReady()>
+
+    Nacte session, i kdyz to v tomto requestu jeste nikdo neudelal. Vraci 1, bez sloupce uid
+    v tabulce session 0.
+
+=cut
+
+sub sessionReady {
+    my $self = shift;
+
+    $SESSION->newSession() unless ($SESSION->existKey('sid'));
+    return 1 if ($SESSION->existKey('uid'));
+
+    $LOG->error("Accounts: tabulka session nema sloupec uid - prihlaseni nejde ulozit (krok migrace uctu)");
+    return 0;
+}
+
+=head2 B<[Private] enter($radek)>
+
+    Prihlasi overeny ucet: ulozi cas prihlaseni (a jazyk, kdyz ho ucet nema), vymeni id session,
+    zapise do ni uid a nastavi $USER uid a skupiny. Vraci hash uctu.
+
+=cut
+
+sub enter {
+    my ($self, $row) = @_;
+
+    my %change = ('last_login' => $self->stamp(time()));
+    my $lang = $USER->getValue('language', undef, undef);
+    $change{'lang'} = $lang if (!$self->filled($row->{'lang'}) and defined($VALIDATE->is_language($lang)));
+    $self->save($row->{'uid'}, \%change);
+    $row->{$_} = $change{$_} foreach (keys %change);
 
     # nove id session: cookie podstrcena pred prihlasenim prestava platit
     $SESSION->regenerate();
@@ -630,7 +701,12 @@ sub resetPassword {
     return {'error' => 'error'} unless (defined($new));
 
     my %set = ('password_hash' => $new);
-    $set{'email_verified'} = $self->stamp(time()) unless ($self->filled($row->{'email_verified'}));
+    unless ($self->filled($row->{'email_verified'})) {
+
+        # nepotvrzeny ucet mohl se svou sluzbou propojit nekdo cizi
+        return {'error' => 'error'} unless ($self->dropLinks($row->{'uid'}));
+        $set{'email_verified'} = $self->stamp(time());
+    }
     return {'error' => 'token'} unless ($self->claimToken($row->{'uid'}, $hash, \%set));
 
     $self->endSessions($row->{'uid'}, $USER->getSid());
@@ -739,6 +815,88 @@ sub create {
     }
 
     return {'ok' => 1, 'uid' => $uid};
+}
+
+=head2 B<[Public] claimEmail(email => $email, name => $jmeno)>
+
+    Najde nebo zalozi ucet navstevnika, ktery prokazal, ze mu $email patri. Neprihlasuje. Vraci
+    { ok => 1, uid => $uid } nebo { error => $duvod }:
+
+      email         neplatna adresa
+      registration  ucet neexistuje a registrace je vypnuta
+      inactive      ucet je vypnuty
+      protected     ucet ma skupinu (spravce) - samotny e-mail k nemu nestaci
+      error         chyba uloziste
+
+    Ucet, jehoz e-mail dosud nikdo nepotvrdil, mohl zalozit nekdo cizi: prijde o heslo, odkaz
+    z e-mailu, propojene sluzby i prihlasene session a jmeno prevezme z $jmeno.
+
+=cut
+
+sub claimEmail {
+    my ($self, %opt) = @_;
+
+    my $email = $self->normEmail($opt{'email'});
+    return {'error' => 'email'} unless (length($email));
+
+    my $row = $self->row('email', $email);
+    unless ($row) {
+        return {'error' => 'registration'} unless ($self->conf('registration'));
+
+        my $new = $self->create('email' => $email, 'name' => $opt{'name'}, 'verified' => 1);
+        return $new if ($new->{'ok'});
+
+        # soubezna registrace stejne adresy
+        $row = $self->row('email', $email);
+        return {'error' => 'error'} unless ($row);
+    }
+
+    return {'error' => 'inactive'}  unless ($row->{'active'});
+    return {'error' => 'protected'} if ($self->filled($row->{'groups'}));
+    return {'ok' => 1, 'uid' => $row->{'uid'}} if ($self->filled($row->{'email_verified'}));
+
+    my $name = $self->cleanName($opt{'name'});
+    return {'error' => 'error'} unless ($self->dropLinks($row->{'uid'}));
+
+    my $count = $self->updateWhere(
+        'email_verified = ?, name = ?, password_hash = NULL, token_hash = NULL, token_type = NULL, token_expire = NULL',
+        'uid = ? AND email_verified IS NULL',
+        [$self->stamp(time()), ($self->filled($name) ? $name : undef), $row->{'uid'}],
+    );
+    return {'error' => 'error'} unless ($count == 1);
+
+    $self->endSessions($row->{'uid'}, undef);
+    $LOG->info("Accounts: nepotvrzeny ucet uid:$row->{'uid'} prevzal majitel e-mailu");
+    return {'ok' => 1, 'uid' => $row->{'uid'}};
+}
+
+=head2 B<[Public] fillName($uid,$jmeno)>
+
+    Doplni jmeno uctu, ktery zadne nema; vyplnene jmeno nemeni. Vraci 1, kdyz ho ulozil, jinak 0.
+
+=cut
+
+sub fillName {
+    my ($self, $uid, $value) = @_;
+
+    my $name = $self->cleanName($value);
+    return 0 unless ($self->filled($name));
+
+    my $row = $self->row('uid', $uid);
+    return 0 if (!$row or $self->filled($row->{'name'}));
+    return ($self->updateWhere('name = ?', 'uid = ?', [$name, $uid]) ? 1 : 0);
+}
+
+=head2 B<[Private] dropLinks($uid)>
+
+    Zrusi propojeni uctu s prihlasovacimi sluzbami. Vraci 1 (i bez sluzby Identity), pri chybe 0.
+
+=cut
+
+sub dropLinks {
+    my ($self, $uid) = @_;
+    return 1 unless ($self->{'identity'});
+    return ($self->{'identity'}->removeAll($uid) ? 1 : 0);
 }
 
 =head2 B<[Private] fail($duvod,$retry_after)>

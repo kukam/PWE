@@ -65,7 +65,7 @@ vezmi z [kapitoly 24](24-prostredi-webu.md). V konfiguraci nastav název webu, d
 Co si web bere z enginu, je v `conf/web.conf`:
 
 ```perl
-require_core  => ">=4.0",
+require_core  => ">=4.1",
 core_pages    => ["css", "errorPage", "systemPage"],
 core_sites    => [],
 core_services => ["DBTable", "Session", "Throttle"],

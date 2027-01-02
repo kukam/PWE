@@ -5,13 +5,14 @@ těchto souborů do kořene repozitáře webu; engine je v něm jako git submodu
 prostředí (Docker, Makefile, Kubernetes, vydání image) jsou v [kapitole 24](24-prostredi-webu.md),
 postup od zadání po hotový web v [kapitole 21](21-novy-web-podle-zadani.md).
 
-Kostra má tři varianty, každá další vychází z předchozí:
+Kostra má čtyři varianty, každá další vychází z předchozí:
 
 | Varianta | Co obsahuje | Oddíl |
 | --- | --- | --- |
 | `mujweb` | web bez databáze: úvodní stránka, vzhled s menu, dva jazyky; stav návštěvníka v souborech `sessions/` | [1](#1-web-bez-databáze) |
 | `mujweb-db` | totéž s databází: migrace schématu, session a počítadla pokusů v databázi | [2](#2-web-s-databází) |
 | `mujweb-ucty` | web s databází a účty: přihlášení, registrace, obnova hesla | [3](#3-web-s-účty-uživatelů) |
+| `mujweb-identita` | web s účty a přihlášením přes Google, Seznam, Facebook, Microsoft, mojeID a LinkedIn | [4](#4-web-s-přihlášením-přes-jinou-službu) |
 
 Bloky `diff` jsou změny souboru z předchozí varianty: řádek s `+` přidej, řádek s `-` odeber, ostatní
 řádky ukazují místo v souboru, `@@` odděluje další místo. Z těchto bloků test enginu weby sestavuje
@@ -106,7 +107,7 @@ existuje — proto jsou v něm i klíče s výchozí hodnotou.
 
         # Engine je submodul PWE/ (v kontejneru /PWE); "core" v nazvech klicu znamena engine.
         # Web si z nej bere jen to, co tu vyjmenuje; stejny nazev modulu ve webu ma prednost.
-        require_core      => ">=4.0",                                  # nejnizsi verze enginu (PWE/VERSION)
+        require_core      => ">=4.1",                                  # nejnizsi verze enginu (PWE/VERSION)
         core_pages        => ["css", "errorPage", "systemPage"],
         core_sites        => [],
         core_services     => ["Throttle"],
@@ -1479,7 +1480,7 @@ založit první účet a co nastavit před provozem, popisuje [kapitola 11](11-u
 
 <!-- pwe-web: mujweb-ucty | uprava conf/web.conf -->
 ```diff
-         require_core      => ">=4.0",                                  # nejnizsi verze enginu (PWE/VERSION)
+         require_core      => ">=4.1",                                  # nejnizsi verze enginu (PWE/VERSION)
 -        core_pages        => ["css", "errorPage", "systemPage"],
 +        core_pages        => ["css", "errorPage", "systemPage", "account"],
          core_sites        => [],
@@ -1791,6 +1792,148 @@ vlastní kroky migrace, je přidá s vyššími čísly.
 | `page=default&func=default` | 200 | `Účet` | |
 | `page=account` | 200 | `type="password"` `name="csrf_token"` | |
 | `POST page=account&func=login&email=nikdo@example.com&password=spatneheslo1` | 200 | | `[E]` |
+
+## 4. Web s přihlášením přes jinou službu
+
+Kostra z oddílu 3 a k ní stránka a služba `identity` z enginu: přihlášení účtem Google, Seznam, Facebook,
+Microsoft, mojeID a LinkedIn. Jak se aplikace u služeb registruje a jak se účty propojují, popisuje
+[kapitola 11](11-uzivatele-a-prava.md#přihlášení-přes-jinou-službu).
+
+<!-- pwe-web: mujweb-identita | zaklad mujweb-ucty -->
+
+### Konfigurace
+
+<!-- pwe-web: mujweb-identita | uprava conf/web.conf -->
+```diff
+-        core_pages        => ["css", "errorPage", "systemPage", "account"],
++        core_pages        => ["css", "errorPage", "systemPage", "account", "identity"],
+         core_sites        => [],
+-        core_services     => ["DBTable", "Session", "Throttle", "Email", "Accounts"],
+-        core_entities     => ["Session", "MailQueue", "Account"],
++        core_services     => ["DBTable", "Session", "Throttle", "Email", "Accounts", "Http", "Identity"],
++        core_entities     => ["Session", "MailQueue", "Account", "Identity"],
+@@
+         email_from      => "",                                        # odesilatel e-mailu uctu ("" = email.from, web.email_from, web.company_email, web.email_admin)
+     },
++
++    # Prihlaseni pres jinou sluzbu (Services::Identity a stranka identity z enginu). Sluzba se nabidne, kdyz ma id i secret
++    # aplikace, kterou jste u ni zaregistrovali; secret jen promennou PWE_CONF_identity_<sluzba>_secret, nikdy do gitu.
++    identity => {
++        google_id        => "",
++        google_secret    => "",
++        seznam_id        => "",
++        seznam_secret    => "",
++        facebook_id      => "",
++        facebook_secret  => "",
++        microsoft_id     => "",
++        microsoft_secret => "",
++        mojeid_id        => "",
++        mojeid_secret    => "",
++        linkedin_id      => "",
++        linkedin_secret  => "",
++        page             => "",                                      # stranka, na ktere prihlaseny propojeni spravuje ("" = accounts.page)
++    },
+@@
+-        routes              => [],                                    # hezke adresy: { path => "/clanek/:slug", page => "clanek", func => "detail" }
++        routes              => [                                      # hezke adresy: { path => "/clanek/:slug", page => "clanek", func => "detail" }
++            { path => "/login/verify",             page => "identity" },
++            { path => "/login/:provider/callback", page => "identity", func => "callback" },
++        ],
+@@
+-        csp                 => "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'",
++        csp                 => "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self' https://accounts.google.com https://login.seznam.cz https://*.facebook.com https://login.microsoftonline.com https://login.live.com https://mojeid.cz https://www.linkedin.com; frame-ancestors 'self'",
+@@
+-        mask_params          => [],                                   # dalsi casti nazvu parametru (regularni vyrazy), jejichz hodnoty se v logu nahrazuji ***
++        mask_params          => ['\Acode\z', '\Astate\z'],                # dalsi casti nazvu parametru (regularni vyrazy), jejichz hodnoty se v logu nahrazuji ***
+```
+
+### Migrace schématu
+
+<!-- pwe-web: mujweb-identita | uprava conf/mariadb.dbversion -->
+```diff
+-    # prikaz SQL. Hotove kroky uz nemente - dalsi zmeny pridavejte jako 6 => "CREATE TABLE ...", 7 => "ALTER TABLE ...".
++    # prikaz SQL. Hotove kroky uz nemente - dalsi zmeny pridavejte jako 8 => "CREATE TABLE ...", 9 => "ALTER TABLE ...".
+@@
+     5 => "ALTER TABLE `session` ADD COLUMN `uid` int unsigned DEFAULT NULL, ADD KEY `uid` (`uid`);",
++    # Prihlaseni pres jinou sluzbu: propojeni uctu (subject = id uzivatele u sluzby) a rozpracovane prihlaseni (JSON).
++    6 => "
++        CREATE TABLE `account_identity` (
++          `id` int unsigned NOT NULL AUTO_INCREMENT,
++          `uid` int unsigned NOT NULL,
++          `provider` varchar(32) NOT NULL,
++          `subject` varchar(255) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
++          `last_login` datetime DEFAULT NULL,
++          `updated` timestamp NULL DEFAULT NULL ON UPDATE CURRENT_TIMESTAMP,
++          `created` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
++          PRIMARY KEY (`id`),
++          UNIQUE KEY `provider_subject` (`provider`,`subject`),
++          UNIQUE KEY `uid_provider` (`uid`,`provider`),
++          CONSTRAINT `account_identity_uid` FOREIGN KEY (`uid`) REFERENCES `account` (`uid`) ON DELETE CASCADE
++        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb3 COLLATE=utf8mb3_czech_ci;
++    ",
++    7 => "ALTER TABLE `session` ADD COLUMN `login_flow` text DEFAULT NULL;",
+```
+
+<!-- pwe-web: mujweb-identita | uprava conf/mysql.dbversion -->
+```diff
+-    # prikaz SQL. Hotove kroky uz nemente - dalsi zmeny pridavejte jako 6 => "CREATE TABLE ...", 7 => "ALTER TABLE ...".
++    # prikaz SQL. Hotove kroky uz nemente - dalsi zmeny pridavejte jako 8 => "CREATE TABLE ...", 9 => "ALTER TABLE ...".
+@@
+     5 => "ALTER TABLE `session` ADD COLUMN `uid` int unsigned DEFAULT NULL, ADD KEY `uid` (`uid`);",
++    # Prihlaseni pres jinou sluzbu: propojeni uctu (subject = id uzivatele u sluzby) a rozpracovane prihlaseni (JSON).
++    6 => "
++        CREATE TABLE `account_identity` (
++          `id` int unsigned NOT NULL AUTO_INCREMENT,
++          `uid` int unsigned NOT NULL,
++          `provider` varchar(32) NOT NULL,
++          `subject` varchar(255) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
++          `last_login` datetime DEFAULT NULL,
++          `updated` timestamp NULL DEFAULT NULL ON UPDATE CURRENT_TIMESTAMP,
++          `created` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
++          PRIMARY KEY (`id`),
++          UNIQUE KEY `provider_subject` (`provider`,`subject`),
++          UNIQUE KEY `uid_provider` (`uid`,`provider`),
++          CONSTRAINT `account_identity_uid` FOREIGN KEY (`uid`) REFERENCES `account` (`uid`) ON DELETE CASCADE
++        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb3 COLLATE=utf8mb3_czech_ci;
++    ",
++    7 => "ALTER TABLE `session` ADD COLUMN `login_flow` text DEFAULT NULL;",
+```
+
+<!-- pwe-web: mujweb-identita | uprava conf/postgres.dbversion -->
+```diff
+-    # prikaz SQL. Hotove kroky uz nemente - dalsi zmeny pridavejte jako 9 => "CREATE TABLE ...", 10 => "ALTER TABLE ...".
++    # prikaz SQL. Hotove kroky uz nemente - dalsi zmeny pridavejte jako 11 => "CREATE TABLE ...", 12 => "ALTER TABLE ...".
+@@
+     8 => "CREATE INDEX session_uid_idx ON session (uid);",
++    # Prihlaseni pres jinou sluzbu: propojeni uctu (subject = id uzivatele u sluzby) a rozpracovane prihlaseni (JSON).
++    9 => "
++        CREATE TABLE account_identity (
++            id              SERIAL        NOT NULL PRIMARY KEY,
++            uid             INT           NOT NULL REFERENCES account (uid) ON DELETE CASCADE,
++            provider        VARCHAR(32)   NOT NULL,
++            subject         VARCHAR(255)  NOT NULL,
++            last_login      TIMESTAMP     NULL,
++            updated         TIMESTAMP WITH TIME ZONE NULL,
++            created         TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
++            CONSTRAINT account_identity_subject_key UNIQUE (provider, subject),
++            CONSTRAINT account_identity_uid_key UNIQUE (uid, provider)
++        );
++    ",
++    10 => "ALTER TABLE session ADD COLUMN login_flow TEXT NULL;",
+```
+
+### Ověření
+
+Tlačítko služby se ukáže, až má web vyplněné `google_id` a `google_secret`; ověření běží s oběma.
+
+<!-- pwe-web: mujweb-identita | overeni -->
+| Request | Stav | Odpověď obsahuje | Odpověď neobsahuje |
+| --- | --- | --- | --- |
+| `page=account` | 200 | `type="password"` `value="google"` | `value="facebook"` |
+| `POST page=identity&func=start&provider=google` | 303 | `Location: https://accounts.google.com/o/oauth2/v2/auth?response_type=code` `%2Flogin%2Fgoogle%2Fcallback` | |
+| `POST page=identity&func=start&provider=facebook` | 404 | | |
+| `page=identity&func=callback&provider=google&state=podvrzeny&code=x` | 302 | `page=account` | |
+| `page=account` | 200 | `Přihlášení vypršelo` | |
 
 ## Stránka, služba, vzhled a entita
 

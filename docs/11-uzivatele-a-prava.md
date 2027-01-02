@@ -491,6 +491,9 @@ Stránka i jiné moduly webu ji dostanou injektorem `sub Service_Accounts { $ACC
 | `requestReset($email)` | `{ ok => 1 }` vždy, ať adresa účet má, nebo ne; nad limit e-mailů na adresu `{ error => 'locked', retry_after => … }` |
 | `checkToken($token, 'verify' \| 'reset')` | 1 / 0 — platnost odkazu bez jeho spotřebování (zobrazení formuláře) |
 | `resetPassword($token, $nove)` | `{ ok => 1, email => … }`, nebo `{ error => 'password' \| 'token' \| 'error' }` |
+| `signIn($uid)` | hash účtu, nebo `undef` (`lastError()`: `invalid`, `unverified`, `error`) — přihlásí bez hesla účet, který kód ověřil jinak |
+| `claimEmail(email => …, name => …)` | `{ ok => 1, uid => … }`, nebo `{ error => 'email' \| 'registration' \| 'inactive' \| 'protected' \| 'error' }` — najde nebo založí účet návštěvníka, který prokázal, že mu e-mail patří; nepřihlašuje |
+| `fillName($uid, $jmeno)` | 1, když účtu bez jména jméno uložil, jinak 0; vyplněné jméno nemění |
 | `changePassword($stare, $nove)` | `{ ok => 1 }`, nebo `{ error => 'login' \| 'password' \| 'invalid' \| 'locked' \| 'error' }` |
 | `create(email => …, password => …, name => …, groups => […], lang => …, invite => 1, active => 0, verified => 1)` | `{ ok => 1, uid => … }`, nebo `{ error => 'email' \| 'password' \| 'name' \| 'groups' \| 'exists' \| 'error' }` — založení účtu z kódu; platí i s vypnutou registrací a bez limitu |
 | `conf($klic)` | hodnota klíče sekce `accounts` (s výchozí hodnotou) |
@@ -697,6 +700,108 @@ PostgreSQL:
 
 Web, který tabulku `mailqueue` už má, její krok vynechá. E-mail účtu je v tabulce malými písmeny
 a jedinečný; sloupec `session.uid` je obyčejný sloupec session (`$SESSION->getValue('uid')`).
+
+## Přihlášení přes jinou službu
+
+Web s [účty](#účty) může nabídnout přihlášení účtem, který návštěvník už má jinde (federované přihlášení, protokol
+OAuth 2.0 / OpenID Connect). Engine zná služby Google, Seznam, Facebook, Microsoft, mojeID a LinkedIn:
+
+| Modul | Co dělá |
+| --- | --- |
+| entita `Identity` | tabulka `account_identity` — propojení účtu s uživatelem služby |
+| služba `Identity` | komunikace se službou, nalezení nebo založení účtu, ověření e-mailu kódem, propojení a odpojení |
+| stránka `identity` | odeslání ke službě, návrat od ní a formulář pro ověření e-mailu (`?page=identity`) |
+
+Tlačítka služeb ukáže stránka `account` sama u přihlášení a registrace, přihlášenému vypíše propojené služby.
+
+### Zapnutí přihlášení přes službu
+
+[Čtvrtá varianta kostry](23-kostra-webu.md#4-web-s-přihlášením-přes-jinou-službu) má všechno hotové. Existující web s účty
+podle ní doplní:
+
+1. moduly enginu: stránku `identity`, služby `Http` a `Identity`, entitu `Identity`,
+2. sekci `identity` s klíči `<služba>_id` a `<služba>_secret` — proměnná `PWE_CONF_identity_…` přepíše jen klíč, který
+   v konfiguraci je,
+3. cestu pro návratovou adresu v `http.routes`; Microsoft adresu s parametry (`?page=…`) u osobních účtů nepřijme,
+4. servery služeb ve `form-action` politiky `http.csp` — přihlášení začíná formulářem, který na ně přesměruje,
+5. `code` a `state` v `log.mask_params`, ať se jednorázové kódy nezapisují do logu,
+6. tabulku `account_identity` a sloupec `session.login_flow` v migraci.
+
+Navíc musí být `http.cookie_samesite` `Lax` (výchozí) — se `Strict` by prohlížeč při návratu od služby cookie neposlal
+— a `http.base_url` se schématem, protože se z něj skládá návratová adresa.
+
+### Registrace u služby
+
+U každé služby zaregistruj aplikaci typu web s návratovou adresou `<http.base_url>/login/<služba>/callback` (podle cesty
+v `http.routes`). Musí souhlasit na znak. Získané id a secret patří do konfigurace; bez nich se služba nenabídne.
+
+| `<služba>` | Kde | Poznámka |
+| --- | --- | --- |
+| `google` | [Google Cloud Console](https://console.cloud.google.com/auth/clients) | rozsahy `openid`, `email`, `profile` |
+| `seznam` | [Vývojáři Seznam.cz](https://vyvojari.seznam.cz/oauth/admin) | zdarma, aktivaci schvaluje Seznam |
+| `facebook` | [Meta for Developers](https://developers.facebook.com/apps/) | produkt Facebook Login, režim Live, Advanced Access pro `email` a `public_profile` |
+| `microsoft` | [Microsoft Entra](https://entra.microsoft.com/), App registrations | firemní i osobní účty; secret má omezenou platnost |
+| `mojeid` | [správa služeb mojeID](https://mojeid.cz/consumer_admin/) | bezplatná varianta má omezený přístup, plný je na smlouvu |
+| `linkedin` | [LinkedIn Developers](https://www.linkedin.com/developers/apps) | produkt Sign In with LinkedIn using OpenID Connect |
+
+Microsoft a Seznam nepřijmou adresu `http://127.0.0.1`; ve vývoji nastav `http.base_url` na `http://localhost:7778`.
+
+### Jak se najde účet
+
+- Podle neměnného id uživatele u služby, nikdy jen podle e-mailu. Změna e-mailu u služby přihlášení neovlivní.
+- Při prvním přihlášení se služba propojí s účtem stejného e-mailu, jinak vznikne nový účet bez hesla (jen
+  s `accounts.registration => 1`). E-mail musí být ověřený: u Googlu, mojeID a LinkedInu to říká služba v odpovědi,
+  u Seznamu platí vždy. U Facebooku a Microsoftu, a když služba ověřený e-mail nepředá, ho návštěvník jednou potvrdí
+  osmimístným kódem ze zprávy. Kód platí 15 minut a 5 pokusů, na jednu adresu jdou nejvýš 3 za hodinu.
+- Jméno účtu, který žádné nemá, se doplní od služby při přihlášení i propojení. Seznam posílá jméno jen tehdy, když ho
+  má uživatel vyplněné ve svém účtu; s `log.loglevel => 3` je v logu `Identity: seznam neposlal jmeno uzivatele`.
+- Účet se skupinou (správce) se sám nepropojí. Správce se přihlásí heslem a službu propojí na stránce účtu.
+- Účet, jehož e-mail dosud nikdo nepotvrdil, mohl založit někdo cizí: při převzetí přijde o heslo, propojené služby
+  i přihlášené session.
+- Odpojit nejde poslední službu účtu bez hesla. Heslo si jeho majitel nastaví přes „Zapomenuté heslo“.
+
+Tokeny služeb se neukládají. Přihlášení je vázané na session hodnotou `state`, u Googlu a Microsoftu i PKCE.
+
+### Služba `Identity`
+
+| Volání | Vrací |
+| --- | --- |
+| `providers()` | nabízené služby `[{ id, name, icon }]` |
+| `overview()` | služby přihlášeného účtu `[{ id, name, icon, linked, available }]` — pro vlastní stránku účtu |
+| `callbackUrl($služba)` | návratová adresa, kterou je potřeba u služby zaregistrovat |
+| `begin($služba)` | adresa, na kterou návštěvníka přesměrovat, nebo `undef` |
+| `finish($služba, $state, $code)` | `{ ok => 'login' \| 'linked' \| 'email' }` (`email` = chybí ověřený e-mail), nebo `{ error => … }` |
+| `pending()`, `sendCode($email)`, `confirmCode($kód)` | ověření e-mailu kódem |
+| `removeLink($služba)` | `{ ok => 1 }`, nebo `{ error => 'last' \| 'login' \| 'error' }` |
+| `addProvider($id, name => …, authorize => …, token => …, userinfo => …, scope => …, fields => […])` | 1 / 0; další služba, například firemní server OpenID Connect |
+
+Další službu přidá služba webu ve svém injektoru:
+
+```perl
+sub Service_Identity {
+    my ($self, $identity) = @_;
+    $identity->addProvider('firma',
+        name      => 'Firemní účet',
+        authorize => 'https://sso.example.cz/authorize',
+        token     => 'https://sso.example.cz/token',
+        userinfo  => 'https://sso.example.cz/userinfo',
+        scope     => 'openid email profile',
+        fields    => ['sub', 'email', 'name'],       # pole s id, e-mailem a jmenem v odpovedi userinfo
+        verified  => 'email_verified',               # pole, ktere rika, ze je e-mail overeny
+        pkce      => 1,
+    );
+}
+```
+
+K ní patří klíče `firma_id` a `firma_secret` v sekci `identity` a její server ve `form-action`.
+
+### Vlastní vzhled a texty
+
+Web přepíše stejnojmenným souborem v `Pages/identity/` šablony `buttons.html` (tlačítka), `list.html` (propojené
+služby), `main.html` (ověření e-mailu) a `email.html` (zpráva s kódem; proměnné `code`, `provider`, `minutes`). Jakmile
+web adresář `Pages/identity/` má, bere z něj i texty: zkopíruj do něj `rb.tmpl` a `rb_<LANG>.tmpl` každého dalšího
+jazyka z enginu a uprav je. Vlastní stránka účtu použije `overview()` a v `identity.page` má svůj název, aby se na ni
+návštěvník po propojení a odpojení vrátil.
 
 ## Content-Security-Policy a HSTS
 

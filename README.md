@@ -26,7 +26,7 @@ dokumentace, která obsahuje jejich úplné znění.
    ```bash
    mkdir mujweb && cd mujweb && git init -b main     # nebo naklonovaný prázdný repozitář
    git submodule add https://github.com/kukam/PWE.git PWE
-   git -C PWE checkout v4.0.0
+   git -C PWE checkout v4.1.0
    ```
 
 2. AI asistentovi (Claude Code, Cursor, Copilot, …) spuštěnému v kořeni webu napiš, co má vzniknout:

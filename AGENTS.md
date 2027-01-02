@@ -106,7 +106,9 @@ existuje. Přehled klíčů: [`docs/03`](docs/03-struktura-webu.md#confwebconf).
     jeho `commit` ([`docs/08`](docs/08-sluzby.md#throttle--limit-počtu-pokusů),
     [`docs/11`](docs/11-uzivatele-a-prava.md#hesla)). **Přihlášení, registraci, potvrzení e-mailu
     a obnovu hesla nepiš znovu** — u webu s databází použij stránku `account` a službu `Accounts`
-    z enginu ([`docs/23`](docs/23-kostra-webu.md#3-web-s-účty-uživatelů); přihlášený účet `$USER->getAccount()`, akce jen pro přihlášené
+    z enginu ([`docs/23`](docs/23-kostra-webu.md#3-web-s-účty-uživatelů); přihlášení přes Google, Seznam, Facebook,
+    Microsoft, mojeID a LinkedIn dá stránka a služba `identity` / `Identity`,
+    [`docs/11`](docs/11-uzivatele-a-prava.md#přihlášení-přes-jinou-službu); přihlášený účet `$USER->getAccount()`, akce jen pro přihlášené
     `['user']`; [`docs/11`](docs/11-uzivatele-a-prava.md#účty)).
 
 ## 2. Nový modul
@@ -194,7 +196,8 @@ v databázi, u webu bez databáze v souborech), `Cache` (`fetch($klic, $ttl, sub
 `post`, `postJson` — **cizí API volej jen přes ni**, ne přímo `HTTP::Tiny`: hlídá cílové adresy, časy
 a velikost odpovědi), `Images` (`thumbnail`), `Sitemap` (+ stránka `sitemap`), `Accounts` (+ stránka
 `account` a entita `Account`: `login`, `logout`, `current`, `register`, `requestReset`, `resetPassword`,
-`changePassword`, `create`). Další atributy stránky
+`changePassword`, `create`), `Identity` (+ stránka `identity` a entita `Identity`: přihlášení přes jinou službu).
+Další atributy stránky
 ([`docs/04`](docs/04-stranky.md#atributy-stránky)): `json` (tělo requestu a chyby ve formátu JSON), `cors`,
 `cli` (akce jen z příkazové řádky: `pwe.fcgi --cli page=… func=…` — úlohy cronu), `timeout`, `throttle`.
 Šablony enginu pro web: `templates/form_field.html` (pole formuláře s chybou), `templates/pagination.html`,

@@ -11,3 +11,4 @@
   <button type="submit" class="btn btn-primary">[% rb.account.register_submit | html %]</button>
 </form>
 <p class="mt-4 mb-0"><a href="[% pwe.url(page='account', func='default') | html %]">[% rb.account.link_login | html %]</a></p>
+[% IF identity_providers.size %][% INCLUDE Pages/identity/buttons.html %][% END %]

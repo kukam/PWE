@@ -106,9 +106,7 @@
 - Podporované DB drivery: `mysql`, `mariadb`, `postgres`. Driver `oracle` není k dispozici.
 - Většina modulů v `Libs/` nepoužívá `use warnings`.
 - `templates/messenger.html` používá klíče `messanger_*` (historický překlep, záměrně ponecháno).
-- Postgres: `getMetaData` může u sloupce PK s cizími klíči jiných tabulek ztratit příznak
-  `COLUMN_PRIMARY` (podle pořadí řádků `constraint_column_usage`); volba `encoding` se neaplikuje;
-  ENUM se nevaliduje.
+- Postgres: volba `encoding` se neaplikuje; ENUM se nevaliduje.
 - `validate_decimal_vat` porovnává řetězcově (`1.10` neprojde).
 - Chybí testy nad skutečnou DB (DAO testováno nad mockem, zbytek integračně).
 - `Services::Email` je testována jen nad mock entitami, `Services::DBTable` nad falešným spojením (bez skutečné databáze).

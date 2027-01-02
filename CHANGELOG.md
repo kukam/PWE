@@ -8,6 +8,32 @@ Záznamy starších verzí popisují tehdejší uspořádání: do verze 3.2.0 l
 repozitáře (ve verzích 1.0.0–2.1.0 `core/`), vedle něj byl vývojový stack, `Makefile`, nástroje `tools/` a weby
 v `webapps/`.
 
+## 4.1.0 — 2027-01-01
+
+Přihlášení účtem, který návštěvník už má jinde. **Minor**: web, který nové moduly nezapne, se nemění.
+
+**Přihlášení přes jinou službu** ([11](docs/11-uzivatele-a-prava.md#přihlášení-přes-jinou-službu)):
+
+- Nová služba, stránka a entita `Identity` (`identity`): Google, Seznam, Facebook, Microsoft, mojeID a LinkedIn přes
+  OAuth 2.0 / OpenID Connect. Účet se hledá podle neměnného id uživatele u služby; s účtem stejného e-mailu se propojí,
+  jen když je e-mail ověřený službou nebo kódem ze zprávy. Účet se skupinou se sám nepropojí.
+- `$IDENTITY->addProvider(…)` přidá další službu, například firemní server OpenID Connect.
+- Stránka `account` ukáže u přihlášení a registrace tlačítka služeb a přihlášenému seznam propojení. Účtu bez hesla
+  nabídne místo změny hesla jeho nastavení (nový text `rb.account.link_password_new`).
+- Tabulka `account_identity` a sloupec `session.login_flow`; kroky migrace, konfigurace i cesty jsou ve čtvrté variantě
+  [kostry webu](docs/23-kostra-webu.md#4-web-s-přihlášením-přes-jinou-službu).
+
+**Služba `Accounts`:**
+
+- `signIn($uid)` přihlásí bez hesla účet, který kód webu ověřil jinak, a `claimEmail(email => …, name => …)` najde nebo
+  založí účet návštěvníka s ověřeným e-mailem. Nepotvrzený účet při tom přijde o heslo, propojené služby i přihlášené
+  session. `fillName($uid, $jmeno)` doplní jméno účtu, který žádné nemá.
+
+**Opravy:**
+
+- Ovladač PostgreSQL označil každý sloupec složeného omezení `UNIQUE (a, b)` jako unikátní sám o sobě a DAO pak odmítlo
+  i platný řádek („invalid unique data“). Jako unikátní se označí jen sloupec s vlastním omezením `UNIQUE`.
+
 ## 4.0.0 — 2026-12-30
 
 Engine je samostatná knihovna, kterou si web připojí jako git submodul. **Major** kvůli uspořádání repozitáře

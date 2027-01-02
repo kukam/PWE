@@ -62,6 +62,9 @@ my %FIELD_ERROR = (
       reset     POST token, password, password2
       password  POST password_old, password, password2
 
+    Se sluzbou Identity ma prihlaseni a registrace tlacitka sluzeb a ucet jejich seznam (sablony
+    Pages/identity/buttons.html a list.html).
+
     Atribut throttle omezuje pocet volani akce z jedne adresy; neuspesna prihlaseni, e-maily
     s odkazem a registrace pocita navic Services::Accounts.
 
@@ -516,6 +519,7 @@ sub show {
     my $retry  = delete $opt{'retry_after'};
     my $list   = $self->bundles();
     my $rb     = $self->texts();
+    my $ids    = $ACCOUNTS->identity();
     my $min    = $CONF->getValue("pwe", "password_min", 10);
     $min = 10 unless (defined($min) and !ref($min) and $min =~ /\A[0-9]+\z/ and $min > 0);
 
@@ -537,6 +541,8 @@ sub show {
         'registration'  => $ACCOUNTS->conf('registration'),
         'password_help' => $self->text($rb, 'account.password_help', 'min' => $min),
         'msg'           => {'error_password' => $self->text($rb, 'msg.error_password', 'min' => $min)},
+        'identity_providers' => ($ids ? $ids->providers() : []),
+        'identities'         => (($ids and $view eq 'signed') ? $ids->overview() : []),
         %opt,
         'rb_list' => [@{$list}],
     );
@@ -567,17 +573,20 @@ sub notify {
 
     Vraci odkaz na pole souboru s texty stranky v jazyce requestu: Pages/account/rb.tmpl
     a rb_<JAZYK>.tmpl, pokud existuje. Kazdy soubor se hleda zvlast - nejdrive ve webu, pak
-    v enginu - takze web smi prepsat jen nektery z nich.
+    v enginu - takze web smi prepsat jen nektery z nich. Se sluzbou Identity jim predchazeji texty
+    stranky identity (tlacitka sluzeb).
 
 =cut
 
 sub bundles {
     my $self = shift;
 
-    my @files = ("Pages/account/rb.tmpl");
-    my $lang  = $USER->getValue("language", undef, undef);
-    if (defined($lang) and !ref($lang) and $lang =~ /\A[A-Za-z0-9_]{1,32}\z/) {
-        my $file = "Pages/account/rb_" . $lang . ".tmpl";
+    my $lang = $USER->getValue("language", undef, undef);
+    my @files;
+    foreach my $page (($ACCOUNTS->identity() ? 'identity' : ()), 'account') {
+        push(@files, "Pages/$page/rb.tmpl");
+        next unless (defined($lang) and !ref($lang) and $lang =~ /\A[A-Za-z0-9_]{1,32}\z/);
+        my $file = "Pages/$page/rb_" . $lang . ".tmpl";
         push(@files, $file) if (defined($CONF->resolveFile($file)));
     }
 

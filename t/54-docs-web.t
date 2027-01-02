@@ -33,7 +33,7 @@ remove_tree($base);
 make_path($base);
 
 # weby, ktere dokumentace obsahuje: nazev => ma databazi
-my %WEBS = ('mujweb' => 0, 'mujweb-db' => 1, 'mujweb-ucty' => 1, 'ukazky.web' => 0, 'ukazky-db.web' => 1, 'ukoly.web' => 1);
+my %WEBS = ('mujweb' => 0, 'mujweb-db' => 1, 'mujweb-ucty' => 1, 'mujweb-identita' => 1, 'ukazky.web' => 0, 'ukazky-db.web' => 1, 'ukoly.web' => 1);
 # soubory prostredi webu (docs/24): nejsou samostatny web, jen se sestavi
 my @ENVS = ('prostredi', 'prostredi-static');
 
@@ -315,6 +315,7 @@ foreach my $web (sort keys %WEBS) {
             skip "$web za behu: potrebuje databazi - PWE_TEST_DB=mariadb t/run.sh t/54-docs-web.t", 1 unless ($live_profile);
             $dbn++;
             %env = ('PWE_CONF_dbi_db1_host' => $live_host, 'PWE_CONF_dbi_db1_database' => "pwe$dbn");
+            @env{qw(PWE_CONF_identity_google_id PWE_CONF_identity_google_secret)} = qw(id secret) if ($web eq 'mujweb-identita');
         }
         my $state = sub { return {map { $_ => join(':', (stat("$DIR{$web}/$_"))[7, 9]) } grep { !m{\A(?:ramdisk|sessions|log|uploadfile)/} } files_under($DIR{$web})}; };
         my $before = $state->();

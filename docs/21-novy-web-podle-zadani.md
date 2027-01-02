@@ -40,7 +40,7 @@ Než něco vznikne, rozhodni (a do odpovědi uživateli napiš):
 | Otázka | Vede k |
 | --- | --- |
 | Ukládají se data (záznamy, objednávky, uživatelé)? | **ano** → varianta `mujweb-db`; **ne** → `mujweb` |
-| Je potřeba přihlášení / role? | účty více uživatelů (registrace, zapomenuté heslo) → varianta `mujweb-ucty`; jediný správce → `Services/UserAccount` s `login`/`logout` (vzor v [tutoriálu](12-tutorial-ukolnicek.md)). Akce s `['user']`, `['admin']` |
+| Je potřeba přihlášení / role? | účty více uživatelů (registrace, zapomenuté heslo) → varianta `mujweb-ucty`, s přihlášením přes Google, Seznam apod. `mujweb-identita`; jediný správce → `Services/UserAccount` s `login`/`logout` (vzor v [tutoriálu](12-tutorial-ukolnicek.md)). Akce s `['user']`, `['admin']` |
 | Která databáze? | MariaDB je v kapitole 24 v plném znění, MySQL a PostgreSQL mají [tabulku rozdílů](24-prostredi-webu.md#mysql-a-postgresql) |
 | Jaké stránky (obrazovky) web má? | seznam `Pages/<nazev>` a akce (`func`) každé stránky |
 | Jaké jazyky? | `http.languages` → `rb.tmpl` + `rb_<JAZYK>.tmpl` všude |

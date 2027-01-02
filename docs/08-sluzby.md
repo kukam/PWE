@@ -214,7 +214,7 @@ Detaily entit a nízkoúrovňového SQL jsou v [09 — Databáze a entity](09-da
 ## Vestavěné služby enginu
 
 Web si je zapíná v `pwe.core_services` (a odpovídající entity v `pwe.core_entities`: `Session`
-pro službu `Session`, `MailQueue` pro `Email` s frontou v databázi — `email.storage => "db"`; `DBTable`,
+pro službu `Session`, `Account` pro `Accounts`, `Identity` pro `Identity`, `MailQueue` pro `Email` s frontou v databázi — `email.storage => "db"`; `DBTable`,
 `Throttle`, `Cache`, `Http`, `Images`, `Sitemap` a `UserAccount` entitu nemají).
 
 ### `Session` — DB session uživatele

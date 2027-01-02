@@ -1,0 +1,6 @@
+[% PROCESS templates/resource_bundle.tmpl %]
+[% # E-mail s kodem pro overeni adresy: code, provider (nazev sluzby), minutes %]
+<p>[% pwe.rb('identity.mail_intro', provider = provider, web = name_page) | html %]</p>
+<p><strong>[% code | html %]</strong></p>
+<p>[% pwe.rb('identity.mail_note', minutes = minutes) | html %]</p>
+<p>[% name_page | html %]</p>

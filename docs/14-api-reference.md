@@ -427,6 +427,10 @@ Položka: název stránky, nebo hash s `page`, `func` a parametry adresy, nebo `
 | `requestReset($email)` | e-mail s odkazem na nové heslo; `{ ok => 1 }` i pro neznámou adresu |
 | `checkToken($token, $typ)` | 1 / 0: platnost odkazu typu `verify` nebo `reset` bez jeho spotřebování |
 | `resetPassword($token, $nove)` | nové heslo odkazem z e-mailu; ukončí ostatní session účtu |
+| `signIn($uid)` | přihlásí bez hesla účet, který kód ověřil jinak |
+| `claimEmail(email => …, name => …)` | účet návštěvníka s ověřeným e-mailem: najde ho, nebo založí |
+| `fillName($uid, $jmeno)` | doplní jméno účtu, který žádné nemá |
+| `setIdentity($služba)`, `identity()` | napojení služby `Identity` (volá ji sama) |
 | `changePassword($stare, $nove)` | změna hesla přihlášeného účtu; ukončí ostatní session a vymění id té aktuální |
 | `create(email => …, password => …, name => …, groups => […], lang => …, invite => 1, active => 0, verified => 1)` | založení účtu z kódu webu: `{ ok => 1, uid => … }`, nebo `{ error => … }` |
 | `conf($klic)` | hodnota klíče sekce `accounts` |
@@ -440,6 +444,26 @@ Entita `Entities::Account` (tabulka `account`): metoda `email` ukládá adresu b
 písmeny a neplatnou odmítne, metoda `groups` přijímá pole nebo seznam oddělený čárkou a ukládá seznam bez
 opakování. Stránka `Pages::account`: akce `default` (formuláře podle parametru `form`), `login`,
 `logout`, `register`, `confirm`, `forgot`, `reset`, `password`.
+
+### `Services::Identity`
+
+Přihlášení přes jinou službu (OAuth 2.0 / OpenID Connect) — [11](11-uzivatele-a-prava.md#přihlášení-přes-jinou-službu).
+Potřebuje služby `Session`, `Accounts`, `Http`, `Throttle` a `Email`, entitu `Identity` a stránku `identity`.
+
+| Metoda | Popis |
+| --- | --- |
+| `providers()`, `providerName($id)` | nabízené služby `[{ id, name, icon }]`; název jedné |
+| `addProvider($id, %popis)` | přidá službu, kterou engine nezná; 1 / 0 |
+| `begin($id)` | začne přihlášení (propojení) a vrátí adresu služby, nebo `undef` |
+| `callbackUrl($id)` | návratová adresa pro registraci u služby |
+| `finish($id, $state, $code)` | dokončí návrat: `{ ok => 'login' \| 'linked' \| 'email' }`, nebo `{ error => … }` |
+| `pending()`, `sendCode($email)`, `confirmCode($kod)` | ověření e-mailu kódem ze zprávy |
+| `overview()`, `linked($uid)` | služby přihlášeného účtu; propojení účtu `{ google => 1, … }` |
+| `removeLink($id)`, `removeAll($uid)` | zruší propojení přihlášeného účtu; všechna propojení účtu |
+| `page()` | stránka, na které přihlášený propojení spravuje |
+
+Konfigurace: sekce `identity` (`<služba>_id`, `<služba>_secret`, `page`). Stránka `Pages::identity`: akce `default`,
+`start`, `callback`, `email`, `verify`, `unlink`. Entita `Entities::Identity` je nad tabulkou `account_identity`.
 
 ## Loadery (`Libs::Pages`, `Libs::Sites`, `Libs::Services`, `Libs::Entities`)
 

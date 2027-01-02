@@ -12,3 +12,4 @@
 [% IF registration %]
 <p class="mb-0"><a href="[% pwe.url(page='account', func='default', form='register') | html %]">[% rb.account.link_register | html %]</a></p>
 [% END %]
+[% IF identity_providers.size %][% INCLUDE Pages/identity/buttons.html %][% END %]

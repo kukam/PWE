@@ -617,7 +617,8 @@ sub sessionLockKey {
     TABLE_COLUMNS => { sloupec => { COLUMN_NAME, COLUMN_TYPE (data_type, napr. "integer",
     "character varying"), COLUMN_SIZE (character_maximum_length, jinak numeric_precision),
     COLUMN_NULLABLE, COLUMN_DEF, COLUMN_UNSIGNED (vzdy 0, Postgres unsigned nema),
-    COLUMN_PRIMARY, COLUMN_UNIQUE } } } }.
+    COLUMN_PRIMARY, COLUMN_UNIQUE (1 = sloupec je unikatni sam; sloupce slozeneho omezeni
+    UNIQUE (a, b) maji 0) } } } }.
     COLUMN_DEF: default nextval(...)::regclass (SERIAL) se vynecha, u retezcu se z
     'hodnota'::character varying vezme jen hodnota. Na rozdil od MySQL driveru chybi TABLE_ENGINE
     a COLUMN_ENUM_VALUE. Pouziva Libs::MyDBI::getDaoMetaData.
@@ -677,7 +678,7 @@ sub getMetaData {
                 # a pro omezeni CHECK; takovy radek nesmi primarni/unikatni klic sloupce zrusit.
                 $constraint_type = "" unless (defined($constraint_type));
                 $meta->{$t->{'table_name'}}->{'TABLE_COLUMNS'}->{$h->{'column_name'}}->{'COLUMN_PRIMARY'} = 1 if ($constraint_type eq 'PRIMARY KEY');
-                $meta->{$t->{'table_name'}}->{'TABLE_COLUMNS'}->{$h->{'column_name'}}->{'COLUMN_UNIQUE'}  = 1 if ($constraint_type eq 'UNIQUE');
+                $meta->{$t->{'table_name'}}->{'TABLE_COLUMNS'}->{$h->{'column_name'}}->{'COLUMN_UNIQUE'}  = 1 if (($constraint_type eq 'UNIQUE') and ($self->constraintColumns($t->{'table_name'}, $c->{'constraint_name'}) == 1));
             }
             $SQL2->finish();
         }
@@ -689,6 +690,23 @@ sub getMetaData {
     $self->{'txn'} = 1 unless ($self->{'txn'} or $self->{'DBI'}->{'AutoCommit'});
 
     return $meta;
+}
+
+=head2 B<[Private] constraintColumns($table,$constraint)>
+
+    Vraci pocet sloupcu omezeni $constraint tabulky $table v nastavenem 'schema' a 'database'.
+
+=cut
+
+sub constraintColumns {
+    my ($self, $table, $constraint) = @_;
+
+    my $SQL = $self->{'DBI'}->prepare("SELECT COUNT(*) FROM information_schema.constraint_column_usage WHERE table_schema = '$self->{'schema'}' AND table_catalog = '$self->{'database'}' AND table_name = '$table' AND constraint_name = '$constraint'");
+    $SQL->execute();
+    my ($count) = $SQL->fetchrow_array();
+    $SQL->finish();
+
+    return ($count || 0);
 }
 
 =head2 B<[Public] getError()>

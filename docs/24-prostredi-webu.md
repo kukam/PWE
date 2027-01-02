@@ -544,7 +544,7 @@ Novou verzi enginu web převezme přepnutím submodulu na její tag:
 
 ```bash
 git -C PWE fetch --tags
-git -C PWE checkout v4.0.0
+git -C PWE checkout v4.1.0
 make check
 ```
 
